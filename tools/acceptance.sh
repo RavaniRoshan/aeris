@@ -16,6 +16,11 @@ run clippy cargo clippy --offline --workspace --all-targets -- -D warnings
 run tests cargo test --offline --workspace
 run deny-engines tools/check-deps.sh
 run js-shell sh -c "cargo run --offline -q -p aeris-js-shell -- tests/js/bench-objects.js | grep -q '89999700000 3000 true'"
+if [ -d third_party/test262/test ]; then
+  run test262 sh -c "cargo build --offline --release -q -p aeris-test262 && ./target/release/aeris-test262 --root third_party/test262 --threads 8 --expect tests/expectations/test262-pass.txt --out $out/test262-results.txt"
+else
+  echo "NOT RUN test262 (run tools/fetch-test262.sh)"
+fi
 run render-scripts sh -c "cargo run --offline -q -p aeris-headless -- render tests/fixtures/m5-script.html artifacts/m5-script.png"
 run render cargo run --offline -q -p aeris-headless -- render tests/fixtures/m2-render.html artifacts/m2-render.png
 if [ -n "${DISPLAY:-}" ]; then

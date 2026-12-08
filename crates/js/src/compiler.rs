@@ -291,8 +291,10 @@ pub fn compile_script(p: &Program) -> CResult<Rc<FuncCode>> {
     for s in &p.body {
         if let Stmt::Function(f) = s {
             let idx = c.function(f)?;
-            c.emit(Op::Closure(idx));
             let k = c.konst(f.name.as_deref().unwrap());
+            // CreateGlobalFunctionBinding: declare first, so strict code does not throw.
+            c.emit(Op::DeclareGlobalVar(k));
+            c.emit(Op::Closure(idx));
             c.emit(Op::SetGlobal(k));
             c.emit(Op::Pop);
         }

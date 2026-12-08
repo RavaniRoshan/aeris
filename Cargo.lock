@@ -127,6 +127,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "aeris-test262"
+version = "0.0.1"
+dependencies = [
+ "aeris-js",
+]
+
+[[package]]
 name = "aeris-text"
 version = "0.0.1"
 dependencies = [

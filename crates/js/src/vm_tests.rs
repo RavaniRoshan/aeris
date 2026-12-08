@@ -296,3 +296,9 @@ fn wall_clock_budget_terminates() {
     );
     assert!(t.elapsed().as_millis() < 2000);
 }
+
+#[test]
+fn strict_scripts_hoist_global_functions() {
+    assert_eq!(run("'use strict'; console.log(f()); function f() { return 'ok' }"), "ok");
+    assert_eq!(run("'use strict'; try { undeclared = 1 } catch (e) { console.log(e.name) }"), "ReferenceError");
+}
