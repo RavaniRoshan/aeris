@@ -1,0 +1,93 @@
+   Compiling aeris-dom v0.0.1 (/home/shiva/Rustanium/crates/dom)
+warning: fields `generation` and `node` are never read
+  --> crates/dom/src/lib.rs:27:5
+   |
+26 | struct Slot {
+   |        ---- fields in this struct
+27 |     generation: u32,
+   |     ^^^^^^^^^^
+28 |     node: Option<Node>,
+   |     ^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: fields `slots` and `free` are never read
+  --> crates/dom/src/lib.rs:32:5
+   |
+31 | pub struct Document {
+   |            -------- fields in this struct
+32 |     slots: Vec<Slot>,
+   |     ^^^^^
+33 |     free: Vec<u32>,
+   |     ^^^^
+
+warning: `aeris-dom` (lib) generated 2 warnings
+warning: `aeris-dom` (lib test) generated 2 warnings (2 duplicates)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.33s
+     Running unittests src/lib.rs (target/debug/deps/aeris_dom-2a03a6b65c2d0163)
+
+running 8 tests
+test tests::depth_limit ... FAILED
+test tests::doctype_and_nesting ... FAILED
+test tests::implied_html_head_body ... FAILED
+test tests::stale_ids_rejected ... FAILED
+test tests::stray_end_tag_ignored ... FAILED
+test tests::table_is_unsupported ... ok
+test tests::misnested_formatting_is_unsupported ... FAILED
+test tests::void_and_p_autoclose ... FAILED
+
+failures:
+
+---- tests::depth_limit stdout ----
+
+thread 'tests::depth_limit' (6647) panicked at crates/dom/src/tests.rs:51:5:
+assertion `left == right` failed
+  left: Some(Unsupported("tree construction"))
+ right: Some(LimitExceeded("tree depth"))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- tests::doctype_and_nesting stdout ----
+
+thread 'tests::doctype_and_nesting' (6648) panicked at crates/dom/src/tests.rs:4:45:
+called `Result::unwrap()` on an `Err` value: Unsupported("tree construction")
+
+---- tests::implied_html_head_body stdout ----
+
+thread 'tests::implied_html_head_body' (6649) panicked at crates/dom/src/tests.rs:4:45:
+called `Result::unwrap()` on an `Err` value: Unsupported("tree construction")
+
+---- tests::stale_ids_rejected stdout ----
+
+thread 'tests::stale_ids_rejected' (6651) panicked at crates/dom/src/tests.rs:46:5:
+assertion failed: d.node(b).is_some()
+
+---- tests::stray_end_tag_ignored stdout ----
+
+thread 'tests::stray_end_tag_ignored' (6652) panicked at crates/dom/src/tests.rs:4:45:
+called `Result::unwrap()` on an `Err` value: Unsupported("tree construction")
+
+---- tests::misnested_formatting_is_unsupported stdout ----
+
+thread 'tests::misnested_formatting_is_unsupported' (6650) panicked at crates/dom/src/tests.rs:31:5:
+assertion `left == right` failed
+  left: Some(Unsupported("tree construction"))
+ right: Some(Unsupported("adoption agency algorithm"))
+
+---- tests::void_and_p_autoclose stdout ----
+
+thread 'tests::void_and_p_autoclose' (6654) panicked at crates/dom/src/tests.rs:4:45:
+called `Result::unwrap()` on an `Err` value: Unsupported("tree construction")
+
+
+failures:
+    tests::depth_limit
+    tests::doctype_and_nesting
+    tests::implied_html_head_body
+    tests::misnested_formatting_is_unsupported
+    tests::stale_ids_rejected
+    tests::stray_end_tag_ignored
+    tests::void_and_p_autoclose
+
+test result: FAILED. 1 passed; 7 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aeris-dom --lib`

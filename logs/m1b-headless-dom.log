@@ -1,0 +1,14 @@
+#document
+  <!DOCTYPE html>
+  <!--  fixture  -->
+  <html>
+    <head>
+    <body>
+      <h1 id="t">
+        "Hello"
+      <p>
+        "local "
+        <b>
+          "fixture"
+        <br>
+      "\n"

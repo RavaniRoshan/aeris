@@ -1,0 +1,70 @@
+use super::*;
+
+fn snap(s: &str) -> String {
+    parse(s, aeris_html::Limits::default()).unwrap().snapshot()
+}
+
+#[test]
+fn implied_html_head_body() {
+    assert_eq!(snap("hi"), "#document\n  <html>\n    <head>\n    <body>\n      \"hi\"\n");
+}
+#[test]
+fn doctype_and_nesting() {
+    assert_eq!(
+        snap("<!DOCTYPE html><p id=a>x<b>y</b></p>"),
+        "#document\n  <!DOCTYPE html>\n  <html>\n    <head>\n    <body>\n      <p id=\"a\">\n        \"x\"\n        <b>\n          \"y\"\n"
+    );
+}
+#[test]
+fn void_and_p_autoclose() {
+    assert_eq!(
+        snap("<p>a<p>b<br>c"),
+        "#document\n  <html>\n    <head>\n    <body>\n      <p>\n        \"a\"\n      <p>\n        \"b\"\n        <br>\n        \"c\"\n"
+    );
+}
+#[test]
+fn stray_end_tag_ignored() {
+    assert_eq!(snap("</div>a"), "#document\n  <html>\n    <head>\n    <body>\n      \"a\"\n");
+}
+#[test]
+fn misnested_formatting_is_unsupported() {
+    assert_eq!(parse("<b><p>x</b>y", aeris_html::Limits::default()).err(), Some(ParseError::Unsupported("adoption agency algorithm")));
+}
+#[test]
+fn table_is_unsupported() {
+    assert!(matches!(parse("<table>", aeris_html::Limits::default()), Err(ParseError::Unsupported(_))));
+}
+#[test]
+fn stale_ids_rejected() {
+    let mut d = Document::new();
+    let a = d.create_element("a");
+    d.remove(a);
+    assert!(d.node(a).is_none());
+    let b = d.create_element("b");
+    assert_eq!(a.index, b.index);
+    assert!(d.node(a).is_none());
+    assert!(d.node(b).is_some());
+}
+#[test]
+fn depth_limit() {
+    let s = "<div>".repeat(600);
+    assert_eq!(parse(&s, aeris_html::Limits::default()).err(), Some(ParseError::LimitExceeded("tree depth")));
+}
+#[test]
+fn simple_formatting_end_and_reconstruct() {
+    assert_eq!(
+        snap("<b><i>x</b>y</i>"),
+        "#document\n  <html>\n    <head>\n    <body>\n      <b>\n        <i>\n          \"x\"\n      <i>\n        \"y\"\n"
+    );
+    assert_eq!(
+        snap("<p><b>x</p>y"),
+        "#document\n  <html>\n    <head>\n    <body>\n      <p>\n        <b>\n          \"x\"\n      <b>\n        \"y\"\n"
+    );
+}
+#[test]
+fn list_items_and_head_elements() {
+    assert_eq!(
+        snap("<meta charset=utf-8><ul><li>a<li>b</ul>"),
+        "#document\n  <html>\n    <head>\n      <meta charset=\"utf-8\">\n    <body>\n      <ul>\n        <li>\n          \"a\"\n        <li>\n          \"b\"\n"
+    );
+}

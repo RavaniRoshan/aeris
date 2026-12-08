@@ -6,3 +6,4 @@ publish.workspace = true
 
 [dependencies]
 aeris-html = { path = "../../crates/html" }
+aeris-dom = { path = "../../crates/dom" }

@@ -3,9 +3,17 @@
 version = 4
 
 [[package]]
+name = "aeris-dom"
+version = "0.0.1"
+dependencies = [
+ "aeris-html",
+]
+
+[[package]]
 name = "aeris-headless"
 version = "0.0.1"
 dependencies = [
+ "aeris-dom",
  "aeris-html",
 ]
 
