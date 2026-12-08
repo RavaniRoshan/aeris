@@ -308,3 +308,69 @@ fn strict_scripts_hoist_global_functions() {
         "ReferenceError"
     );
 }
+
+#[test]
+fn primitive_wrappers_and_symbols() {
+    assert_eq!(
+        run("var s = new String('ab'); console.log(typeof s, s.length, s[1], s + 'c', new Number(4) * 2, typeof new Boolean(false))"),
+        "object 2 b abc 8 object"
+    );
+    assert_eq!(
+        run("var a = Symbol('x'), b = Symbol.for('k'); console.log(typeof a, a.toString(), a.description, Symbol.for('k') === b, Symbol.keyFor(b), Symbol.keyFor(a))"),
+        "symbol Symbol(x) x true k undefined"
+    );
+    assert_eq!(
+        run("var o = {}; var k = Symbol(); o[k] = 1; console.log(o[k], Object.keys(o).length, Object.getOwnPropertySymbols(o).length)"),
+        "1 0 1"
+    );
+    assert_eq!(
+        run("console.log(Number.prototype.toFixed.call(new Number(1.5), 1), new Number(10).toString(2))"),
+        "1.5 1010"
+    );
+}
+
+#[test]
+fn array_property_attributes_follow_spec() {
+    // Frozen arrays keep their length and reject writes.
+    assert_eq!(
+        run("'use strict'; var a = Object.freeze([1, 2]); console.log(a.length, a[1], Object.isFrozen(a)); try { a[0] = 9 } catch (e) { console.log(e.name) } try { a.push(3) } catch (e) { console.log(e.name) } console.log(a.length, a[0])"),
+        "2 2 true\nTypeError\nTypeError\n2 1"
+    );
+    // defineProperty on array elements and length.
+    assert_eq!(
+        run("var a = [1, 2, 3]; Object.defineProperty(a, 1, { writable: false }); a[1] = 7; console.log(a[1], a.length, Object.getOwnPropertyDescriptor(a, 1).writable, Object.keys(a).join())"),
+        "2 3 false 0,1,2"
+    );
+    assert_eq!(
+        run("var a = [1, 2, 3]; Object.defineProperty(a, 1, { configurable: false }); a.length = 0; console.log(a.length, a[1]); Object.defineProperty(a, 'length', { writable: false }); a[5] = 1; console.log(a.length, a[5])"),
+        "2 2\n2 undefined"
+    );
+    assert_eq!(
+        run("var a = []; Object.defineProperty(a, 3, { get: function () { return 'g' }, enumerable: true }); console.log(a.length, a[3], 3 in a, Object.keys(a).join())"),
+        "4 g true 3"
+    );
+    assert_eq!(
+        run("try { Object.defineProperty([], 'length', { value: -1 }) } catch (e) { console.log(e.name) }"),
+        "RangeError"
+    );
+}
+
+#[test]
+fn reflect_and_define_property_validation() {
+    assert_eq!(
+        run("var o = {}; Object.defineProperty(o, 'x', { value: 1 }); console.log(Reflect.defineProperty(o, 'x', { value: 2 }), Reflect.defineProperty(o, 'x', { value: 1 }), Reflect.has(o, 'x'), Reflect.ownKeys(o).join())"),
+        "false true true x"
+    );
+    assert_eq!(
+        run("var o = Object.defineProperties({}, { a: { value: 1, enumerable: true }, b: { get: function () { return 2 } } }); console.log(o.a, o.b, Object.keys(o).join(), Object.isSealed(Object.seal(o)))"),
+        "1 2 a true"
+    );
+    assert_eq!(
+        run("try { Object.defineProperty({}, 'x', { get: 1 }) } catch (e) { console.log(e.name) } try { Object.defineProperty({}, 'x', { get: function () {}, value: 1 }) } catch (e) { console.log(e.name) }"),
+        "TypeError\nTypeError"
+    );
+    assert_eq!(
+        run("console.log(Reflect.apply(Math.max, null, [1, 3, 2]), Reflect.getPrototypeOf([]) === Array.prototype, new EvalError('m').name, URIError.prototype.name)"),
+        "3 true EvalError URIError"
+    );
+}

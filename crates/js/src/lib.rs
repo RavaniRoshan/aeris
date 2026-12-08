@@ -4,9 +4,12 @@
 
 pub mod ast;
 mod builtins;
+pub mod builtins_array;
+mod builtins_core;
 pub mod compiler;
 pub mod lexer;
 pub mod parser;
+pub mod props;
 pub mod value;
 pub mod vm;
 

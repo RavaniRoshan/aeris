@@ -321,7 +321,7 @@ fn main() {
         println!("  {a:40} {}", fmt(m));
     }
     let mut rs: Vec<_> = reasons.into_iter().collect();
-    rs.sort_by(|a, b| b.1.cmp(&a.1));
+    rs.sort_by_key(|r| std::cmp::Reverse(r.1));
     println!("top unsupported reasons:");
     for (k, v) in rs.iter().take(25) {
         println!("  {v:6} {k}");

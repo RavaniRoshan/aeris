@@ -30,4 +30,5 @@ Status values: DONE (evidence in logs), IN-PROGRESS, TODO, BLOCKED(reason). "Lau
 | G-M5b | Input events + hit testing, layout queries, getComputedStyle, cross-heap DOM GC | M5 | TODO |
 | G-M6 | Network, TLS, security policy, online gate | M6 | TODO (online stays disabled) |
 | G-M7..M11 | Desktop alpha ... beta | | TODO |
+| G-M14 | Launch: GitHub repository, marketing landing page in the repo deployed with GitHub Pages (owner request 2026-12-09; only after the product is ready) | post-M12 | TODO |
 | G-M12 | Stable candidate: independent audit, signed releases | M12 | BLOCKED: needs external auditors, signing certs, maintainers |

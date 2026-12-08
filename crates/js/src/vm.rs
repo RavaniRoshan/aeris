@@ -249,6 +249,13 @@ pub enum Kind {
         get: Value,
         set: Value,
     },
+    /// Built-in iterator instance: Array Iterator (mode 0 keys, 1 values, 2 entries) or
+    /// String Iterator (mode 3). `target` becomes Undefined once exhausted.
+    Iter {
+        target: Value,
+        index: u64,
+        mode: u8,
+    },
     /// Host (embedder) object, e.g. a DOM wrapper. `slots` are traced by the GC.
     Host {
         tag: u32,
@@ -262,6 +269,8 @@ pub struct Obj {
     pub props: PropMap,
     pub kind: Kind,
     pub extensible: bool,
+    /// Array exotic objects: `length` is non-writable.
+    pub array_len_ro: bool,
 }
 
 struct Slot {
@@ -323,6 +332,10 @@ impl Heap {
 }
 
 pub struct Intrinsics {
+    /// %IteratorPrototype%, %ArrayIteratorPrototype%, %StringIteratorPrototype%.
+    pub iterator_proto: ObjRef,
+    pub array_iter_proto: ObjRef,
+    pub string_iter_proto: ObjRef,
     pub object_proto: ObjRef,
     pub function_proto: ObjRef,
     pub array_proto: ObjRef,
@@ -404,6 +417,10 @@ pub struct Vm {
     started: std::time::Instant,
     /// Well-known symbols (ECMA-262 6.1.5.1).
     pub wks: WellKnown,
+    /// Symbol.for registry (GlobalSymbolRegistry).
+    pub sym_registry: HashMap<Key, Sym>,
+    /// Error prototypes installed by builtins_core (EvalError, URIError).
+    pub extra_error_protos: Vec<(&'static str, ObjRef)>,
 }
 
 pub struct WellKnown {
@@ -473,6 +490,7 @@ impl Vm {
                 props: PropMap::default(),
                 kind,
                 extensible: true,
+                array_len_ro: false,
             })
         };
         let object_proto = mk(None, Kind::Ordinary);
@@ -495,7 +513,13 @@ impl Vm {
         let reference_error_proto = mk(Some(error_proto), Kind::Ordinary);
         let syntax_error_proto = mk(Some(error_proto), Kind::Ordinary);
         let global = mk(Some(object_proto), Kind::Ordinary);
+        let iterator_proto = mk(Some(object_proto), Kind::Ordinary);
+        let array_iter_proto = mk(Some(iterator_proto), Kind::Ordinary);
+        let string_iter_proto = mk(Some(iterator_proto), Kind::Ordinary);
         let intr = Intrinsics {
+            iterator_proto,
+            array_iter_proto,
+            string_iter_proto,
             object_proto,
             function_proto,
             array_proto,
@@ -534,8 +558,12 @@ impl Vm {
             native_name: "",
             started: std::time::Instant::now(),
             wks: WellKnown::new(),
+            sym_registry: HashMap::new(),
+            extra_error_protos: vec![],
         };
         crate::builtins::install(&mut vm);
+        crate::builtins_core::install(&mut vm);
+        crate::builtins_array::install(&mut vm);
         vm
     }
 
@@ -546,6 +574,7 @@ impl Vm {
             props: PropMap::default(),
             kind,
             extensible: true,
+            array_len_ro: false,
         })
     }
     pub fn new_object(&mut self) -> ObjRef {
@@ -622,6 +651,9 @@ impl Vm {
             i.reference_error_proto,
             i.syntax_error_proto,
             i.symbol_proto,
+            i.iterator_proto,
+            i.array_iter_proto,
+            i.string_iter_proto,
         ]);
         let push_val = |v: &Value, w: &mut Vec<ObjRef>| {
             if let Value::Obj(o) = v {
@@ -668,6 +700,7 @@ impl Vm {
                     push_val(set, &mut work);
                 }
                 Kind::Host { slots, .. } => slots.iter().for_each(|v| push_val(v, &mut work)),
+                Kind::Iter { target, .. } => push_val(target, &mut work),
                 Kind::Env { slots, parent } => {
                     slots.iter().for_each(|v| push_val(v, &mut work));
                     work.extend(*parent);
@@ -887,10 +920,10 @@ impl Vm {
                         return Some(Value::Num(items.len() as f64));
                     }
                     if let Some(i) = array_index(s) {
-                        return match items.get(i as usize) {
-                            Some(Value::Empty) | None => None,
-                            Some(v) => Some(v.clone()),
-                        };
+                        match items.get(i as usize) {
+                            Some(Value::Empty) | None => {}
+                            Some(v) => return Some(v.clone()),
+                        }
                     }
                 }
                 Kind::Primitive(Value::Str(st)) => {
@@ -918,9 +951,17 @@ impl Vm {
         let obj = self.heap.get(o);
         if let PKey::S(s) = k {
             match &obj.kind {
-                Kind::Array(_) if **s == *LENGTH => return Some(WRITABLE),
-                Kind::Array(_) if array_index(s).is_some() => {
-                    return self.own_get(o, k).map(|_| DEFAULT_FLAGS)
+                Kind::Array(_) if **s == *LENGTH => {
+                    return Some(if obj.array_len_ro { 0 } else { WRITABLE })
+                }
+                Kind::Array(items)
+                    if array_index(s).is_some_and(|i| {
+                        items
+                            .get(i as usize)
+                            .is_some_and(|v| !matches!(v, Value::Empty))
+                    }) =>
+                {
+                    return Some(DEFAULT_FLAGS)
                 }
                 Kind::Primitive(Value::Str(_)) if **s == *LENGTH => return Some(0),
                 Kind::Primitive(Value::Str(st))
@@ -1099,9 +1140,25 @@ impl Vm {
         }
         let max_len = self.limits.max_heap_objects.max(1 << 24);
         let extensible = self.heap.get(o).extensible;
+        if let (Kind::Array(items), PKey::S(ks)) = (&self.heap.get(o).kind, &k) {
+            if **ks == *LENGTH
+                && (!matches!(val, Value::Num(_)) || val_len_shrinks(items.len(), &val))
+            {
+                let d = crate::props::PropDesc {
+                    value: Some(val),
+                    ..Default::default()
+                };
+                return self.define_own_property(o, k, d);
+            }
+        }
+        let len_ro = self.heap.get(o).array_len_ro;
+        let in_props = self.heap.get(o).props.flags(&k).is_some();
         let obj = self.heap.get_mut(o);
-        if let (Kind::Array(items), PKey::S(ks)) = (&mut obj.kind, &k) {
+        if let (Kind::Array(items), PKey::S(ks), false) = (&mut obj.kind, &k, in_props) {
             if **ks == *LENGTH {
+                if len_ro {
+                    return Ok(false);
+                }
                 let n = match val {
                     Value::Num(n) if n >= 0.0 && n.fract() == 0.0 && n <= u32::MAX as f64 => {
                         n as usize
@@ -1121,7 +1178,7 @@ impl Vm {
             if let Some(i) = array_index(ks) {
                 let i = i as usize;
                 if i >= items.len() {
-                    if !extensible {
+                    if !extensible || len_ro {
                         return Ok(false);
                     }
                     if i >= max_len {
@@ -1173,15 +1230,18 @@ impl Vm {
                     }
                     if let Some(i) = array_index(ks) {
                         if let Some(slot) = items.get_mut(i as usize) {
-                            *slot = Value::Empty;
+                            if !matches!(slot, Value::Empty) {
+                                *slot = Value::Empty;
+                                return true;
+                            }
                         }
-                        return true;
                     }
                 }
-                Kind::Primitive(Value::Str(st)) => {
-                    if **ks == *LENGTH || array_index(ks).is_some_and(|i| (i as usize) < st.len()) {
-                        return false;
-                    }
+                Kind::Primitive(Value::Str(st))
+                    if **ks == *LENGTH
+                        || array_index(ks).is_some_and(|i| (i as usize) < st.len()) =>
+                {
+                    return false;
                 }
                 _ => {}
             }
@@ -1258,7 +1318,7 @@ impl Vm {
         }
         let h = self.get(ctor, &PKey::Y(self.wks.has_instance.clone()))?;
         if !matches!(h, Value::Undefined | Value::Null) {
-            let r = self.call(&h, ctor.clone(), &[v.clone()])?;
+            let r = self.call(&h, ctor.clone(), std::slice::from_ref(v))?;
             return Ok(self.truthy(&r));
         }
         if !self.is_callable(ctor) {
@@ -1470,17 +1530,21 @@ impl Vm {
         }
     }
 
-    pub fn construct(&mut self, f: &Value, args: &[Value], desc: &str) -> Result<Value, Abrupt> {
-        let ok = match f {
+    /// IsConstructor (7.2.4).
+    pub fn is_constructor(&self, f: &Value) -> bool {
+        match f {
             Value::Obj(o) => match &self.heap.get(*o).kind {
                 Kind::Closure(c) => !c.code.arrow,
                 Kind::Native { ctor, .. } => *ctor,
-                Kind::Bound { .. } => true,
+                Kind::Bound { target, .. } => self.is_constructor(&Value::Obj(*target)),
                 _ => false,
             },
             _ => false,
-        };
-        if !ok {
+        }
+    }
+
+    pub fn construct(&mut self, f: &Value, args: &[Value], desc: &str) -> Result<Value, Abrupt> {
+        if !self.is_constructor(f) {
             throw!(self, TypeError, "{desc} is not a constructor");
         }
         let proto = match self.get(f, &key("prototype"))? {
@@ -1792,7 +1856,11 @@ impl Vm {
                     throw!(self, ReferenceError, "{} is not defined", name.display());
                 }
                 let g = Value::Obj(self.global);
-                self.set(&g, name, v)?;
+                if frame!().code.strict {
+                    self.set_strict(&g, name, v)?;
+                } else {
+                    self.set(&g, name, v)?;
+                }
             }
             Op::DeclareGlobalVar(k) => {
                 let name = PKey::S(frame!().code.code.consts[k as usize].clone().into());
@@ -1841,7 +1909,11 @@ impl Vm {
                 let name = PKey::S(frame!().code.code.consts[k as usize].clone().into());
                 let v = self.pop();
                 let o = self.pop();
-                self.set(&o, name, v.clone())?;
+                if frame!().code.strict {
+                    self.set_strict(&o, name, v.clone())?;
+                } else {
+                    self.set(&o, name, v.clone())?;
+                }
                 self.stack.push(v);
             }
             Op::GetIndex => {
@@ -1880,7 +1952,11 @@ impl Vm {
                 let k = self.pop();
                 let o = self.pop();
                 let k = self.to_key(&k)?;
-                self.set(&o, k, v.clone())?;
+                if frame!().code.strict {
+                    self.set_strict(&o, k, v.clone())?;
+                } else {
+                    self.set(&o, k, v.clone())?;
+                }
                 self.stack.push(v);
             }
             Op::DeleteProp(k) => {
@@ -1893,8 +1969,19 @@ impl Vm {
                         TypeError,
                         "Cannot convert undefined or null to object"
                     ),
-                    _ => true,
+                    ref p => {
+                        let po = self.to_object(p)?;
+                        self.delete(po, &name)
+                    }
                 };
+                if !r && frame!().code.strict {
+                    throw!(
+                        self,
+                        TypeError,
+                        "Cannot delete property '{}'",
+                        name.display()
+                    );
+                }
                 self.stack.push(Value::Bool(r));
             }
             Op::DeleteIndex => {
@@ -1908,8 +1995,14 @@ impl Vm {
                         TypeError,
                         "Cannot convert undefined or null to object"
                     ),
-                    _ => true,
+                    ref p => {
+                        let po = self.to_object(p)?;
+                        self.delete(po, &k)
+                    }
                 };
+                if !r && frame!().code.strict {
+                    throw!(self, TypeError, "Cannot delete property '{}'", k.display());
+                }
                 self.stack.push(Value::Bool(r));
             }
             Op::Bin(b) => {
@@ -2115,6 +2208,12 @@ pub fn key_of_value(v: Value) -> PKey {
 }
 
 /// Canonical array index (ECMA-262 6.1.7): "0".."4294967294" without leading zeros.
+/// True when assigning `v` to an array `length` of `len` would shrink it (slow path:
+/// non-configurable elements may block truncation).
+fn val_len_shrinks(len: usize, v: &Value) -> bool {
+    matches!(v, Value::Num(n) if *n < len as f64)
+}
+
 pub fn array_index(k: &[u16]) -> Option<u32> {
     if k.is_empty() || k.len() > 10 || (k[0] == b'0' as u16 && k.len() > 1) {
         return None;
