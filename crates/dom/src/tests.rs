@@ -68,3 +68,26 @@ fn list_items_and_head_elements() {
         "#document\n  <html>\n    <head>\n      <meta charset=\"utf-8\">\n    <body>\n      <ul>\n        <li>\n          \"a\"\n        <li>\n          \"b\"\n"
     );
 }
+#[test]
+fn text_mode_elements() {
+    assert_eq!(
+        snap("<title>a&amp;b</title>x"),
+        "#document\n  <html>\n    <head>\n      <title>\n        \"a&b\"\n    <body>\n      \"x\"\n"
+    );
+    assert_eq!(
+        snap("<script>1<2</script><textarea>\nx</textarea>"),
+        "#document\n  <html>\n    <head>\n      <script>\n        \"1<2\"\n    <body>\n      <textarea>\n        \"x\"\n"
+    );
+    assert_eq!(
+        snap("<head></head><style>a</style>b"),
+        "#document\n  <html>\n    <head>\n      <style>\n        \"a\"\n    <body>\n      \"b\"\n"
+    );
+    assert_eq!(
+        snap("<p><noscript>x</noscript>"),
+        "#document\n  <html>\n    <head>\n    <body>\n      <p>\n        <noscript>\n          \"x\"\n"
+    );
+}
+#[test]
+fn noscript_in_head_unsupported() {
+    assert_eq!(parse("<noscript>", aeris_html::Limits::default()).err(), Some(ParseError::Unsupported("noscript in head")));
+}

@@ -1,0 +1,26 @@
+   Compiling aeris-html v0.0.1 (/home/shiva/Rustanium/crates/html)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.70s
+     Running unittests src/lib.rs (target/debug/deps/aeris_html-39ec101a9b7ac34c)
+
+running 12 tests
+test tests::attribute_character_references ... ok
+test tests::case_folding_and_duplicate_attrs ... ok
+test tests::limits ... ok
+test tests::malformed_input_recovers ... ok
+test tests::named_character_references ... ok
+test tests::numeric_character_references ... ok
+test tests::plaintext_consumes_rest ... ok
+test tests::rcdata_and_rawtext ... ok
+test tests::script_data_and_escapes ... ok
+test tests::self_closing_comment_doctype ... ok
+test tests::text_and_tags ... ok
+test tests::never_panics_on_garbage ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+   Doc-tests aeris_html
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

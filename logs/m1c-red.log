@@ -1,0 +1,63 @@
+   Compiling aeris-html v0.0.1 (/home/shiva/Rustanium/crates/html)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.32s
+     Running unittests src/lib.rs (target/debug/deps/aeris_html-39ec101a9b7ac34c)
+
+running 12 tests
+test tests::case_folding_and_duplicate_attrs ... ok
+test tests::attribute_character_references ... FAILED
+test tests::malformed_input_recovers ... ok
+test tests::limits ... ok
+test tests::named_character_references ... FAILED
+test tests::numeric_character_references ... FAILED
+test tests::plaintext_consumes_rest ... FAILED
+test tests::rcdata_and_rawtext ... FAILED
+test tests::script_data_and_escapes ... FAILED
+test tests::self_closing_comment_doctype ... ok
+test tests::text_and_tags ... ok
+test tests::never_panics_on_garbage ... ok
+
+failures:
+
+---- tests::attribute_character_references stdout ----
+
+thread 'tests::attribute_character_references' (7735) panicked at crates/html/src/tests.rs:73:54:
+called `Result::unwrap()` on an `Err` value: Unsupported("character references")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- tests::named_character_references stdout ----
+
+thread 'tests::named_character_references' (7739) panicked at crates/html/src/tests.rs:60:35:
+called `Result::unwrap()` on an `Err` value: Unsupported("character references")
+
+---- tests::numeric_character_references stdout ----
+
+thread 'tests::numeric_character_references' (7741) panicked at crates/html/src/tests.rs:67:61:
+called `Result::unwrap()` on an `Err` value: Unsupported("character references")
+
+---- tests::plaintext_consumes_rest stdout ----
+
+thread 'tests::plaintext_consumes_rest' (7742) panicked at crates/html/src/tests.rs:93:45:
+called `Result::unwrap()` on an `Err` value: Unsupported("script/style/textarea/title raw text states")
+
+---- tests::rcdata_and_rawtext stdout ----
+
+thread 'tests::rcdata_and_rawtext' (7743) panicked at crates/html/src/tests.rs:78:47:
+called `Result::unwrap()` on an `Err` value: Unsupported("script/style/textarea/title raw text states")
+
+---- tests::script_data_and_escapes stdout ----
+
+thread 'tests::script_data_and_escapes' (7744) panicked at crates/html/src/tests.rs:85:56:
+called `Result::unwrap()` on an `Err` value: Unsupported("script/style/textarea/title raw text states")
+
+
+failures:
+    tests::attribute_character_references
+    tests::named_character_references
+    tests::numeric_character_references
+    tests::plaintext_consumes_rest
+    tests::rcdata_and_rawtext
+    tests::script_data_and_escapes
+
+test result: FAILED. 6 passed; 6 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aeris-html --lib`

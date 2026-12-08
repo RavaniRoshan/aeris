@@ -17,6 +17,8 @@ enum Mode {
     InBody,
     AfterBody,
     AfterAfterBody,
+    /// Raw content of script/style/title/textarea etc. Returns to `orig` on the end tag.
+    Text,
 }
 
 const SPECIAL: &[&str] = &[
@@ -39,6 +41,7 @@ const HEADINGS: &[&str] = &["h1", "h2", "h3", "h4", "h5", "h6"];
 const FORMATTING: &[&str] = &["a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u"];
 const VOID_BODY: &[&str] = &["area", "br", "embed", "img", "keygen", "wbr", "input", "param", "source", "track"];
 const HEAD_VOID: &[&str] = &["base", "basefont", "bgsound", "link", "meta"];
+const TEXT_IN_HEAD: &[&str] = &["title", "style", "script", "noframes"];
 const IGNORED_IN_BODY: &[&str] = &["caption", "col", "colgroup", "frame", "head", "tbody", "td", "tfoot", "th", "thead", "tr"];
 const UNSUPPORTED_START: &[(&str, &str)] = &[
     ("table", "tables"),
@@ -74,6 +77,8 @@ struct Builder {
     html: Option<NodeId>,
     head: Option<NodeId>,
     skip_lf: bool,
+    orig: Mode,
+    pop_head_after_text: bool,
 }
 
 fn is_ws(c: char) -> bool {
@@ -85,7 +90,7 @@ pub fn parse(input: &str, limits: Limits) -> Result<Document, ParseError> {
         aeris_html::Error::Unsupported(s) => ParseError::Unsupported(s),
         aeris_html::Error::LimitExceeded(s) => ParseError::LimitExceeded(s),
     })?;
-    let mut b = Builder { doc: Document::new(), mode: Mode::Initial, open: vec![], fmt: vec![], html: None, head: None, skip_lf: false };
+    let mut b = Builder { doc: Document::new(), mode: Mode::Initial, open: vec![], fmt: vec![], html: None, head: None, skip_lf: false, orig: Mode::Initial, pop_head_after_text: false };
     for t in toks {
         b.token(t)?;
     }
@@ -221,6 +226,13 @@ impl Builder {
         Ok(())
     }
 
+    fn enter_text(&mut self, name: &str, attrs: Vec<(String, String)>) -> Result<(), ParseError> {
+        self.insert_el(name, attrs)?;
+        self.orig = self.mode;
+        self.mode = Mode::Text;
+        Ok(())
+    }
+
     fn token(&mut self, t: Token) -> Result<(), ParseError> {
         if self.skip_lf {
             self.skip_lf = false;
@@ -236,7 +248,7 @@ impl Builder {
         loop {
             // Split leading whitespace for modes that treat it specially.
             if let Token::Text(s) = &t {
-                if !matches!(self.mode, Mode::InBody) {
+                if !matches!(self.mode, Mode::InBody | Mode::Text) {
                     let ws_len = s.len() - s.trim_start_matches(is_ws).len();
                     if ws_len > 0 {
                         let (ws, rest) = s.split_at(ws_len);
@@ -259,6 +271,10 @@ impl Builder {
         match self.mode {
             Mode::Initial | Mode::BeforeHtml | Mode::BeforeHead => Ok(()),
             Mode::InHead | Mode::AfterHead => {
+                self.insert_text(ws);
+                Ok(())
+            }
+            Mode::Text => {
                 self.insert_text(ws);
                 Ok(())
             }
@@ -352,6 +368,11 @@ impl Builder {
                     Ok(false)
                 }
                 Token::StartTag { name, .. } if name == "head" => Ok(false),
+                Token::StartTag { name, attrs, .. } if TEXT_IN_HEAD.contains(&name.as_str()) => {
+                    self.enter_text(name, attrs.clone())?;
+                    Ok(false)
+                }
+                Token::StartTag { name, .. } if name == "noscript" => Err(ParseError::Unsupported("noscript in head")),
                 Token::StartTag { name, .. } if name == "template" => Err(ParseError::Unsupported("template")),
                 Token::EndTag(n) if n == "head" => {
                     self.open.pop();
@@ -389,6 +410,14 @@ impl Builder {
                     self.doc.append(h, e);
                     Ok(false)
                 }
+                Token::StartTag { name, attrs, .. } if TEXT_IN_HEAD.contains(&name.as_str()) => {
+                    // Spec: push head back on the stack, process in head, then remove it.
+                    let h = self.head.unwrap();
+                    self.open.push(h);
+                    self.enter_text(name, attrs.clone())?;
+                    self.pop_head_after_text = true;
+                    Ok(false)
+                }
                 Token::StartTag { name, .. } if name == "head" => Ok(false),
                 Token::EndTag(n) if !["body", "html", "br"].contains(&n.as_str()) => Ok(false),
                 _ => {
@@ -398,6 +427,22 @@ impl Builder {
                 }
             },
             Mode::InBody => self.in_body(t),
+            Mode::Text => {
+                match t {
+                    Token::Text(s) => self.insert_text(s),
+                    Token::EndTag(_) => {
+                        self.open.pop();
+                        if self.pop_head_after_text {
+                            self.pop_head_after_text = false;
+                            self.open.pop();
+                        }
+                        self.mode = self.orig;
+                    }
+                    // The tokenizer only emits text and the end tag inside raw content.
+                    _ => {}
+                }
+                Ok(false)
+            }
             Mode::AfterBody => match t {
                 Token::Comment(c) => {
                     let h = self.html.unwrap();
@@ -466,6 +511,20 @@ impl Builder {
                 }
             }
             n if HEAD_VOID.contains(&n) => self.insert_void(n, attrs)?,
+            n if TEXT_IN_HEAD.contains(&n) || n == "iframe" || n == "noembed" => self.enter_text(n, attrs)?,
+            "textarea" => {
+                self.enter_text("textarea", attrs)?;
+                self.skip_lf = true;
+            }
+            "xmp" => {
+                self.close_p_if_in_button_scope();
+                self.reconstruct()?;
+                self.enter_text("xmp", attrs)?;
+            }
+            "plaintext" => {
+                self.close_p_if_in_button_scope();
+                self.enter_text("plaintext", attrs)?;
+            }
             n if IGNORED_IN_BODY.contains(&n) => {}
             n if BLOCK.contains(&n) => {
                 self.close_p_if_in_button_scope();
