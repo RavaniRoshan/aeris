@@ -1,0 +1,518 @@
+Diff in /home/shiva/Rustanium/crates/sandbox/src/bin/probe.rs:12:
+     let skip = std::env::args().any(|a| a == "--no-sandbox-for-control");
+     if !skip {
+         match aeris_sandbox::enter_renderer_sandbox() {
+[31m-            Ok(r) => println!("sandbox=ok namespaces={} seccomp={}", r.namespaces, r.seccomp),
+(B[m[32m+            Ok(r) => println!(
+(B[m[32m+                "sandbox=ok namespaces={} seccomp={}",
+(B[m[32m+                r.namespaces, r.seccomp
+(B[m[32m+            ),
+(B[m             Err(e) => {
+                 println!("sandbox=failed {e:?}");
+                 std::process::exit(2);
+Diff in /home/shiva/Rustanium/crates/sandbox/src/bin/probe.rs:20:
+         }
+     }
+     attempt("read_etc_passwd", std::fs::read("/etc/passwd").is_ok());
+[31m-    attempt("create_file", std::fs::write("/tmp/aeris-sandbox-probe-file", b"x").is_ok());
+(B[m[32m+    attempt(
+(B[m[32m+        "create_file",
+(B[m[32m+        std::fs::write("/tmp/aeris-sandbox-probe-file", b"x").is_ok(),
+(B[m[32m+    );
+(B[m     attempt("list_dir", std::fs::read_dir("/").is_ok());
+[31m-    attempt("tcp_connect", std::net::TcpStream::connect("127.0.0.1:9").is_ok() || std::net::TcpListener::bind("127.0.0.1:0").is_ok());
+(B[m[31m-    attempt("udp_socket", std::net::UdpSocket::bind("127.0.0.1:0").is_ok());
+(B[m[31m-    attempt("unix_socket", std::os::unix::net::UnixStream::pair().is_ok());
+(B[m[31m-    attempt("spawn_process", std::process::Command::new("/bin/true").status().is_ok());
+(B[m[31m-    attempt("spawn_thread", std::thread::Builder::new().spawn(|| 1).map(|h| h.join().is_ok()).unwrap_or(false));
+(B[m[32m+    attempt(
+(B[m[32m+        "tcp_connect",
+(B[m[32m+        std::net::TcpStream::connect("127.0.0.1:9").is_ok()
+(B[m[32m+            || std::net::TcpListener::bind("127.0.0.1:0").is_ok(),
+(B[m[32m+    );
+(B[m[32m+    attempt(
+(B[m[32m+        "udp_socket",
+(B[m[32m+        std::net::UdpSocket::bind("127.0.0.1:0").is_ok(),
+(B[m[32m+    );
+(B[m[32m+    attempt(
+(B[m[32m+        "unix_socket",
+(B[m[32m+        std::os::unix::net::UnixStream::pair().is_ok(),
+(B[m[32m+    );
+(B[m[32m+    attempt(
+(B[m[32m+        "spawn_process",
+(B[m[32m+        std::process::Command::new("/bin/true").status().is_ok(),
+(B[m[32m+    );
+(B[m[32m+    attempt(
+(B[m[32m+        "spawn_thread",
+(B[m[32m+        std::thread::Builder::new()
+(B[m[32m+            .spawn(|| 1)
+(B[m[32m+            .map(|h| h.join().is_ok())
+(B[m[32m+            .unwrap_or(false),
+(B[m[32m+    );
+(B[m     // Allowed operations must keep working.
+     let v: Vec<u64> = (0..1_000_000).collect();
+     attempt("allocate", v.iter().sum::<u64>() == 499_999_500_000);
+Diff in /home/shiva/Rustanium/crates/sandbox/src/lib.rs:27:
+     }
+     #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+     {
+[31m-        Err(SandboxError::Unsupported("renderer sandbox is only implemented for Linux x86_64"))
+(B[m[32m+        Err(SandboxError::Unsupported(
+(B[m[32m+            "renderer sandbox is only implemented for Linux x86_64",
+(B[m[32m+        ))
+(B[m     }
+ }
+ 
+Diff in /home/shiva/Rustanium/crates/sandbox/src/sys.rs:76:
+ }
+ 
+ fn stmt(code: u16, k: u32) -> SockFilter {
+[31m-    SockFilter { code, jt: 0, jf: 0, k }
+(B[m[32m+    SockFilter {
+(B[m[32m+        code,
+(B[m[32m+        jt: 0,
+(B[m[32m+        jf: 0,
+(B[m[32m+        k,
+(B[m[32m+    }
+(B[m }
+ fn jump(code: u16, k: u32, jt: u8, jf: u8) -> SockFilter {
+     SockFilter { code, jt, jf, k }
+Diff in /home/shiva/Rustanium/crates/sandbox/src/sys.rs:102:
+         f.push(stmt(BPF_LD | BPF_W | BPF_ABS, OFF_ARG0_LO));
+         f.push(jump(BPF_JMP | BPF_JEQ | BPF_K, pid, 0, 1));
+         f.push(stmt(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
+[31m-        f.push(stmt(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | libc::EPERM as u32));
+(B[m[32m+        f.push(stmt(
+(B[m[32m+            BPF_RET | BPF_K,
+(B[m[32m+            SECCOMP_RET_ERRNO | libc::EPERM as u32,
+(B[m[32m+        ));
+(B[m     }
+[31m-    f.push(stmt(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | libc::EPERM as u32));
+(B[m[32m+    f.push(stmt(
+(B[m[32m+        BPF_RET | BPF_K,
+(B[m[32m+        SECCOMP_RET_ERRNO | libc::EPERM as u32,
+(B[m[32m+    ));
+(B[m     f
+ }
+ 
+Diff in /home/shiva/Rustanium/crates/sandbox/src/sys.rs:119:
+ 
+     // 2. Resource limits. SAFETY: valid pointer to a stack rlimit struct for the call duration.
+     for res in [libc::RLIMIT_FSIZE, libc::RLIMIT_CORE] {
+[31m-        let lim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+(B[m[32m+        let lim = libc::rlimit {
+(B[m[32m+            rlim_cur: 0,
+(B[m[32m+            rlim_max: 0,
+(B[m[32m+        };
+(B[m         if unsafe { libc::setrlimit(res, &lim) } != 0 {
+             return Err(SandboxError::Failed("setrlimit", errno()));
+         }
+Diff in /home/shiva/Rustanium/crates/sandbox/src/sys.rs:134:
+     // the kernel copies the program before returning.
+     let pid = std::process::id();
+     let filter = build_filter(pid);
+[31m-    let len = u16::try_from(filter.len()).map_err(|_| SandboxError::Failed("filter too long", 0))?;
+(B[m[31m-    let prog = SockFprog { len, filter: filter.as_ptr() };
+(B[m[32m+    let len =
+(B[m[32m+        u16::try_from(filter.len()).map_err(|_| SandboxError::Failed("filter too long", 0))?;
+(B[m[32m+    let prog = SockFprog {
+(B[m[32m+        len,
+(B[m[32m+        filter: filter.as_ptr(),
+(B[m[32m+    };
+(B[m     let r = unsafe {
+         libc::syscall(
+             libc::SYS_seccomp,
+Diff in /home/shiva/Rustanium/crates/sandbox/src/sys.rs:147:
+     if r != 0 {
+         return Err(SandboxError::Failed("seccomp", errno()));
+     }
+[31m-    Ok(Report { namespaces, no_new_privs: true, seccomp: true })
+(B[m[32m+    Ok(Report {
+(B[m[32m+        namespaces,
+(B[m[32m+        no_new_privs: true,
+(B[m[32m+        seccomp: true,
+(B[m[32m+    })
+(B[m }
+ 
+Diff in /home/shiva/Rustanium/crates/sandbox/tests/adversarial.rs:5:
+ use std::process::Command;
+ 
+ fn probe(args: &[&str]) -> (HashMap<String, String>, String) {
+[31m-    let out = Command::new(env!("CARGO_BIN_EXE_aeris-sandbox-probe")).args(args).output().expect("run probe");
+(B[m[32m+    let out = Command::new(env!("CARGO_BIN_EXE_aeris-sandbox-probe"))
+(B[m[32m+        .args(args)
+(B[m[32m+        .output()
+(B[m[32m+        .expect("run probe");
+(B[m     let text = String::from_utf8_lossy(&out.stdout).to_string();
+[31m-    let map = text.lines().filter_map(|l| l.split_once('=')).map(|(a, b)| (a.to_string(), b.to_string())).collect();
+(B[m[32m+    let map = text
+(B[m[32m+        .lines()
+(B[m[32m+        .filter_map(|l| l.split_once('='))
+(B[m[32m+        .map(|(a, b)| (a.to_string(), b.to_string()))
+(B[m[32m+        .collect();
+(B[m     (map, text)
+ }
+ 
+Diff in /home/shiva/Rustanium/crates/sandbox/tests/adversarial.rs:14:
+ #[test]
+ fn control_run_shows_attempts_are_real() {
+     let (m, text) = probe(&["--no-sandbox-for-control"]);
+[31m-    for k in ["read_etc_passwd", "create_file", "list_dir", "udp_socket", "unix_socket", "spawn_process", "spawn_thread", "allocate", "clock"] {
+(B[m[31m-        assert_eq!(m.get(k).map(String::as_str), Some("allowed"), "control {k}: {text}");
+(B[m[32m+    for k in [
+(B[m[32m+        "read_etc_passwd",
+(B[m[32m+        "create_file",
+(B[m[32m+        "list_dir",
+(B[m[32m+        "udp_socket",
+(B[m[32m+        "unix_socket",
+(B[m[32m+        "spawn_process",
+(B[m[32m+        "spawn_thread",
+(B[m[32m+        "allocate",
+(B[m[32m+        "clock",
+(B[m[32m+    ] {
+(B[m[32m+        assert_eq!(
+(B[m[32m+            m.get(k).map(String::as_str),
+(B[m[32m+            Some("allowed"),
+(B[m[32m+            "control {k}: {text}"
+(B[m[32m+        );
+(B[m     }
+ }
+ 
+Diff in /home/shiva/Rustanium/crates/sandbox/tests/adversarial.rs:24:
+     let (m, text) = probe(&[]);
+     assert!(text.starts_with("sandbox=ok"), "{text}");
+     assert!(text.contains("seccomp=true"), "{text}");
+[31m-    for k in ["read_etc_passwd", "create_file", "list_dir", "tcp_connect", "udp_socket", "unix_socket", "spawn_process", "spawn_thread"] {
+(B[m[31m-        assert_eq!(m.get(k).map(String::as_str), Some("denied"), "{k} must be denied: {text}");
+(B[m[32m+    for k in [
+(B[m[32m+        "read_etc_passwd",
+(B[m[32m+        "create_file",
+(B[m[32m+        "list_dir",
+(B[m[32m+        "tcp_connect",
+(B[m[32m+        "udp_socket",
+(B[m[32m+        "unix_socket",
+(B[m[32m+        "spawn_process",
+(B[m[32m+        "spawn_thread",
+(B[m[32m+    ] {
+(B[m[32m+        assert_eq!(
+(B[m[32m+            m.get(k).map(String::as_str),
+(B[m[32m+            Some("denied"),
+(B[m[32m+            "{k} must be denied: {text}"
+(B[m[32m+        );
+(B[m     }
+     for k in ["allocate", "clock"] {
+[31m-        assert_eq!(m.get(k).map(String::as_str), Some("allowed"), "{k} must still work: {text}");
+(B[m[32m+        assert_eq!(
+(B[m[32m+            m.get(k).map(String::as_str),
+(B[m[32m+            Some("allowed"),
+(B[m[32m+            "{k} must still work: {text}"
+(B[m[32m+        );
+(B[m     }
+     assert!(text.trim_end().ends_with("done"), "{text}");
+ }
+Diff in /home/shiva/Rustanium/crates/text/src/lib.rs:40:
+     NoFonts,
+ }
+ 
+[31m-const SERIF: &[&str] = &["DejaVu Serif", "Liberation Serif", "Noto Serif", "FreeSerif", "Times New Roman", "Georgia"];
+(B[m[31m-const SANS: &[&str] = &["DejaVu Sans", "Liberation Sans", "Noto Sans", "FreeSans", "Arial", "Helvetica", "Segoe UI"];
+(B[m[31m-const MONO: &[&str] = &["DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", "FreeMono", "Courier New", "Consolas"];
+(B[m[32m+const SERIF: &[&str] = &[
+(B[m[32m+    "DejaVu Serif",
+(B[m[32m+    "Liberation Serif",
+(B[m[32m+    "Noto Serif",
+(B[m[32m+    "FreeSerif",
+(B[m[32m+    "Times New Roman",
+(B[m[32m+    "Georgia",
+(B[m[32m+];
+(B[m[32m+const SANS: &[&str] = &[
+(B[m[32m+    "DejaVu Sans",
+(B[m[32m+    "Liberation Sans",
+(B[m[32m+    "Noto Sans",
+(B[m[32m+    "FreeSans",
+(B[m[32m+    "Arial",
+(B[m[32m+    "Helvetica",
+(B[m[32m+    "Segoe UI",
+(B[m[32m+];
+(B[m[32m+const MONO: &[&str] = &[
+(B[m[32m+    "DejaVu Sans Mono",
+(B[m[32m+    "Liberation Mono",
+(B[m[32m+    "Noto Sans Mono",
+(B[m[32m+    "FreeMono",
+(B[m[32m+    "Courier New",
+(B[m[32m+    "Consolas",
+(B[m[32m+];
+(B[m 
+ // ---------- local (system) fonts ----------
+ 
+Diff in /home/shiva/Rustanium/crates/text/src/lib.rs:77:
+                 .map(|s| s.to_string())
+                 .unwrap_or_else(|| faces[0].families.first().cloned().unwrap_or_default())
+         };
+[31m-        let catalog = FontCatalog { serif: pick(SERIF), sans_serif: pick(SANS), monospace: pick(MONO), faces };
+(B[m[31m-        Ok(LocalFonts { db, ids, catalog, data: RefCell::new(HashMap::new()), fallback_cache: RefCell::new(HashMap::new()) })
+(B[m[32m+        let catalog = FontCatalog {
+(B[m[32m+            serif: pick(SERIF),
+(B[m[32m+            sans_serif: pick(SANS),
+(B[m[32m+            monospace: pick(MONO),
+(B[m[32m+            faces,
+(B[m[32m+        };
+(B[m[32m+        Ok(LocalFonts {
+(B[m[32m+            db,
+(B[m[32m+            ids,
+(B[m[32m+            catalog,
+(B[m[32m+            data: RefCell::new(HashMap::new()),
+(B[m[32m+            fallback_cache: RefCell::new(HashMap::new()),
+(B[m[32m+        })
+(B[m     }
+ }
+ 
+Diff in /home/shiva/Rustanium/crates/text/src/lib.rs:91:
+             return Some(d.clone());
+         }
+         let id = *self.ids.get(face as usize)?;
+[31m-        let d = self.db.with_face_data(id, |d, i| (Arc::new(d.to_vec()), i))?;
+(B[m[32m+        let d = self
+(B[m[32m+            .db
+(B[m[32m+            .with_face_data(id, |d, i| (Arc::new(d.to_vec()), i))?;
+(B[m         self.data.borrow_mut().insert(face, d.clone());
+         Some(d)
+     }
+Diff in /home/shiva/Rustanium/crates/text/src/lib.rs:101:
+         }
+         let mut r = None;
+         for (i, id) in self.ids.iter().enumerate() {
+[31m-            let covers = self.db.with_face_data(*id, |d, idx| ttf_parser::Face::parse(d, idx).ok().and_then(|p| p.glyph_index(c)).is_some());
+(B[m[32m+            let covers = self.db.with_face_data(*id, |d, idx| {
+(B[m[32m+                ttf_parser::Face::parse(d, idx)
+(B[m[32m+                    .ok()
+(B[m[32m+                    .and_then(|p| p.glyph_index(c))
+(B[m[32m+                    .is_some()
+(B[m[32m+            });
+(B[m             if covers == Some(true) {
+                 r = Some(i as u32);
+                 break;
+Diff in /home/shiva/Rustanium/crates/text/src/lib.rs:144:
+ 
+ /// CSS Fonts 4 section 5.2 weight matching: pick the face index from `cands` closest to `w`.
+ pub fn match_weight(cands: &[(u32, u16)], w: u16) -> Option<u32> {
+[31m-    let below = |x: u16| cands.iter().filter(|(_, cw)| *cw <= x).max_by_key(|(_, cw)| *cw).map(|(i, _)| *i);
+(B[m[31m-    let above = |x: u16| cands.iter().filter(|(_, cw)| *cw >= x).min_by_key(|(_, cw)| *cw).map(|(i, _)| *i);
+(B[m[32m+    let below = |x: u16| {
+(B[m[32m+        cands
+(B[m[32m+            .iter()
+(B[m[32m+            .filter(|(_, cw)| *cw <= x)
+(B[m[32m+            .max_by_key(|(_, cw)| *cw)
+(B[m[32m+            .map(|(i, _)| *i)
+(B[m[32m+    };
+(B[m[32m+    let above = |x: u16| {
+(B[m[32m+        cands
+(B[m[32m+            .iter()
+(B[m[32m+            .filter(|(_, cw)| *cw >= x)
+(B[m[32m+            .min_by_key(|(_, cw)| *cw)
+(B[m[32m+            .map(|(i, _)| *i)
+(B[m[32m+    };
+(B[m     if (400..=500).contains(&w) {
+         cands
+             .iter()
+Diff in /home/shiva/Rustanium/crates/text/src/lib.rs:163:
+ 
+ impl<S: FontSource> Fonts<S> {
+     pub fn new(source: S) -> Self {
+[31m-        Fonts { source, faces: RefCell::new(HashMap::new()), query_cache: RefCell::new(HashMap::new()) }
+(B[m[32m+        Fonts {
+(B[m[32m+            source,
+(B[m[32m+            faces: RefCell::new(HashMap::new()),
+(B[m[32m+            query_cache: RefCell::new(HashMap::new()),
+(B[m[32m+        }
+(B[m     }
+ 
+     fn with_face<R>(&self, i: u32, f: impl FnOnce(&Face) -> R) -> Option<R> {
+Diff in /home/shiva/Rustanium/crates/text/src/lib.rs:170:
+         if !self.faces.borrow().contains_key(&i) {
+             let face = self.source.load(i).and_then(|(data, index)| {
+                 let p = ttf_parser::Face::parse(&data, index).ok()?;
+[31m-                let (upem, ascent, descent) = (p.units_per_em() as f32, p.ascender() as f32, -(p.descender() as f32));
+(B[m[31m-                Some(Face { data: data.clone(), index, upem, ascent, descent })
+(B[m[32m+                let (upem, ascent, descent) = (
+(B[m[32m+                    p.units_per_em() as f32,
+(B[m[32m+                    p.ascender() as f32,
+(B[m[32m+                    -(p.descender() as f32),
+(B[m[32m+                );
+(B[m[32m+                Some(Face {
+(B[m[32m+                    data: data.clone(),
+(B[m[32m+                    index,
+(B[m[32m+                    upem,
+(B[m[32m+                    ascent,
+(B[m[32m+                    descent,
+(B[m[32m+                })
+(B[m             });
+             self.faces.borrow_mut().insert(i, face);
+         }
+Diff in /home/shiva/Rustanium/crates/text/src/lib.rs:185:
+         }
+         let cat = self.source.catalog();
+         let mut r = None;
+[31m-        let names = key.families.iter().map(|f| match f.to_ascii_lowercase().as_str() {
+(B[m[31m-            "serif" => cat.serif.clone(),
+(B[m[31m-            "sans-serif" | "system-ui" | "ui-sans-serif" | "cursive" | "fantasy" => cat.sans_serif.clone(),
+(B[m[31m-            "monospace" | "ui-monospace" => cat.monospace.clone(),
+(B[m[31m-            _ => f.clone(),
+(B[m[31m-        });
+(B[m[32m+        let names = key
+(B[m[32m+            .families
+(B[m[32m+            .iter()
+(B[m[32m+            .map(|f| match f.to_ascii_lowercase().as_str() {
+(B[m[32m+                "serif" => cat.serif.clone(),
+(B[m[32m+                "sans-serif" | "system-ui" | "ui-sans-serif" | "cursive" | "fantasy" => {
+(B[m[32m+                    cat.sans_serif.clone()
+(B[m[32m+                }
+(B[m[32m+                "monospace" | "ui-monospace" => cat.monospace.clone(),
+(B[m[32m+                _ => f.clone(),
+(B[m[32m+            });
+(B[m         for name in names.chain(std::iter::once(cat.serif.clone())) {
+             let fam: Vec<(u32, &FaceInfo)> = cat
+                 .faces
+Diff in /home/shiva/Rustanium/crates/text/src/lib.rs:203:
+                 continue;
+             }
+             // Style first (italic preferred if requested, else normal), then weight.
+[31m-            let styled: Vec<(u32, u16)> = fam.iter().filter(|(_, f)| f.italic == key.italic).map(|(i, f)| (*i, f.weight)).collect();
+(B[m[31m-            let pool: Vec<(u32, u16)> = if styled.is_empty() { fam.iter().map(|(i, f)| (*i, f.weight)).collect() } else { styled };
+(B[m[32m+            let styled: Vec<(u32, u16)> = fam
+(B[m[32m+                .iter()
+(B[m[32m+                .filter(|(_, f)| f.italic == key.italic)
+(B[m[32m+                .map(|(i, f)| (*i, f.weight))
+(B[m[32m+                .collect();
+(B[m[32m+            let pool: Vec<(u32, u16)> = if styled.is_empty() {
+(B[m[32m+                fam.iter().map(|(i, f)| (*i, f.weight)).collect()
+(B[m[32m+            } else {
+(B[m[32m+                styled
+(B[m[32m+            };
+(B[m             r = match_weight(&pool, key.weight);
+             if r.is_some() {
+                 break;
+Diff in /home/shiva/Rustanium/crates/text/src/lib.rs:215:
+     }
+ 
+     fn has_glyph(&self, face: u32, c: char) -> bool {
+[31m-        self.with_face(face, |f| ttf_parser::Face::parse(&f.data, f.index).ok().and_then(|p| p.glyph_index(c)).is_some()).unwrap_or(false)
+(B[m[32m+        self.with_face(face, |f| {
+(B[m[32m+            ttf_parser::Face::parse(&f.data, f.index)
+(B[m[32m+                .ok()
+(B[m[32m+                .and_then(|p| p.glyph_index(c))
+(B[m[32m+                .is_some()
+(B[m[32m+        })
+(B[m[32m+        .unwrap_or(false)
+(B[m     }
+ 
+     fn shape_run(&self, face: u32, text: &str, size: f32, x0: f32, out: &mut Vec<Glyph>) -> f32 {
+Diff in /home/shiva/Rustanium/crates/text/src/lib.rs:222:
+         self.with_face(face, |f| {
+[31m-            let Some(rb) = rustybuzz::Face::from_slice(&f.data, f.index) else { return 0.0 };
+(B[m[32m+            let Some(rb) = rustybuzz::Face::from_slice(&f.data, f.index) else {
+(B[m[32m+                return 0.0;
+(B[m[32m+            };
+(B[m             let mut buf = rustybuzz::UnicodeBuffer::new();
+             buf.push_str(text);
+             buf.guess_segment_properties();
+Diff in /home/shiva/Rustanium/crates/text/src/lib.rs:228:
+             let scale = size / f.upem;
+             let mut x = x0;
+             for (info, pos) in gb.glyph_infos().iter().zip(gb.glyph_positions()) {
+[31m-                out.push(Glyph { font: face, id: info.glyph_id as u16, x: x + pos.x_offset as f32 * scale, y: -(pos.y_offset as f32) * scale });
+(B[m[32m+                out.push(Glyph {
+(B[m[32m+                    font: face,
+(B[m[32m+                    id: info.glyph_id as u16,
+(B[m[32m+                    x: x + pos.x_offset as f32 * scale,
+(B[m[32m+                    y: -(pos.y_offset as f32) * scale,
+(B[m[32m+                });
+(B[m                 x += pos.x_advance as f32 * scale;
+             }
+             x - x0
+Diff in /home/shiva/Rustanium/crates/text/src/lib.rs:239:
+ 
+ impl<S: FontSource> Shaper for Fonts<S> {
+     fn shape(&self, text: &str, key: &FontKey) -> Shaped {
+[31m-        let Some(primary) = self.primary(key) else { return Shaped { width: 0.0, glyphs: vec![] } };
+(B[m[32m+        let Some(primary) = self.primary(key) else {
+(B[m[32m+            return Shaped {
+(B[m[32m+                width: 0.0,
+(B[m[32m+                glyphs: vec![],
+(B[m[32m+            };
+(B[m[32m+        };
+(B[m         let mut runs: Vec<(u32, String)> = vec![];
+         for c in text.chars() {
+[31m-            let face = if c.is_whitespace() || self.has_glyph(primary, c) { primary } else { self.source.fallback(c).unwrap_or(primary) };
+(B[m[32m+            let face = if c.is_whitespace() || self.has_glyph(primary, c) {
+(B[m[32m+                primary
+(B[m[32m+            } else {
+(B[m[32m+                self.source.fallback(c).unwrap_or(primary)
+(B[m[32m+            };
+(B[m             match runs.last_mut() {
+                 Some((f, s)) if *f == face => s.push(c),
+                 _ => runs.push((face, c.to_string())),
+Diff in /home/shiva/Rustanium/crates/text/src/lib.rs:258:
+ 
+     fn metrics(&self, key: &FontKey) -> FontMetrics {
+         self.primary(key)
+[31m-            .and_then(|i| self.with_face(i, |f| FontMetrics { ascent: f.ascent * key.size / f.upem, descent: f.descent * key.size / f.upem }))
+(B[m[31m-            .unwrap_or(FontMetrics { ascent: key.size * 0.8, descent: key.size * 0.2 })
+(B[m[32m+            .and_then(|i| {
+(B[m[32m+                self.with_face(i, |f| FontMetrics {
+(B[m[32m+                    ascent: f.ascent * key.size / f.upem,
+(B[m[32m+                    descent: f.descent * key.size / f.upem,
+(B[m[32m+                })
+(B[m[32m+            })
+(B[m[32m+            .unwrap_or(FontMetrics {
+(B[m[32m+                ascent: key.size * 0.8,
+(B[m[32m+                descent: key.size * 0.2,
+(B[m[32m+            })
+(B[m     }
+ }
+ 
+Diff in /home/shiva/Rustanium/crates/text/src/lib.rs:288:
+     }
+     fn outline(&self, font: u32, glyph: u16, sink: &mut dyn OutlineSink) -> bool {
+         self.with_face(font, |f| {
+[31m-            ttf_parser::Face::parse(&f.data, f.index).ok().and_then(|p| p.outline_glyph(ttf_parser::GlyphId(glyph), &mut Bridge(sink))).is_some()
+(B[m[32m+            ttf_parser::Face::parse(&f.data, f.index)
+(B[m[32m+                .ok()
+(B[m[32m+                .and_then(|p| p.outline_glyph(ttf_parser::GlyphId(glyph), &mut Bridge(sink)))
+(B[m[32m+                .is_some()
+(B[m         })
+         .unwrap_or(false)
+     }
+Diff in /home/shiva/Rustanium/crates/text/src/lib.rs:314:
+     #[test]
+     fn shapes_text_with_system_font() {
+         let f = SystemFonts::load().expect("no system fonts installed");
+[31m-        let key = FontKey { families: vec!["sans-serif".into()], size: 16.0, weight: 400, italic: false };
+(B[m[32m+        let key = FontKey {
+(B[m[32m+            families: vec!["sans-serif".into()],
+(B[m[32m+            size: 16.0,
+(B[m[32m+            weight: 400,
+(B[m[32m+            italic: false,
+(B[m[32m+        };
+(B[m         let s = f.shape("Hello", &key);
+         assert_eq!(s.glyphs.len(), 5);
+         assert!(s.width > 16.0 && s.width < 80.0, "width {}", s.width);
+Diff in /home/shiva/Rustanium/crates/text/src/lib.rs:339:
+     #[test]
+     fn bold_is_wider_or_equal_and_fallback_returns_one_glyph() {
+         let f = SystemFonts::load().unwrap();
+[31m-        let k = FontKey { families: vec!["sans-serif".into()], size: 16.0, weight: 400, italic: false };
+(B[m[31m-        let kb = FontKey { weight: 700, ..k.clone() };
+(B[m[32m+        let k = FontKey {
+(B[m[32m+            families: vec!["sans-serif".into()],
+(B[m[32m+            size: 16.0,
+(B[m[32m+            weight: 400,
+(B[m[32m+            italic: false,
+(B[m[32m+        };
+(B[m[32m+        let kb = FontKey {
+(B[m[32m+            weight: 700,
+(B[m[32m+            ..k.clone()
+(B[m[32m+        };
+(B[m         assert!(f.shape("mmmm", &kb).width >= f.shape("mmmm", &k).width);
+         let s = f.shape("\u{4e2d}", &k);
+         assert_eq!(s.glyphs.len(), 1);

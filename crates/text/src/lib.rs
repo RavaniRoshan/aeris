@@ -1,5 +1,10 @@
-//! System font discovery (fontdb), shaping (rustybuzz) and glyph outlines (ttf-parser). ADR 0003.
-//! Fonts are discovered on the local system and never bundled. No web fonts.
+//! Fonts, shaping (rustybuzz) and glyph outlines (ttf-parser). ADR 0003.
+//!
+//! Font data comes from a `FontSource`: `LocalFonts` enumerates system fonts with fontdb (browser
+//! process / single-process tools); a sandboxed renderer uses a brokered source that requests
+//! bytes for catalog indices over IPC. A face is identified everywhere by its catalog index, so
+//! glyph references in display lists are meaningful in both processes. Fonts are never bundled
+//! and web fonts are not supported.
 #![forbid(unsafe_code)]
 
 use aeris_layout::{FontKey, FontMetrics, Glyph, GlyphOutlines, OutlineSink, Shaped, Shaper};
@@ -7,23 +12,30 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-struct Face {
-    data: Arc<Vec<u8>>,
-    index: u32,
-    upem: f32,
-    ascent: f32,
-    descent: f32,
+#[derive(Debug, Clone, PartialEq)]
+pub struct FaceInfo {
+    pub families: Vec<String>,
+    pub weight: u16,
+    pub italic: bool,
 }
 
-/// (families, weight, italic)
-type QueryKey = (Vec<String>, u16, bool);
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FontCatalog {
+    pub faces: Vec<FaceInfo>,
+    pub serif: String,
+    pub sans_serif: String,
+    pub monospace: String,
+}
 
-pub struct SystemFonts {
-    db: fontdb::Database,
-    faces: RefCell<Vec<Face>>,
-    loaded: RefCell<HashMap<fontdb::ID, u32>>,
-    fallback_cache: RefCell<HashMap<char, Option<u32>>>,
-    query_cache: RefCell<HashMap<QueryKey, Option<u32>>>,
+/// Font file bytes plus the face index inside that file.
+pub type FontData = (Arc<Vec<u8>>, u32);
+
+pub trait FontSource {
+    fn catalog(&self) -> &FontCatalog;
+    /// Bytes of the font file containing face `face` and the face index within that file.
+    fn load(&self, face: u32) -> Option<FontData>;
+    /// A face covering `c`, if any.
+    fn fallback(&self, c: char) -> Option<u32>;
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -57,64 +69,182 @@ const MONO: &[&str] = &[
     "Consolas",
 ];
 
-impl SystemFonts {
+// ---------- local (system) fonts ----------
+
+pub struct LocalFonts {
+    db: fontdb::Database,
+    ids: Vec<fontdb::ID>,
+    catalog: FontCatalog,
+    data: RefCell<HashMap<u32, FontData>>,
+    fallback_cache: RefCell<HashMap<char, Option<u32>>>,
+}
+
+impl LocalFonts {
     pub fn load() -> Result<Self, FontError> {
         let mut db = fontdb::Database::new();
         db.load_system_fonts();
         if db.is_empty() {
             return Err(FontError::NoFonts);
         }
-        let pick = |db: &fontdb::Database, list: &[&str]| {
+        let mut ids = vec![];
+        let mut faces = vec![];
+        for f in db.faces() {
+            ids.push(f.id);
+            faces.push(FaceInfo {
+                families: f.families.iter().map(|(n, _)| n.clone()).collect(),
+                weight: f.weight.0,
+                italic: f.style != fontdb::Style::Normal,
+            });
+        }
+        let pick = |list: &[&str]| {
             list.iter()
-                .find(|n| {
-                    db.faces()
-                        .any(|f| f.families.iter().any(|(fam, _)| fam == *n))
-                })
+                .find(|n| faces.iter().any(|f| f.families.iter().any(|x| x == *n)))
                 .map(|s| s.to_string())
+                .unwrap_or_else(|| faces[0].families.first().cloned().unwrap_or_default())
         };
-        if let Some(n) = pick(&db, SERIF) {
-            db.set_serif_family(n);
-        }
-        if let Some(n) = pick(&db, SANS) {
-            db.set_sans_serif_family(n.clone());
-            db.set_cursive_family(n.clone());
-            db.set_fantasy_family(n);
-        }
-        if let Some(n) = pick(&db, MONO) {
-            db.set_monospace_family(n);
-        }
-        Ok(SystemFonts {
+        let catalog = FontCatalog {
+            serif: pick(SERIF),
+            sans_serif: pick(SANS),
+            monospace: pick(MONO),
+            faces,
+        };
+        Ok(LocalFonts {
             db,
-            faces: RefCell::new(vec![]),
-            loaded: RefCell::new(HashMap::new()),
+            ids,
+            catalog,
+            data: RefCell::new(HashMap::new()),
             fallback_cache: RefCell::new(HashMap::new()),
-            query_cache: RefCell::new(HashMap::new()),
         })
     }
+}
 
+impl FontSource for LocalFonts {
+    fn catalog(&self) -> &FontCatalog {
+        &self.catalog
+    }
+    fn load(&self, face: u32) -> Option<FontData> {
+        if let Some(d) = self.data.borrow().get(&face) {
+            return Some(d.clone());
+        }
+        let id = *self.ids.get(face as usize)?;
+        let d = self
+            .db
+            .with_face_data(id, |d, i| (Arc::new(d.to_vec()), i))?;
+        self.data.borrow_mut().insert(face, d.clone());
+        Some(d)
+    }
+    fn fallback(&self, c: char) -> Option<u32> {
+        if let Some(v) = self.fallback_cache.borrow().get(&c) {
+            return *v;
+        }
+        let mut r = None;
+        for (i, id) in self.ids.iter().enumerate() {
+            let covers = self.db.with_face_data(*id, |d, idx| {
+                ttf_parser::Face::parse(d, idx)
+                    .ok()
+                    .and_then(|p| p.glyph_index(c))
+                    .is_some()
+            });
+            if covers == Some(true) {
+                r = Some(i as u32);
+                break;
+            }
+        }
+        self.fallback_cache.borrow_mut().insert(c, r);
+        r
+    }
+}
+
+// ---------- shaping over any source ----------
+
+struct Face {
+    data: Arc<Vec<u8>>,
+    index: u32,
+    upem: f32,
+    ascent: f32,
+    descent: f32,
+}
+
+/// (families, weight, italic)
+type QueryKey = (Vec<String>, u16, bool);
+
+pub struct Fonts<S: FontSource> {
+    pub source: S,
+    faces: RefCell<HashMap<u32, Option<Face>>>,
+    query_cache: RefCell<HashMap<QueryKey, Option<u32>>>,
+}
+
+pub type SystemFonts = Fonts<LocalFonts>;
+
+impl SystemFonts {
+    pub fn load() -> Result<Self, FontError> {
+        Ok(Fonts::new(LocalFonts::load()?))
+    }
     pub fn face_count(&self) -> usize {
-        self.db.len()
+        self.source.catalog().faces.len()
+    }
+}
+
+/// CSS Fonts 4 section 5.2 weight matching: pick the face index from `cands` closest to `w`.
+pub fn match_weight(cands: &[(u32, u16)], w: u16) -> Option<u32> {
+    let below = |x: u16| {
+        cands
+            .iter()
+            .filter(|(_, cw)| *cw <= x)
+            .max_by_key(|(_, cw)| *cw)
+            .map(|(i, _)| *i)
+    };
+    let above = |x: u16| {
+        cands
+            .iter()
+            .filter(|(_, cw)| *cw >= x)
+            .min_by_key(|(_, cw)| *cw)
+            .map(|(i, _)| *i)
+    };
+    if (400..=500).contains(&w) {
+        cands
+            .iter()
+            .filter(|(_, cw)| *cw >= w && *cw <= 500)
+            .min_by_key(|(_, cw)| *cw)
+            .map(|(i, _)| *i)
+            .or_else(|| below(w))
+            .or_else(|| above(w))
+    } else if w < 400 {
+        below(w).or_else(|| above(w))
+    } else {
+        above(w).or_else(|| below(w))
+    }
+}
+
+impl<S: FontSource> Fonts<S> {
+    pub fn new(source: S) -> Self {
+        Fonts {
+            source,
+            faces: RefCell::new(HashMap::new()),
+            query_cache: RefCell::new(HashMap::new()),
+        }
     }
 
-    fn load_face(&self, id: fontdb::ID) -> Option<u32> {
-        if let Some(i) = self.loaded.borrow().get(&id) {
-            return Some(*i);
+    fn with_face<R>(&self, i: u32, f: impl FnOnce(&Face) -> R) -> Option<R> {
+        if !self.faces.borrow().contains_key(&i) {
+            let face = self.source.load(i).and_then(|(data, index)| {
+                let p = ttf_parser::Face::parse(&data, index).ok()?;
+                let (upem, ascent, descent) = (
+                    p.units_per_em() as f32,
+                    p.ascender() as f32,
+                    -(p.descender() as f32),
+                );
+                Some(Face {
+                    data: data.clone(),
+                    index,
+                    upem,
+                    ascent,
+                    descent,
+                })
+            });
+            self.faces.borrow_mut().insert(i, face);
         }
-        let (data, index) = self.db.with_face_data(id, |d, i| (d.to_vec(), i))?;
-        let f = ttf_parser::Face::parse(&data, index).ok()?;
-        let upem = f.units_per_em() as f32;
-        let (ascent, descent) = (f.ascender() as f32, -(f.descender() as f32));
-        let mut faces = self.faces.borrow_mut();
-        let i = faces.len() as u32;
-        faces.push(Face {
-            data: Arc::new(data),
-            index,
-            upem,
-            ascent,
-            descent,
-        });
-        self.loaded.borrow_mut().insert(id, i);
-        Some(i)
+        self.faces.borrow().get(&i).and_then(|o| o.as_ref()).map(f)
     }
 
     fn primary(&self, key: &FontKey) -> Option<u32> {
@@ -122,91 +252,87 @@ impl SystemFonts {
         if let Some(v) = self.query_cache.borrow().get(&ck) {
             return *v;
         }
-        let fams: Vec<fontdb::Family> = key
+        let cat = self.source.catalog();
+        let mut r = None;
+        let names = key
             .families
             .iter()
             .map(|f| match f.to_ascii_lowercase().as_str() {
-                "serif" => fontdb::Family::Serif,
-                "sans-serif" | "system-ui" | "ui-sans-serif" => fontdb::Family::SansSerif,
-                "monospace" | "ui-monospace" => fontdb::Family::Monospace,
-                "cursive" => fontdb::Family::Cursive,
-                "fantasy" => fontdb::Family::Fantasy,
-                _ => fontdb::Family::Name(f),
-            })
-            .chain(std::iter::once(fontdb::Family::Serif))
-            .collect();
-        let q = fontdb::Query {
-            families: &fams,
-            weight: fontdb::Weight(key.weight),
-            stretch: fontdb::Stretch::Normal,
-            style: if key.italic {
-                fontdb::Style::Italic
+                "serif" => cat.serif.clone(),
+                "sans-serif" | "system-ui" | "ui-sans-serif" | "cursive" | "fantasy" => {
+                    cat.sans_serif.clone()
+                }
+                "monospace" | "ui-monospace" => cat.monospace.clone(),
+                _ => f.clone(),
+            });
+        for name in names.chain(std::iter::once(cat.serif.clone())) {
+            let fam: Vec<(u32, &FaceInfo)> = cat
+                .faces
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| f.families.iter().any(|n| n.eq_ignore_ascii_case(&name)))
+                .map(|(i, f)| (i as u32, f))
+                .collect();
+            if fam.is_empty() {
+                continue;
+            }
+            // Style first (italic preferred if requested, else normal), then weight.
+            let styled: Vec<(u32, u16)> = fam
+                .iter()
+                .filter(|(_, f)| f.italic == key.italic)
+                .map(|(i, f)| (*i, f.weight))
+                .collect();
+            let pool: Vec<(u32, u16)> = if styled.is_empty() {
+                fam.iter().map(|(i, f)| (*i, f.weight)).collect()
             } else {
-                fontdb::Style::Normal
-            },
-        };
-        let r = self.db.query(&q).and_then(|id| self.load_face(id));
+                styled
+            };
+            r = match_weight(&pool, key.weight);
+            if r.is_some() {
+                break;
+            }
+        }
         self.query_cache.borrow_mut().insert(ck, r);
         r
     }
 
     fn has_glyph(&self, face: u32, c: char) -> bool {
-        let faces = self.faces.borrow();
-        let f = &faces[face as usize];
-        ttf_parser::Face::parse(&f.data, f.index)
-            .ok()
-            .and_then(|p| p.glyph_index(c))
-            .is_some()
-    }
-
-    fn fallback(&self, c: char) -> Option<u32> {
-        if let Some(v) = self.fallback_cache.borrow().get(&c) {
-            return *v;
-        }
-        let ids: Vec<fontdb::ID> = self.db.faces().map(|f| f.id).collect();
-        let mut r = None;
-        for id in ids {
-            let covers = self.db.with_face_data(id, |d, i| {
-                ttf_parser::Face::parse(d, i)
-                    .ok()
-                    .and_then(|p| p.glyph_index(c))
-                    .is_some()
-            });
-            if covers == Some(true) {
-                r = self.load_face(id);
-                break;
-            }
-        }
-        self.fallback_cache.borrow_mut().insert(c, r);
-        r
+        self.with_face(face, |f| {
+            ttf_parser::Face::parse(&f.data, f.index)
+                .ok()
+                .and_then(|p| p.glyph_index(c))
+                .is_some()
+        })
+        .unwrap_or(false)
     }
 
     fn shape_run(&self, face: u32, text: &str, size: f32, x0: f32, out: &mut Vec<Glyph>) -> f32 {
-        let faces = self.faces.borrow();
-        let f = &faces[face as usize];
-        let Some(rb) = rustybuzz::Face::from_slice(&f.data, f.index) else {
-            return 0.0;
-        };
-        let mut buf = rustybuzz::UnicodeBuffer::new();
-        buf.push_str(text);
-        buf.guess_segment_properties();
-        let gb = rustybuzz::shape(&rb, &[], buf);
-        let scale = size / f.upem;
-        let mut x = x0;
-        for (info, pos) in gb.glyph_infos().iter().zip(gb.glyph_positions()) {
-            out.push(Glyph {
-                font: face,
-                id: info.glyph_id as u16,
-                x: x + pos.x_offset as f32 * scale,
-                y: -(pos.y_offset as f32) * scale,
-            });
-            x += pos.x_advance as f32 * scale;
-        }
-        x - x0
+        self.with_face(face, |f| {
+            let Some(rb) = rustybuzz::Face::from_slice(&f.data, f.index) else {
+                return 0.0;
+            };
+            let mut buf = rustybuzz::UnicodeBuffer::new();
+            buf.push_str(text);
+            buf.guess_segment_properties();
+            let gb = rustybuzz::shape(&rb, &[], buf);
+            let scale = size / f.upem;
+            let mut x = x0;
+            for (info, pos) in gb.glyph_infos().iter().zip(gb.glyph_positions()) {
+                out.push(Glyph {
+                    font: face,
+                    id: info.glyph_id as u16,
+                    x: x + pos.x_offset as f32 * scale,
+                    y: -(pos.y_offset as f32) * scale,
+                });
+                x += pos.x_advance as f32 * scale;
+            }
+            x - x0
+        })
+        .unwrap_or(0.0)
     }
 }
 
-impl Shaper for SystemFonts {
+impl<S: FontSource> Shaper for Fonts<S> {
     fn shape(&self, text: &str, key: &FontKey) -> Shaped {
         let Some(primary) = self.primary(key) else {
             return Shaped {
@@ -214,13 +340,12 @@ impl Shaper for SystemFonts {
                 glyphs: vec![],
             };
         };
-        // Split into runs by covering face (primary first, then per-character fallback).
         let mut runs: Vec<(u32, String)> = vec![];
         for c in text.chars() {
-            let face = if self.has_glyph(primary, c) || c.is_whitespace() {
+            let face = if c.is_whitespace() || self.has_glyph(primary, c) {
                 primary
             } else {
-                self.fallback(c).unwrap_or(primary)
+                self.source.fallback(c).unwrap_or(primary)
             };
             match runs.last_mut() {
                 Some((f, s)) if *f == face => s.push(c),
@@ -236,20 +361,17 @@ impl Shaper for SystemFonts {
     }
 
     fn metrics(&self, key: &FontKey) -> FontMetrics {
-        match self.primary(key) {
-            Some(i) => {
-                let faces = self.faces.borrow();
-                let f = &faces[i as usize];
-                FontMetrics {
+        self.primary(key)
+            .and_then(|i| {
+                self.with_face(i, |f| FontMetrics {
                     ascent: f.ascent * key.size / f.upem,
                     descent: f.descent * key.size / f.upem,
-                }
-            }
-            None => FontMetrics {
+                })
+            })
+            .unwrap_or(FontMetrics {
                 ascent: key.size * 0.8,
                 descent: key.size * 0.2,
-            },
-        }
+            })
     }
 }
 
@@ -272,26 +394,35 @@ impl ttf_parser::OutlineBuilder for Bridge<'_> {
     }
 }
 
-impl GlyphOutlines for SystemFonts {
+impl<S: FontSource> GlyphOutlines for Fonts<S> {
     fn units_per_em(&self, font: u32) -> Option<f32> {
-        self.faces.borrow().get(font as usize).map(|f| f.upem)
+        self.with_face(font, |f| f.upem)
     }
     fn outline(&self, font: u32, glyph: u16, sink: &mut dyn OutlineSink) -> bool {
-        let faces = self.faces.borrow();
-        let Some(f) = faces.get(font as usize) else {
-            return false;
-        };
-        let Ok(p) = ttf_parser::Face::parse(&f.data, f.index) else {
-            return false;
-        };
-        p.outline_glyph(ttf_parser::GlyphId(glyph), &mut Bridge(sink))
-            .is_some()
+        self.with_face(font, |f| {
+            ttf_parser::Face::parse(&f.data, f.index)
+                .ok()
+                .and_then(|p| p.outline_glyph(ttf_parser::GlyphId(glyph), &mut Bridge(sink)))
+                .is_some()
+        })
+        .unwrap_or(false)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn css_weight_matching() {
+        let c = [(0, 100), (1, 300), (2, 400), (3, 600), (4, 900)];
+        assert_eq!(match_weight(&c, 400), Some(2));
+        assert_eq!(match_weight(&c, 500), Some(2)); // nothing in 500..=500, then below
+        assert_eq!(match_weight(&c, 700), Some(4)); // above first
+        assert_eq!(match_weight(&c, 200), Some(0)); // below first
+        assert_eq!(match_weight(&[(0, 700)], 300), Some(0));
+        assert_eq!(match_weight(&[(5, 450), (6, 500)], 420), Some(5));
+    }
 
     // These tests require at least one system font; they fail (not skip) if none is installed,
     // because rendering cannot work without one. Exact advances are font-dependent and not asserted.
@@ -326,7 +457,7 @@ mod tests {
     }
 
     #[test]
-    fn bold_is_wider_or_equal_and_fallback_finds_cjk_if_installed() {
+    fn bold_is_wider_or_equal_and_fallback_returns_one_glyph() {
         let f = SystemFonts::load().unwrap();
         let k = FontKey {
             families: vec!["sans-serif".into()],
@@ -339,7 +470,6 @@ mod tests {
             ..k.clone()
         };
         assert!(f.shape("mmmm", &kb).width >= f.shape("mmmm", &k).width);
-        // Fallback: a CJK character either finds a covering face or reports glyph id 0 (.notdef).
         let s = f.shape("\u{4e2d}", &k);
         assert_eq!(s.glyphs.len(), 1);
     }
