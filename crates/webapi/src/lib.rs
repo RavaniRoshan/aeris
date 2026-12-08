@@ -284,6 +284,7 @@ fn install_node(vm: &mut Vm, p: ObjRef) {
             Ok(Value::Num(match &h.doc.node(id).unwrap().data {
                 NodeData::Element { .. } => 1.0,
                 NodeData::Text(_) => 3.0,
+                NodeData::ProcessingInstruction { .. } => 7.0,
                 NodeData::Comment(_) => 8.0,
                 NodeData::Document => 9.0,
                 NodeData::Doctype(_) => 10.0,
@@ -296,6 +297,7 @@ fn install_node(vm: &mut Vm, p: ObjRef) {
             Ok(js(&match &h.doc.node(id).unwrap().data {
                 NodeData::Element { name, .. } => name.to_ascii_uppercase(),
                 NodeData::Text(_) => "#text".into(),
+                NodeData::ProcessingInstruction { target, .. } => target.clone(),
                 NodeData::Comment(_) => "#comment".into(),
                 NodeData::Document => "#document".into(),
                 NodeData::Doctype(n) => n.clone(),

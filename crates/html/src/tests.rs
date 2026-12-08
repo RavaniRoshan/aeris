@@ -43,7 +43,12 @@ fn self_closing_comment_doctype() {
     assert_eq!(
         t("<!DOCTYPE html><!-- hi --><br/>").unwrap(),
         vec![
-            Token::Doctype("html".into()),
+            Token::Doctype {
+                name: Some("html".into()),
+                public_id: None,
+                system_id: None,
+                force_quirks: false
+            },
             Token::Comment(" hi ".into()),
             Token::StartTag {
                 name: "br".into(),

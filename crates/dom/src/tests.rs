@@ -154,3 +154,30 @@ fn serialization_rules() {
     let head = d.find_first("head").unwrap();
     assert_eq!(d.inner_html(head), "<style>a>b</style>");
 }
+
+#[test]
+fn quirks_mode_from_doctype_and_processing_instructions() {
+    let m = |s: &str| parse(s, aeris_html::Limits::default()).unwrap().mode;
+    assert_eq!(m("<!DOCTYPE html>"), QuirksMode::NoQuirks);
+    assert_eq!(m("<p>no doctype"), QuirksMode::Quirks);
+    assert_eq!(
+        m("<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.01 Transitional//EN\">"),
+        QuirksMode::Quirks
+    );
+    assert_eq!(m("<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.01 Transitional//EN\" \"http://www.w3.org/TR/html4/loose.dtd\">"), QuirksMode::LimitedQuirks);
+    assert_eq!(
+        m("<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\" \"x\">"),
+        QuirksMode::NoQuirks
+    );
+    let d = parse(
+        "<!DOCTYPE html><?target some data?><p>x",
+        aeris_html::Limits::default(),
+    )
+    .unwrap();
+    assert!(
+        d.snapshot().contains("<?target some data?>")
+            || d.snapshot().contains("<?target some data>"),
+        "{}",
+        d.snapshot()
+    );
+}

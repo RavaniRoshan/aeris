@@ -193,6 +193,115 @@ fn is_ws(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\x0c' | '\r' | ' ')
 }
 
+const QUIRKS_PUBLIC_PREFIXES: &[&str] = &[
+    "+//silmaril//dtd html pro v0r11 19970101//",
+    "-//as//dtd html 3.0 aswedit + extensions//",
+    "-//advasoft ltd//dtd html 3.0 aswedit + extensions//",
+    "-//ietf//dtd html 2.0 level 1//",
+    "-//ietf//dtd html 2.0 level 2//",
+    "-//ietf//dtd html 2.0 strict level 1//",
+    "-//ietf//dtd html 2.0 strict level 2//",
+    "-//ietf//dtd html 2.0 strict//",
+    "-//ietf//dtd html 2.0//",
+    "-//ietf//dtd html 2.1e//",
+    "-//ietf//dtd html 3.0//",
+    "-//ietf//dtd html 3.2 final//",
+    "-//ietf//dtd html 3.2//",
+    "-//ietf//dtd html 3//",
+    "-//ietf//dtd html level 0//",
+    "-//ietf//dtd html level 1//",
+    "-//ietf//dtd html level 2//",
+    "-//ietf//dtd html level 3//",
+    "-//ietf//dtd html strict level 0//",
+    "-//ietf//dtd html strict level 1//",
+    "-//ietf//dtd html strict level 2//",
+    "-//ietf//dtd html strict level 3//",
+    "-//ietf//dtd html strict//",
+    "-//ietf//dtd html//",
+    "-//metrius//dtd metrius presentational//",
+    "-//microsoft//dtd internet explorer 2.0 html strict//",
+    "-//microsoft//dtd internet explorer 2.0 html//",
+    "-//microsoft//dtd internet explorer 2.0 tables//",
+    "-//microsoft//dtd internet explorer 3.0 html strict//",
+    "-//microsoft//dtd internet explorer 3.0 html//",
+    "-//microsoft//dtd internet explorer 3.0 tables//",
+    "-//netscape comm. corp.//dtd html//",
+    "-//netscape comm. corp.//dtd strict html//",
+    "-//o'reilly and associates//dtd html 2.0//",
+    "-//o'reilly and associates//dtd html extended 1.0//",
+    "-//o'reilly and associates//dtd html extended relaxed 1.0//",
+    "-//sq//dtd html 2.0 hotmetal + extensions//",
+    "-//softquad software//dtd hotmetal pro 6.0::19990601::extensions to html 4.0//",
+    "-//softquad//dtd hotmetal pro 4.0::19971010::extensions to html 4.0//",
+    "-//spyglass//dtd html 2.0 extended//",
+    "-//sun microsystems corp.//dtd hotjava html//",
+    "-//sun microsystems corp.//dtd hotjava strict html//",
+    "-//w3c//dtd html 3 1995-03-24//",
+    "-//w3c//dtd html 3.2 draft//",
+    "-//w3c//dtd html 3.2 final//",
+    "-//w3c//dtd html 3.2//",
+    "-//w3c//dtd html 3.2s draft//",
+    "-//w3c//dtd html 4.0 frameset//",
+    "-//w3c//dtd html 4.0 transitional//",
+    "-//w3c//dtd html experimental 19960712//",
+    "-//w3c//dtd html experimental 970421//",
+    "-//w3c//dtd w3 html//",
+    "-//w3o//dtd w3 html 3.0//",
+    "-//webtechs//dtd mozilla html 2.0//",
+    "-//webtechs//dtd mozilla html//",
+];
+
+/// Document mode from a DOCTYPE token (HTML 13.2.6.4.1). Comparisons are ASCII case-insensitive.
+fn doctype_mode(
+    name: Option<&str>,
+    public: Option<&str>,
+    system: Option<&str>,
+    force: bool,
+) -> crate::QuirksMode {
+    use crate::QuirksMode::*;
+    let p = public.map(|s| s.to_ascii_lowercase());
+    let s = system.map(|s| s.to_ascii_lowercase());
+    let ps = p.as_deref().unwrap_or("");
+    let sys_missing_or_empty = s.as_deref().is_none_or(|x| x.is_empty());
+    let quirks = force
+        || name != Some("html")
+        || matches!(
+            p.as_deref(),
+            Some("-//w3o//dtd w3 html strict 3.0//en//")
+                | Some("-/w3c/dtd html 4.0 transitional/en")
+                | Some("html")
+        )
+        || s.as_deref() == Some("http://www.ibm.com/data/dtd/v11/ibmxhtml1-transitional.dtd")
+        || (p.is_some() && QUIRKS_PUBLIC_PREFIXES.iter().any(|x| ps.starts_with(x)))
+        || (sys_missing_or_empty
+            && (ps.starts_with("-//w3c//dtd html 4.01 frameset//")
+                || ps.starts_with("-//w3c//dtd html 4.01 transitional//")));
+    if quirks {
+        return Quirks;
+    }
+    let limited = ps.starts_with("-//w3c//dtd xhtml 1.0 frameset//")
+        || ps.starts_with("-//w3c//dtd xhtml 1.0 transitional//")
+        || (!sys_missing_or_empty
+            && (ps.starts_with("-//w3c//dtd html 4.01 frameset//")
+                || ps.starts_with("-//w3c//dtd html 4.01 transitional//")));
+    if limited {
+        LimitedQuirks
+    } else {
+        NoQuirks
+    }
+}
+
+fn comment_like(t: &Token) -> NodeData {
+    match t {
+        Token::ProcessingInstruction { target, data } => NodeData::ProcessingInstruction {
+            target: target.clone(),
+            data: data.clone(),
+        },
+        Token::Comment(c) => NodeData::Comment(c.clone()),
+        _ => unreachable!(),
+    }
+}
+
 pub fn parse(input: &str, limits: Limits) -> Result<Document, ParseError> {
     let toks = tokenize(input, limits).map_err(|e| match e {
         aeris_html::Error::Unsupported(s) => ParseError::Unsupported(s),
@@ -245,8 +354,9 @@ impl Builder {
         let t = self.doc.new_node(NodeData::Text(s.into()));
         self.doc.append(parent, t);
     }
-    fn insert_comment(&mut self, parent: NodeId, s: String) {
-        let c = self.doc.new_node(NodeData::Comment(s));
+    /// Insert a comment or processing instruction (they share insertion rules in every mode).
+    fn insert_comment(&mut self, parent: NodeId, data: NodeData) {
+        let c = self.doc.new_node(data);
         self.doc.append(parent, c);
     }
     fn insert_el(
@@ -425,29 +535,42 @@ impl Builder {
     fn step(&mut self, t: &Token) -> Result<bool, ParseError> {
         match self.mode {
             Mode::Initial => match t {
-                Token::Doctype(n) => {
-                    let d = self.doc.new_node(NodeData::Doctype(n.clone()));
+                Token::Doctype {
+                    name,
+                    public_id,
+                    system_id,
+                    force_quirks,
+                } => {
+                    self.doc.mode = doctype_mode(
+                        name.as_deref(),
+                        public_id.as_deref(),
+                        system_id.as_deref(),
+                        *force_quirks,
+                    );
+                    let d = self
+                        .doc
+                        .new_node(NodeData::Doctype(name.clone().unwrap_or_default()));
                     let r = self.doc.root;
                     self.doc.append(r, d);
                     self.mode = Mode::BeforeHtml;
                     Ok(false)
                 }
-                Token::Comment(c) => {
+                Token::Comment(_) | Token::ProcessingInstruction { .. } => {
                     let r = self.doc.root;
-                    self.insert_comment(r, c.clone());
+                    self.insert_comment(r, comment_like(t));
                     Ok(false)
                 }
                 _ => {
-                    // No-DOCTYPE quirks mode is not modelled yet (no quirks flag).
+                    self.doc.mode = crate::QuirksMode::Quirks;
                     self.mode = Mode::BeforeHtml;
                     Ok(true)
                 }
             },
             Mode::BeforeHtml => match t {
-                Token::Doctype(_) => Ok(false),
-                Token::Comment(c) => {
+                Token::Doctype { .. } => Ok(false),
+                Token::Comment(_) | Token::ProcessingInstruction { .. } => {
                     let r = self.doc.root;
-                    self.insert_comment(r, c.clone());
+                    self.insert_comment(r, comment_like(t));
                     Ok(false)
                 }
                 Token::StartTag { name, attrs, .. } if name == "html" => {
@@ -465,10 +588,10 @@ impl Builder {
                 }
             },
             Mode::BeforeHead => match t {
-                Token::Doctype(_) => Ok(false),
-                Token::Comment(c) => {
+                Token::Doctype { .. } => Ok(false),
+                Token::Comment(_) | Token::ProcessingInstruction { .. } => {
                     let p = self.cur();
-                    self.insert_comment(p, c.clone());
+                    self.insert_comment(p, comment_like(t));
                     Ok(false)
                 }
                 Token::StartTag { name, attrs, .. } if name == "html" => {
@@ -491,10 +614,10 @@ impl Builder {
                 }
             },
             Mode::InHead => match t {
-                Token::Doctype(_) => Ok(false),
-                Token::Comment(c) => {
+                Token::Doctype { .. } => Ok(false),
+                Token::Comment(_) | Token::ProcessingInstruction { .. } => {
                     let p = self.cur();
-                    self.insert_comment(p, c.clone());
+                    self.insert_comment(p, comment_like(t));
                     Ok(false)
                 }
                 Token::StartTag { name, attrs, .. } if name == "html" => {
@@ -530,10 +653,10 @@ impl Builder {
                 }
             },
             Mode::AfterHead => match t {
-                Token::Doctype(_) => Ok(false),
-                Token::Comment(c) => {
+                Token::Doctype { .. } => Ok(false),
+                Token::Comment(_) | Token::ProcessingInstruction { .. } => {
                     let p = self.cur();
-                    self.insert_comment(p, c.clone());
+                    self.insert_comment(p, comment_like(t));
                     Ok(false)
                 }
                 Token::StartTag { name, attrs, .. } if name == "html" => {
@@ -592,12 +715,12 @@ impl Builder {
                 Ok(false)
             }
             Mode::AfterBody => match t {
-                Token::Comment(c) => {
+                Token::Comment(_) | Token::ProcessingInstruction { .. } => {
                     let h = self.html.unwrap();
-                    self.insert_comment(h, c.clone());
+                    self.insert_comment(h, comment_like(t));
                     Ok(false)
                 }
-                Token::Doctype(_) => Ok(false),
+                Token::Doctype { .. } => Ok(false),
                 Token::EndTag(n) if n == "html" => {
                     self.mode = Mode::AfterAfterBody;
                     Ok(false)
@@ -608,12 +731,12 @@ impl Builder {
                 }
             },
             Mode::AfterAfterBody => match t {
-                Token::Comment(c) => {
+                Token::Comment(_) | Token::ProcessingInstruction { .. } => {
                     let r = self.doc.root;
-                    self.insert_comment(r, c.clone());
+                    self.insert_comment(r, comment_like(t));
                     Ok(false)
                 }
-                Token::Doctype(_) => Ok(false),
+                Token::Doctype { .. } => Ok(false),
                 _ => {
                     self.mode = Mode::InBody;
                     Ok(true)
@@ -631,11 +754,11 @@ impl Builder {
                     self.insert_text(&s);
                 }
             }
-            Token::Comment(c) => {
+            Token::Comment(_) | Token::ProcessingInstruction { .. } => {
                 let p = self.cur();
-                self.insert_comment(p, c.clone());
+                self.insert_comment(p, comment_like(t));
             }
-            Token::Doctype(_) => {}
+            Token::Doctype { .. } => {}
             Token::StartTag { name, attrs, .. } => self.body_start(name, attrs.clone())?,
             Token::EndTag(name) => return self.body_end(name),
         }

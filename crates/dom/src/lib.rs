@@ -17,6 +17,10 @@ pub enum NodeData {
     },
     Text(String),
     Comment(String),
+    ProcessingInstruction {
+        target: String,
+        data: String,
+    },
 }
 
 #[derive(Debug)]
@@ -37,6 +41,16 @@ pub struct Document {
     pub root: NodeId,
     /// Incremented by every mutation (style/layout invalidation, stale-reference checks).
     pub epoch: u64,
+    pub mode: QuirksMode,
+}
+
+/// Document mode (DOM "mode"), set by the parser from the DOCTYPE (HTML 13.2.6.4.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum QuirksMode {
+    #[default]
+    NoQuirks,
+    Quirks,
+    LimitedQuirks,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +81,7 @@ impl Document {
                 generation: 0,
             },
             epoch: 0,
+            mode: QuirksMode::NoQuirks,
         };
         d.root = d.new_node(NodeData::Document);
         d
@@ -292,6 +307,7 @@ impl Document {
     pub fn text_content(&self, id: NodeId) -> String {
         match self.node(id).map(|n| &n.data) {
             Some(NodeData::Text(t)) | Some(NodeData::Comment(t)) => t.clone(),
+            Some(NodeData::ProcessingInstruction { data, .. }) => data.clone(),
             Some(NodeData::Document) | Some(NodeData::Doctype(_)) | None => String::new(),
             Some(NodeData::Element { .. }) => self
                 .descendants(id)
@@ -347,6 +363,13 @@ impl Document {
         let Some(n) = self.node(id) else { return };
         match &n.data {
             NodeData::Text(t) if raw_parent => out.push_str(t),
+            NodeData::ProcessingInstruction { target, data } => {
+                out.push_str("<?");
+                out.push_str(target);
+                out.push(' ');
+                out.push_str(data);
+                out.push('>');
+            }
             NodeData::Text(t) => {
                 for ch in t.chars() {
                     match ch {
@@ -413,6 +436,9 @@ impl Document {
             match &n.data {
                 NodeData::Document => out.push_str("#document"),
                 NodeData::Doctype(name) => out.push_str(&format!("<!DOCTYPE {name}>")),
+                NodeData::ProcessingInstruction { target, data } => {
+                    out.push_str(&format!("<?{target} {data}>"))
+                }
                 NodeData::Element { name, attrs } => {
                     out.push('<');
                     out.push_str(name);
