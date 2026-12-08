@@ -1,0 +1,13 @@
+Doctype("html")
+Comment(" fixture ")
+StartTag { name: "h1", attrs: [("id", "t")], self_closing: false }
+Text("Hello")
+EndTag("h1")
+StartTag { name: "p", attrs: [], self_closing: false }
+Text("local ")
+StartTag { name: "b", attrs: [], self_closing: false }
+Text("fixture")
+EndTag("b")
+StartTag { name: "br", attrs: [], self_closing: true }
+EndTag("p")
+Text("\n")

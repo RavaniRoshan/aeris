@@ -1,0 +1,9 @@
+[workspace]
+resolver = "2"
+members = ["crates/html", "apps/aeris-headless"]
+
+[workspace.package]
+edition = "2021"
+version = "0.0.1"
+publish = false
+# license: undecided, requires owner approval (plan.md section 2)

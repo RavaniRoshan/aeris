@@ -1,0 +1,29 @@
+   Compiling aeris-html v0.0.1 (/home/shiva/Rustanium/crates/html)
+   Compiling aeris-headless v0.0.1 (/home/shiva/Rustanium/apps/aeris-headless)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.45s
+     Running unittests src/main.rs (target/debug/deps/aeris_headless-2a1ee4200ef06909)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/aeris_html-39ec101a9b7ac34c)
+
+running 8 tests
+test tests::case_folding_and_duplicate_attrs ... ok
+test tests::entities_are_explicitly_unsupported ... ok
+test tests::limits ... ok
+test tests::malformed_input_recovers ... ok
+test tests::raw_text_elements_unsupported ... ok
+test tests::self_closing_comment_doctype ... ok
+test tests::text_and_tags ... ok
+test tests::never_panics_on_garbage ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+   Doc-tests aeris_html
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
