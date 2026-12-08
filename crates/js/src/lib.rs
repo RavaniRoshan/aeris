@@ -8,6 +8,7 @@ pub mod builtins_array;
 pub mod builtins_collections;
 mod builtins_core;
 pub mod builtins_date;
+mod builtins_function;
 mod builtins_gen;
 mod builtins_json;
 pub mod builtins_promise;
@@ -74,6 +75,7 @@ pub fn run_script_with(src: &str, limits: Limits, setup: &dyn Fn(&mut vm::Vm)) -
     };
     let code = match compiler::compile_script(&prog) {
         Ok(c) => c,
+        Err(compiler::CompileError::SyntaxError(m)) => return empty(Outcome::SyntaxError(m)),
         Err(compiler::CompileError::Unsupported(u)) => {
             return empty(Outcome::Unsupported(u.into()))
         }
@@ -115,13 +117,14 @@ pub fn compile(src: &str) -> Result<std::rc::Rc<compiler::FuncCode>, Outcome> {
             return Err(Outcome::Terminated(format!("parser limit: {l}")))
         }
     };
-    compiler::compile_script(&prog)
-        .map_err(|compiler::CompileError::Unsupported(u)| Outcome::Unsupported(u.into()))
+    compiler::compile_script(&prog).map_err(|e| match e {
+        compiler::CompileError::Unsupported(u) => Outcome::Unsupported(u.into()),
+        compiler::CompileError::SyntaxError(m) => Outcome::SyntaxError(m),
+    })
 }
 
 /// Run a classic script in an existing realm (embedders: one realm, many scripts).
-/// Deviation: each script gets its own top-level lexical environment, so top-level `let`/`const`
-/// are not shared between scripts (`var` and functions are, via the global object).
+/// Scripts share the realm's global environment (global object + global lexical bindings).
 pub fn eval_in(vm: &mut vm::Vm, src: &str) -> Outcome {
     let code = match compile(src) {
         Ok(c) => c,

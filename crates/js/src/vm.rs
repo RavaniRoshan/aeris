@@ -287,6 +287,8 @@ pub enum Kind {
     Env {
         slots: Vec<Value>,
         parent: Option<ObjRef>,
+        /// Bindings created at run time by sloppy direct eval (an ordinary object).
+        dynamic: Option<ObjRef>,
     },
     Error,
     /// Primitive wrapper object (String/Number/Boolean/Symbol objects).
@@ -638,6 +640,14 @@ pub struct Vm {
     pub kept_alive: Vec<ObjRef>,
     /// Local time zone: offset in ms east of UTC for a UTC time value (None = UTC).
     pub local_tz_offset: Option<Box<dyn Fn(f64) -> f64>>,
+    /// The realm's global lexical environment (top-level let/const/class): (value, const).
+    pub global_lex: HashMap<Key, (Value, bool), FxBuild>,
+    /// VarNames of the global environment record (declared by scripts / eval).
+    pub global_var_names: std::collections::HashSet<Key, FxBuild>,
+    /// %eval% (direct eval is recognized by comparing the callee with it).
+    pub eval_fn: Option<ObjRef>,
+    /// %AsyncFunction.prototype%.
+    pub async_function_proto: Option<ObjRef>,
 }
 
 #[derive(Clone, Copy)]
@@ -817,6 +827,10 @@ impl Vm {
             set_iter_proto: None,
             kept_alive: vec![],
             local_tz_offset: None,
+            global_lex: HashMap::default(),
+            global_var_names: Default::default(),
+            eval_fn: None,
+            async_function_proto: None,
         };
         crate::builtins::install(&mut vm);
         crate::builtins_core::install(&mut vm);
@@ -827,6 +841,7 @@ impl Vm {
         crate::builtins_json::install(&mut vm);
         crate::builtins_collections::install(&mut vm);
         crate::builtins_date::install(&mut vm);
+        crate::builtins_function::install(&mut vm);
         vm
     }
 
@@ -986,6 +1001,9 @@ impl Vm {
         work.extend(self.host_roots.iter().copied());
         work.extend(self.gen_stack.iter().copied());
         work.extend(self.kept_alive.iter().copied());
+        for (v, _) in self.global_lex.values() {
+            push_val(v, &mut work);
+        }
         fn push_reaction(r: &Reaction, w: &mut Vec<ObjRef>) {
             for v in [&r.handler].into_iter().chain(
                 r.capability
@@ -1152,7 +1170,12 @@ impl Vm {
                         g.stack.iter().for_each(|v| push_val(v, &mut work));
                     }
                     Kind::PatSrc { src, .. } => push_val(src, &mut work),
-                    Kind::Env { slots, parent } => {
+                    Kind::Env {
+                        slots,
+                        parent,
+                        dynamic,
+                    } => {
+                        work.extend(*dynamic);
                         slots.iter().for_each(|v| push_val(v, &mut work));
                         work.extend(*parent);
                     }
@@ -1208,7 +1231,7 @@ impl Vm {
         self.gc_threshold = (live).max(10_000);
     }
 
-        #[inline(always)]
+    #[inline(always)]
     fn safepoint(&mut self) -> Result<(), Abrupt> {
         self.steps += 1;
         // Budget and collection checks run every 64 instructions (GC stress mode: every one).
@@ -1223,7 +1246,7 @@ impl Vm {
         if self.steps > self.limits.max_steps {
             return Err(Abrupt::Terminate("execution budget exhausted".into()));
         }
-                if self.steps & 0xffc0 == 0 {
+        if self.steps & 0xffc0 == 0 {
             if let Some(d) = self.limits.max_duration {
                 if self.started.elapsed() > d {
                     return Err(Abrupt::Terminate(
@@ -2245,6 +2268,7 @@ impl Vm {
             Kind::Env {
                 slots,
                 parent: Some(env),
+                dynamic: None,
             },
         );
         if let Some(slot) = code.arguments_slot {
@@ -2283,6 +2307,7 @@ impl Vm {
             Kind::Env {
                 slots,
                 parent: None,
+                dynamic: None,
             },
         );
         let stack_base = self.stack.len();
@@ -2330,6 +2355,9 @@ impl Vm {
         let constructable = code.constructable;
         let fp = if generator {
             self.intr.generator_function_proto
+        } else if code.is_async {
+            self.async_function_proto
+                .unwrap_or(self.intr.function_proto)
         } else {
             self.intr.function_proto
         };
@@ -2624,7 +2652,21 @@ impl Vm {
                     slots[s as usize] = v;
                 }
                 Op::GetGlobal(k) => {
-                    let name = PKey::S(frame!().code.code.consts[k as usize].clone());
+                    let kk = frame!().code.code.consts[k as usize].clone();
+                    if let Some((v, _)) = self.global_lex.get(&kk) {
+                        if matches!(v, Value::Empty) {
+                            throw!(
+                                self,
+                                ReferenceError,
+                                "Cannot access '{}' before initialization",
+                                rust_string(&kk)
+                            );
+                        }
+                        let v = v.clone();
+                        self.stack.push(v);
+                        continue;
+                    }
+                    let name = PKey::S(kk);
                     let mut cur = Some(self.global);
                     let mut exists = false;
                     while let Some(c) = cur {
@@ -2642,16 +2684,51 @@ impl Vm {
                     self.stack.push(v);
                 }
                 Op::TypeofGlobal(k) => {
-                    let name = PKey::S(frame!().code.code.consts[k as usize].clone());
+                    let kk = frame!().code.code.consts[k as usize].clone();
+                    if let Some((v, _)) = self.global_lex.get(&kk) {
+                        if matches!(v, Value::Empty) {
+                            throw!(
+                                self,
+                                ReferenceError,
+                                "Cannot access '{}' before initialization",
+                                rust_string(&kk)
+                            );
+                        }
+                        let t = self.typeof_(&v.clone());
+                        self.stack.push(js(t));
+                        continue;
+                    }
+                    let name = PKey::S(kk);
                     let g = Value::Obj(self.global);
                     let v = self.get(&g, &name)?;
                     let t = self.typeof_(&v);
                     self.stack.push(js(t));
                 }
                 Op::SetGlobal(k) => {
-                    let name = PKey::S(frame!().code.code.consts[k as usize].clone());
+                    let kk = frame!().code.code.consts[k as usize].clone();
                     let v = self.stack.last().unwrap().clone();
-                    if frame!().code.strict && !self.has_own(self.global, &name) {
+                    if let Some((cur, is_const)) = self.global_lex.get_mut(&kk) {
+                        if matches!(cur, Value::Empty) {
+                            throw!(
+                                self,
+                                ReferenceError,
+                                "Cannot access '{}' before initialization",
+                                rust_string(&kk)
+                            );
+                        }
+                        if *is_const {
+                            throw!(
+                                self,
+                                TypeError,
+                                "Assignment to constant variable '{}'",
+                                rust_string(&kk)
+                            );
+                        }
+                        *cur = v;
+                        continue;
+                    }
+                    let name = PKey::S(kk);
+                    if frame!().code.strict && !self.has_property(&Value::Obj(self.global), &name) {
                         throw!(self, ReferenceError, "{} is not defined", name.display());
                     }
                     let g = Value::Obj(self.global);
@@ -2660,6 +2737,165 @@ impl Vm {
                     } else {
                         self.set(&g, name, v)?;
                     }
+                }
+                Op::CallEval(argc, desc, idx) => {
+                    let n = self.stack.len();
+                    let f = self.stack[n - argc as usize - 2].clone();
+                    let is_eval = matches!(&f, Value::Obj(o) if Some(*o) == self.eval_fn);
+                    if !is_eval {
+                        // An ordinary call of whatever `eval` is bound to.
+                        let args: Vec<Value> = self.stack.drain(n - argc as usize..).collect();
+                        let this = self.pop();
+                        let f = self.pop();
+                        let desc = rust_string(&frame!().code.code.consts[desc as usize]);
+                        let base = self.temp_roots.len();
+                        self.temp_roots.extend(args.iter().cloned());
+                        self.temp_roots.push(f.clone());
+                        let r = self.call_inner(&f, this, &args, None, &desc);
+                        self.temp_roots.truncate(base);
+                        self.stack.push(r?);
+                        continue;
+                    }
+                    let x = if argc > 0 {
+                        self.stack[n - argc as usize].clone()
+                    } else {
+                        Value::Undefined
+                    };
+                    self.stack.truncate(n - argc as usize - 2);
+                    let Value::Str(src) = x else {
+                        self.stack.push(x);
+                        continue;
+                    };
+                    let cap = frame!().code.code.eval_scopes[idx as usize].clone();
+                    let r = self.direct_eval(&src, &cap)?;
+                    self.stack.push(r);
+                }
+                Op::DynGet(k) | Op::DynTypeof(k) => {
+                    let kk = frame!().code.code.consts[k as usize].clone();
+                    let env = frame!().env;
+                    let v = match self.dyn_holder(env, &kk) {
+                        Some(o) => Some(self.get(&Value::Obj(o), &PKey::S(kk.clone()))?),
+                        None => None,
+                    };
+                    let typeof_ = matches!(op, Op::DynTypeof(_));
+                    let v = match v {
+                        Some(v) => v,
+                        None => match self.global_lex.get(&kk) {
+                            Some((Value::Empty, _)) => {
+                                throw!(
+                                    self,
+                                    ReferenceError,
+                                    "Cannot access '{}' before initialization",
+                                    rust_string(&kk)
+                                )
+                            }
+                            Some((v, _)) => v.clone(),
+                            None => {
+                                let g = Value::Obj(self.global);
+                                let name = PKey::S(kk.clone());
+                                if !self.has_property(&g, &name) {
+                                    if typeof_ {
+                                        self.stack.push(js("undefined"));
+                                        continue;
+                                    }
+                                    throw!(
+                                        self,
+                                        ReferenceError,
+                                        "{} is not defined",
+                                        rust_string(&kk)
+                                    );
+                                }
+                                self.get(&g, &name)?
+                            }
+                        },
+                    };
+                    if typeof_ {
+                        let t = self.typeof_(&v);
+                        self.stack.push(js(t));
+                    } else {
+                        self.stack.push(v);
+                    }
+                }
+                Op::DynSet(k) => {
+                    let kk = frame!().code.code.consts[k as usize].clone();
+                    let env = frame!().env;
+                    let v = self.stack.last().unwrap().clone();
+                    let strict = frame!().code.strict;
+                    if let Some(o) = self.dyn_holder(env, &kk) {
+                        self.set(&Value::Obj(o), PKey::S(kk), v)?;
+                        continue;
+                    }
+                    if let Some((cur, is_const)) = self.global_lex.get_mut(&kk) {
+                        if matches!(cur, Value::Empty) {
+                            throw!(
+                                self,
+                                ReferenceError,
+                                "Cannot access '{}' before initialization",
+                                rust_string(&kk)
+                            );
+                        }
+                        if *is_const {
+                            throw!(
+                                self,
+                                TypeError,
+                                "Assignment to constant variable '{}'",
+                                rust_string(&kk)
+                            );
+                        }
+                        *cur = v;
+                        continue;
+                    }
+                    let g = Value::Obj(self.global);
+                    let name = PKey::S(kk);
+                    if strict {
+                        if !self.has_property(&g, &name) {
+                            throw!(self, ReferenceError, "{} is not defined", name.display());
+                        }
+                        self.set_strict(&g, name, v)?;
+                    } else {
+                        self.set(&g, name, v)?;
+                    }
+                }
+                Op::DeclareDynVar(k, depth) => {
+                    let kk = frame!().code.code.consts[k as usize].clone();
+                    let env = self.env_at(frame!().env, depth);
+                    let existing = match &self.heap.get(env).kind {
+                        Kind::Env { dynamic, .. } => *dynamic,
+                        _ => None,
+                    };
+                    let holder = match existing {
+                        Some(h) => h,
+                        None => {
+                            let h = self.alloc(None, Kind::Ordinary);
+                            if let Kind::Env { dynamic, .. } = &mut self.heap.get_mut(env).kind {
+                                *dynamic = Some(h);
+                            }
+                            h
+                        }
+                    };
+                    let pk = PKey::S(kk);
+                    if self.heap.get(holder).props.flags(&pk).is_none() {
+                        self.heap
+                            .get_mut(holder)
+                            .props
+                            .set(pk, Value::Undefined, DEFAULT_FLAGS);
+                    }
+                }
+                Op::GlobalDeclare(i) => {
+                    let code = frame!().code.clone();
+                    self.global_declaration_instantiation(&code.code.global_decls[i as usize])?;
+                }
+                Op::InitGlobalLex(k) => {
+                    let kk = frame!().code.code.consts[k as usize].clone();
+                    let v = self.pop();
+                    if let Some((cur, _)) = self.global_lex.get_mut(&kk) {
+                        *cur = v;
+                    }
+                }
+                Op::DefineGlobalFunction(k, deletable) => {
+                    let kk = frame!().code.code.consts[k as usize].clone();
+                    let f = self.pop();
+                    self.create_global_function_binding(kk, f, deletable)?;
                 }
                 Op::DeclareGlobalVar(k) => {
                     let name = PKey::S(frame!().code.code.consts[k as usize].clone());
@@ -2679,6 +2915,7 @@ impl Vm {
                         Kind::Env {
                             slots: vec![Value::Empty; n as usize],
                             parent: Some(parent),
+                            dynamic: None,
                         },
                     );
                     frame!().env = e;
@@ -2692,11 +2929,23 @@ impl Vm {
                 }
                 Op::CopyEnv => {
                     let e = frame!().env;
-                    let Kind::Env { slots, parent } = &self.heap.get(e).kind else {
+                    let Kind::Env {
+                        slots,
+                        parent,
+                        dynamic,
+                    } = &self.heap.get(e).kind
+                    else {
                         unreachable!()
                     };
-                    let (slots, parent) = (slots.clone(), *parent);
-                    let n = self.alloc(None, Kind::Env { slots, parent });
+                    let (slots, parent, dynamic) = (slots.clone(), *parent, *dynamic);
+                    let n = self.alloc(
+                        None,
+                        Kind::Env {
+                            slots,
+                            parent,
+                            dynamic,
+                        },
+                    );
                     frame!().env = n;
                 }
                 Op::GetProp(k) => {
@@ -3994,6 +4243,240 @@ impl Vm {
             // The callback and held value were marked (strongly held by the registry).
             self.jobs.push_back(Job::Cleanup(cb, h));
         }
+    }
+
+    /// GlobalDeclarationInstantiation (16.1.7) / the global part of EvalDeclarationInstantiation.
+    pub fn global_declaration_instantiation(
+        &mut self,
+        d: &crate::compiler::GlobalDecls,
+    ) -> Result<(), Abrupt> {
+        let g = self.global;
+        for (n, _) in &d.lex {
+            let nm = rust_string(n);
+            if self.global_var_names.contains(n) || self.global_lex.contains_key(n) {
+                throw!(
+                    self,
+                    SyntaxError,
+                    "Identifier '{nm}' has already been declared"
+                );
+            }
+            if self
+                .heap
+                .get(g)
+                .props
+                .flags(&PKey::S(n.clone()))
+                .is_some_and(|f| f & CONFIGURABLE == 0)
+            {
+                throw!(
+                    self,
+                    SyntaxError,
+                    "Identifier '{nm}' has already been declared"
+                );
+            }
+        }
+        for n in d.vars.iter().chain(d.funcs.iter()) {
+            if self.global_lex.contains_key(n) {
+                let nm = rust_string(n);
+                throw!(
+                    self,
+                    SyntaxError,
+                    "Identifier '{nm}' has already been declared"
+                );
+            }
+        }
+        for n in &d.funcs {
+            // CanDeclareGlobalFunction (9.1.1.4.16)
+            let ok = match self.get_own_property(g, &PKey::S(n.clone())) {
+                None => self.heap.get(g).extensible,
+                Some(p) => {
+                    p.configurable == Some(true)
+                        || (p.is_data() && p.writable == Some(true) && p.enumerable == Some(true))
+                }
+            };
+            if !ok {
+                let nm = rust_string(n);
+                throw!(self, TypeError, "Cannot declare global function '{nm}'");
+            }
+        }
+        for n in &d.vars {
+            let has = self.heap.get(g).props.flags(&PKey::S(n.clone())).is_some();
+            if !has && !self.heap.get(g).extensible {
+                let nm = rust_string(n);
+                throw!(self, TypeError, "Cannot declare global variable '{nm}'");
+            }
+        }
+        for (n, is_const) in &d.lex {
+            self.global_lex.insert(n.clone(), (Value::Empty, *is_const));
+        }
+        for n in &d.vars {
+            let k = PKey::S(n.clone());
+            if self.heap.get(g).props.flags(&k).is_none() {
+                let fl = ENUMERABLE | WRITABLE | if d.deletable { CONFIGURABLE } else { 0 };
+                self.heap.get_mut(g).props.set(k, Value::Undefined, fl);
+            }
+            self.global_var_names.insert(n.clone());
+        }
+        Ok(())
+    }
+
+    /// CreateGlobalFunctionBinding (9.1.1.4.18).
+    fn create_global_function_binding(
+        &mut self,
+        n: Key,
+        f: Value,
+        deletable: bool,
+    ) -> Result<(), Abrupt> {
+        let g = self.global;
+        let k = PKey::S(n.clone());
+        let existing = self.get_own_property(g, &k);
+        let d = match existing {
+            None => crate::props::PropDesc::data(
+                f.clone(),
+                ENUMERABLE | WRITABLE | if deletable { CONFIGURABLE } else { 0 },
+            ),
+            Some(p) if p.configurable == Some(true) => crate::props::PropDesc::data(
+                f.clone(),
+                ENUMERABLE | WRITABLE | if deletable { CONFIGURABLE } else { 0 },
+            ),
+            Some(_) => crate::props::PropDesc {
+                value: Some(f.clone()),
+                ..Default::default()
+            },
+        };
+        if !self.define_own_property(g, k.clone(), d)? {
+            throw!(self, TypeError, "Cannot redefine property: {}", k.display());
+        }
+        self.set_strict(&Value::Obj(g), k, f)?;
+        self.global_var_names.insert(n);
+        Ok(())
+    }
+
+    /// The dynamic-binding object on the environment chain that holds `k`, if any.
+    fn dyn_holder(&self, mut env: ObjRef, k: &Key) -> Option<ObjRef> {
+        let pk = PKey::S(k.clone());
+        loop {
+            let (dynamic, parent) = match &self.heap.get(env).kind {
+                Kind::Env {
+                    dynamic, parent, ..
+                } => (*dynamic, *parent),
+                _ => return None,
+            };
+            if let Some(d) = dynamic {
+                if self.heap.get(d).props.flags(&pk).is_some() {
+                    return Some(d);
+                }
+            }
+            env = parent?;
+        }
+    }
+
+    /// PerformEval for a direct eval (19.2.1.1) from the running frame.
+    fn direct_eval(
+        &mut self,
+        src: &[u16],
+        cap: &crate::compiler::EvalCapture,
+    ) -> Result<Value, Abrupt> {
+        let caller = self.frames.last().unwrap();
+        let strict = caller.code.strict;
+        let in_function = cap.fns.iter().any(|f| !f.arrow && !f.is_script);
+        let derived = cap.fns.iter().rev().find(|f| !f.arrow).is_some_and(|f| {
+            f.scopes
+                .first()
+                .is_some_and(|s| s.0.iter().any(|(n, _, _)| n == "%this"))
+        });
+        let in_field_init = matches!(
+            caller.code.name.as_str(),
+            "<instance_fields_initializer>" | "<static_initializer>"
+        );
+        let private_names: Vec<String> = cap
+            .fns
+            .iter()
+            .flat_map(|f| f.scopes.iter())
+            .flat_map(|s| s.0.iter())
+            .filter_map(|(n, _, _)| n.strip_prefix('#').map(|x| x.to_string()))
+            .collect();
+        let opts = crate::parser::ParseOptions {
+            strict,
+            new_target_ok: in_function,
+            in_method: caller.home.is_some(),
+            allow_super_call: derived,
+            in_field_init,
+            private_names,
+        };
+        let text = String::from_utf16_lossy(src);
+        let prog = match crate::parser::parse_with(&text, &opts) {
+            Ok(p) => p,
+            Err(crate::parser::ParseError::SyntaxError(m, line)) => {
+                throw!(self, SyntaxError, "{m} (line {line})")
+            }
+            Err(crate::parser::ParseError::Unsupported(u)) => {
+                throw!(self, SyntaxError, "unsupported: {u}")
+            }
+            Err(crate::parser::ParseError::LimitExceeded(l)) => {
+                throw!(self, RangeError, "eval: {l}")
+            }
+        };
+        let code = match crate::compiler::compile_eval(&prog, Some(cap)) {
+            Ok(c) => c,
+            Err(crate::compiler::CompileError::SyntaxError(m)) => throw!(self, SyntaxError, "{m}"),
+            Err(crate::compiler::CompileError::Unsupported(u)) => {
+                throw!(self, SyntaxError, "unsupported: {u}")
+            }
+        };
+        let caller = self.frames.last().unwrap();
+        let (env, this, nt, home, callee) = (
+            caller.env,
+            caller.this.clone(),
+            caller.new_target.clone(),
+            caller.home,
+            caller.callee,
+        );
+        self.run_eval_code(code, Some(env), this, nt, home, callee)
+    }
+
+    /// Run compiled eval code in a fresh environment whose parent is `parent`.
+    pub fn run_eval_code(
+        &mut self,
+        code: Rc<FuncCode>,
+        parent: Option<ObjRef>,
+        this: Value,
+        new_target: Value,
+        home: Option<ObjRef>,
+        callee: Option<ObjRef>,
+    ) -> Result<Value, Abrupt> {
+        let mut slots = vec![Value::Undefined; code.nslots];
+        for s in &code.tdz_slots {
+            slots[*s as usize] = Value::Empty;
+        }
+        let env = self.alloc(
+            None,
+            Kind::Env {
+                slots,
+                parent,
+                dynamic: None,
+            },
+        );
+        if self.frames.len() >= self.limits.max_frames || self.native_depth > 200 {
+            throw!(self, RangeError, "Maximum call stack size exceeded");
+        }
+        let base = self.frames.len();
+        let stack_base = self.stack.len();
+        self.frames.push(Frame {
+            code,
+            pc: 0,
+            env,
+            this,
+            callee,
+            construct: None,
+            handlers: vec![],
+            stack_base,
+            new_target,
+            home,
+        });
+        self.native_depth += 1;
+        let r = self.run(base);
+        self.native_depth -= 1;
+        r
     }
 
     /// ClearKeptObjects (9.10.3).

@@ -212,18 +212,73 @@ pub enum Op {
     SetProtoLiteral,
     /// Regular expression literal (pattern const, flags const).
     RegExp(u32, u32),
+    /// GlobalDeclarationInstantiation with the table `global_decls[i]` (checks, then creates).
+    GlobalDeclare(u32),
+    /// Initialize a top-level lexical binding in the realm's global lexical environment.
+    InitGlobalLex(u32),
+    /// CreateGlobalFunctionBinding: [fn] -> []
+    DefineGlobalFunction(u32, bool),
+    /// Call that is a direct eval when the callee is %eval% (argc, desc, eval_scopes index).
+    CallEval(u16, u32, u32),
+    /// Name lookups through eval-created bindings, then the global environment.
+    DynGet(u32),
+    DynSet(u32),
+    DynTypeof(u32),
+    /// Sloppy direct eval in a function: create a var binding in the function environment
+    /// `depth` levels up (if absent).
+    DeclareDynVar(u32, u16),
 }
 
 #[derive(Debug)]
 pub struct Code {
     pub ops: Vec<Op>,
-        /// String constants, shared (Rc) so loading one is a reference-count bump.
+    /// String constants, shared (Rc) so loading one is a reference-count bump.
     pub consts: Vec<Rc<[u16]>>,
     pub nums: Vec<f64>,
     pub functions: Vec<Rc<FuncCode>>,
     pub lines: Vec<u32>,
     /// Binding name (const index) for env access instructions, for TDZ error messages.
     pub env_names: HashMap<usize, u32>,
+    /// GlobalDeclarationInstantiation tables (scripts) referenced by Op::GlobalDeclare.
+    pub global_decls: Vec<GlobalDecls>,
+    /// Static scope chains captured at direct eval call sites (Op::CallEval).
+    pub eval_scopes: Vec<Rc<EvalCapture>>,
+}
+
+/// The compile-time scope chain at a direct eval call site, so eval code compiled at run
+/// time resolves names to the same (depth, slot) environment locations.
+#[derive(Debug, Clone)]
+pub struct EvalCapture {
+    pub fns: Vec<CapturedFn>,
+    pub strict: bool,
+    pub new_target_ok: bool,
+    pub in_method: bool,
+    pub allow_super_call: bool,
+    pub in_field_init: bool,
+    pub private_names: Vec<String>,
+}
+
+/// One captured scope: (name, slot, kind code) bindings and whether it has an environment.
+pub type CapturedScope = (Vec<(String, u16, u8)>, bool);
+
+#[derive(Debug, Clone)]
+pub struct CapturedFn {
+    pub arrow: bool,
+    pub is_script: bool,
+    pub dynamic: bool,
+        /// (names -> (slot, kind code 0 var / 1 let / 2 const), has environment)
+    pub scopes: Vec<CapturedScope>,
+}
+
+/// Names a script (or global eval) declares at the top level (16.1.7 / 19.2.1.3).
+#[derive(Debug, Default)]
+pub struct GlobalDecls {
+    /// (name, is_const)
+    pub lex: Vec<(Rc<[u16]>, bool)>,
+    pub vars: Vec<Rc<[u16]>>,
+    pub funcs: Vec<Rc<[u16]>>,
+    /// Bindings created by eval code are deletable (configurable).
+    pub deletable: bool,
 }
 
 #[derive(Debug)]
@@ -258,6 +313,8 @@ pub struct FuncCode {
 #[derive(Debug, Clone, PartialEq)]
 pub enum CompileError {
     Unsupported(&'static str),
+    /// Early errors only detectable when compiling eval code against its context.
+    SyntaxError(String),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -318,6 +375,12 @@ struct Fn {
     pending_labels: Vec<String>,
     /// Slot of the implicit `arguments` binding, once referenced.
     arguments_slot: Option<u16>,
+    /// Unresolved names are looked up through eval-created bindings (direct eval present).
+    dynamic: bool,
+    /// Eval code: expression statements update the completion value binding.
+    completion: bool,
+    /// Reconstructed from an eval capture: its environments already exist (no new slots).
+    frozen: bool,
 }
 
 /// Per-class compile state (private methods needing installation).
@@ -327,6 +390,8 @@ struct ClassCtx {
 
 pub struct Compiler {
     fns: Vec<Fn>,
+    /// Top-level lexical names of the script being compiled (global lexical environment).
+    script_lex: std::collections::HashSet<String>,
     classes: Vec<ClassCtx>,
     /// Set while compiling a class constructor: Some(derived).
     next_ctor: Option<bool>,
@@ -439,6 +504,8 @@ impl Fn {
                 functions: vec![],
                 lines: vec![],
                 env_names: HashMap::new(),
+                global_decls: vec![],
+                eval_scopes: vec![],
             },
             scopes: vec![],
             unwind: vec![],
@@ -447,6 +514,9 @@ impl Fn {
             is_script,
             pending_labels: vec![],
             arguments_slot: None,
+            dynamic: false,
+            completion: false,
+            frozen: false,
         }
     }
 }
@@ -454,32 +524,50 @@ impl Fn {
 pub fn compile_script(p: &Program) -> CResult<Rc<FuncCode>> {
     let mut c = Compiler {
         fns: vec![Fn::new(false, true)],
+        script_lex: Default::default(),
         classes: vec![],
         next_ctor: None,
     };
-    // Script scope: let/const live in a script environment; var/function on the global object.
+    // Top-level let/const/class live in the realm's global lexical environment (shared by
+    // all scripts); var and function declarations are global object properties.
     let lex = lexical_decls(&p.body, false);
-    let mut names = HashMap::new();
-    for (i, (n, k)) in lex.iter().enumerate() {
-        names.insert(n.clone(), (i as u16, *k));
-    }
-    let n = lex.len() as u16;
-    c.f().scopes.push(Scope { names, env: true });
+    let n = 0u16;
+    c.f().scopes.push(Scope {
+        names: HashMap::new(),
+        env: true,
+    });
     let mut vars = vec![];
     collect_vars(&p.body, &mut vars);
-    for v in vars {
-        let k = c.konst(&v);
-        c.emit(Op::DeclareGlobalVar(k));
-    }
+    let funcs: Vec<String> = p
+        .body
+        .iter()
+        .filter_map(|s| match s {
+            Stmt::Function(f) => f.name.clone(),
+            _ => None,
+        })
+        .collect();
+    let decls = GlobalDecls {
+        lex: lex
+            .iter()
+            .map(|(n, k)| (s16(n).into(), *k == Kind::Const))
+            .collect(),
+        vars: vars
+            .iter()
+            .filter(|v| !funcs.contains(v))
+            .map(|v| s16(v).into())
+            .collect(),
+        funcs: funcs.iter().map(|f| s16(f).into()).collect(),
+        deletable: false,
+    };
+    c.script_lex = lex.iter().map(|(n, _)| n.clone()).collect();
+    c.f().code.global_decls.push(decls);
+    c.emit(Op::GlobalDeclare(0));
     for s in &p.body {
         if let Stmt::Function(f) = s {
             let idx = c.function(f)?;
             let k = c.konst(f.name.as_deref().unwrap());
-            // CreateGlobalFunctionBinding: declare first, so strict code does not throw.
-            c.emit(Op::DeclareGlobalVar(k));
             c.emit(Op::Closure(idx));
-            c.emit(Op::SetGlobal(k));
-            c.emit(Op::Pop);
+            c.emit(Op::DefineGlobalFunction(k, false));
         }
     }
     c.stmts(&p.body)?;
@@ -539,11 +627,11 @@ impl Compiler {
         self.konst16(s16(s))
     }
     fn konst16(&mut self, s: JsStr) -> u32 {
-                let consts = &mut self.f().code.consts;
+        let consts = &mut self.f().code.consts;
         if let Some(i) = consts.iter().position(|c| **c == *s) {
             return i as u32;
         }
-                consts.push(s.into());
+        consts.push(s.into());
         (consts.len() - 1) as u32
     }
     fn num(&mut self, n: f64) -> u32 {
@@ -604,7 +692,7 @@ impl Compiler {
     fn arguments_check(&mut self, name: &str) -> CResult<()> {
         if name == "arguments" && self.resolve(name).is_none() {
             if let Some(f) = self.fns.iter_mut().rev().find(|f| !f.arrow || f.is_script) {
-                if f.is_script {
+                if f.is_script || f.frozen {
                     return Ok(());
                 }
                 let scope = &mut f.scopes[0];
@@ -627,10 +715,19 @@ impl Compiler {
             }
             None => {
                 let k = self.konst(name);
-                self.emit(Op::GetGlobal(k))
+                if self.dynamic_names() {
+                    self.emit(Op::DynGet(k))
+                } else {
+                    self.emit(Op::GetGlobal(k))
+                }
             }
         };
         Ok(())
+    }
+
+    /// Inside a function (or eval code) whose scope may gain bindings at run time.
+    fn dynamic_names(&self) -> bool {
+        self.fns.iter().any(|f| f.dynamic)
     }
     /// Value to assign is on the stack; leaves it.
     fn set_var(&mut self, name: &str) -> CResult<()> {
@@ -648,7 +745,11 @@ impl Compiler {
             }
             None => {
                 let k = self.konst(name);
-                self.emit(Op::SetGlobal(k))
+                if self.dynamic_names() {
+                    self.emit(Op::DynSet(k))
+                } else {
+                    self.emit(Op::SetGlobal(k))
+                }
             }
         };
         Ok(())
@@ -657,6 +758,10 @@ impl Compiler {
         match self.resolve(name) {
             Some((d, s, _)) => {
                 self.emit(Op::InitEnv(d, s));
+            }
+            None if self.fns.len() == 1 && self.script_lex.contains(name) => {
+                let k = self.konst(name);
+                self.emit(Op::InitGlobalLex(k));
             }
             None => {
                 let k = self.konst(name);
@@ -771,7 +876,13 @@ impl Compiler {
             .collect();
         tdz_slots.sort();
         fnc.scopes.push(Scope { names, env: true });
+        fnc.dynamic = contains_direct_eval(&f.body) || params_have_eval(f);
+        let tainted = fnc.dynamic;
         self.fns.push(fnc);
+        if tainted {
+            // Eval code may reference `arguments`: materialize the binding up front.
+            self.arguments_check("arguments")?;
+        }
         match class_ctor {
             Some(false) => {
                 self.emit(Op::InitFieldsSelf);
@@ -944,11 +1055,46 @@ impl Compiler {
     }
 
     fn stmt(&mut self, s: &Stmt) -> CResult<()> {
+        match s {
+            Stmt::Empty => {}
+            Stmt::Expr(e) => {
+                self.expr(e)?;
+                if self.f().completion {
+                    self.set_var("%completion")?;
+                }
+                self.emit(Op::Pop);
+            }
+            Stmt::If(..)
+            | Stmt::While(..)
+            | Stmt::DoWhile(..)
+            | Stmt::For { .. }
+            | Stmt::ForIn { .. }
+            | Stmt::Switch(..)
+            | Stmt::Try { .. }
+                if self.f().completion =>
+            {
+                // These statements produce `undefined` unless an inner statement completes
+                // with a value (UpdateEmpty(stmtResult, undefined)).
+                self.emit(Op::Undef);
+                self.set_var("%completion")?;
+                self.emit(Op::Pop);
+                let r = self.stmt_inner(s);
+                r?;
+            }
+            s => self.stmt_inner(s)?,
+        }
+        Ok(())
+    }
+
+    fn stmt_inner(&mut self, s: &Stmt) -> CResult<()> {
         let at_fn_top = self.f().scopes.len() == 1;
         match s {
             Stmt::Empty => {}
             Stmt::Expr(e) => {
                 self.expr(e)?;
+                if self.f().completion {
+                    self.set_var("%completion")?;
+                }
                 self.emit(Op::Pop);
             }
             Stmt::Var(kind, ds) => {
@@ -1809,9 +1955,15 @@ impl Compiler {
                     if let Expr::Ident(n) = &**a {
                         if self.resolve(n).is_none() {
                             self.arguments_check(n)?;
-                            let k = self.konst(n);
-                            self.emit(Op::TypeofGlobal(k));
-                            return Ok(());
+                            if self.resolve(n).is_none() {
+                                let k = self.konst(n);
+                                self.emit(if self.dynamic_names() {
+                                    Op::DynTypeof(k)
+                                } else {
+                                    Op::TypeofGlobal(k)
+                                });
+                                return Ok(());
+                            }
                         }
                     }
                     self.expr(a)?;
@@ -1948,6 +2100,23 @@ impl Compiler {
                 let h = self.here();
                 self.patch(j2, h);
             }
+            Expr::Call(f, args)
+                if matches!(&**f, Expr::Ident(n) if n == "eval")
+                    && !args.iter().any(|a| matches!(a, Expr::Spread(_))) =>
+            {
+                // Possibly a direct eval (13.3.6.1): decided at run time by the callee.
+                let desc = self.konst("eval");
+                self.get_var("eval")?;
+                self.emit(Op::Undef);
+                for a in args {
+                    self.expr(a)?;
+                }
+                let cap = self.capture_scope();
+                let funcs = &mut self.f().code.eval_scopes;
+                funcs.push(Rc::new(cap));
+                let idx = (funcs.len() - 1) as u32;
+                self.emit(Op::CallEval(args.len() as u16, desc, idx));
+            }
             Expr::Call(f, args) => {
                 let desc = self.konst(&describe(f));
                 match &**f {
@@ -2066,6 +2235,46 @@ impl Compiler {
             }
         }
         Ok(())
+    }
+
+    /// Snapshot of the static scope chain for a direct eval call site.
+    fn capture_scope(&self) -> EvalCapture {
+        let kind_code = |k: Kind| match k {
+            Kind::Var => 0u8,
+            Kind::Let => 1,
+            Kind::Const => 2,
+        };
+        let fns = self
+            .fns
+            .iter()
+            .map(|f| CapturedFn {
+                arrow: f.arrow,
+                is_script: f.is_script,
+                dynamic: f.dynamic,
+                scopes: f
+                    .scopes
+                    .iter()
+                    .map(|s| {
+                        (
+                            s.names
+                                .iter()
+                                .map(|(n, (slot, k))| (n.clone(), *slot, kind_code(*k)))
+                                .collect(),
+                            s.env,
+                        )
+                    })
+                    .collect(),
+            })
+            .collect();
+        EvalCapture {
+            fns,
+            strict: false,
+            new_target_ok: false,
+            in_method: false,
+            allow_super_call: false,
+            in_field_init: false,
+            private_names: vec![],
+        }
     }
 
     /// `return` from the current function: derived constructors substitute/validate the value
@@ -2753,4 +2962,355 @@ fn anonymous_fn(e: &Expr) -> bool {
         Expr::Class(c) => c.name.is_none(),
         _ => false,
     }
+}
+
+// ---------- direct eval detection ----------
+
+/// True if the statements contain a call `eval(...)` outside nested functions.
+pub fn contains_direct_eval(stmts: &[Stmt]) -> bool {
+    stmts.iter().any(stmt_eval)
+}
+
+fn params_have_eval(f: &Function) -> bool {
+    f.params
+        .iter()
+        .any(|(p, d)| pat_eval(p) || d.as_ref().is_some_and(expr_eval))
+        || f.rest.as_ref().is_some_and(pat_eval)
+}
+
+fn pat_eval(p: &Pattern) -> bool {
+    match p {
+        Pattern::Ident(_) => false,
+        Pattern::Target(e) => expr_eval(e),
+        Pattern::Array { elems, rest } => {
+            elems
+                .iter()
+                .flatten()
+                .any(|(p, d)| pat_eval(p) || d.as_ref().is_some_and(expr_eval))
+                || rest.as_deref().is_some_and(pat_eval)
+        }
+        Pattern::Object { props, rest } => {
+            props.iter().any(|(k, p, d)| {
+                matches!(k, PropKey::Computed(e) if expr_eval(e))
+                    || pat_eval(p)
+                    || d.as_ref().is_some_and(expr_eval)
+            }) || rest.as_deref().is_some_and(pat_eval)
+        }
+    }
+}
+
+fn stmt_eval(s: &Stmt) -> bool {
+    match s {
+        Stmt::Var(_, ds) => ds
+            .iter()
+            .any(|(p, i)| pat_eval(p) || i.as_ref().is_some_and(expr_eval)),
+        Stmt::Function(_) | Stmt::Empty | Stmt::Break(_) | Stmt::Continue(_) => false,
+        Stmt::Expr(e) | Stmt::Throw(e) => expr_eval(e),
+        Stmt::If(c, t, e) => expr_eval(c) || stmt_eval(t) || e.as_deref().is_some_and(stmt_eval),
+        Stmt::While(c, b) | Stmt::DoWhile(b, c) => expr_eval(c) || stmt_eval(b),
+        Stmt::For {
+            init,
+            test,
+            update,
+            body,
+        } => {
+            init.as_deref().is_some_and(stmt_eval)
+                || test.as_ref().is_some_and(expr_eval)
+                || update.as_ref().is_some_and(expr_eval)
+                || stmt_eval(body)
+        }
+        Stmt::ForIn {
+            left, right, body, ..
+        } => {
+            let l = match left {
+                ForLeft::Decl(_, p) | ForLeft::Pattern(p) => pat_eval(p),
+            };
+            l || expr_eval(right) || stmt_eval(body)
+        }
+        Stmt::Labeled(_, b) => stmt_eval(b),
+        Stmt::Return(v) => v.as_ref().is_some_and(expr_eval),
+        Stmt::Try {
+            block,
+            param,
+            handler,
+            finalizer,
+        } => {
+            contains_direct_eval(block)
+                || param.as_ref().is_some_and(pat_eval)
+                || handler.as_deref().is_some_and(contains_direct_eval)
+                || finalizer.as_deref().is_some_and(contains_direct_eval)
+        }
+        Stmt::Switch(d, cases) => {
+            expr_eval(d)
+                || cases
+                    .iter()
+                    .any(|(t, b)| t.as_ref().is_some_and(expr_eval) || contains_direct_eval(b))
+        }
+        Stmt::Class(c) => class_eval(c),
+        Stmt::Block(b) => contains_direct_eval(b),
+    }
+}
+
+fn class_eval(c: &Class) -> bool {
+    c.heritage.as_deref().is_some_and(expr_eval)
+        || c.elements.iter().any(|e| match e {
+            ClassElement::Method {
+                key: ClassKey::Computed(k),
+                ..
+            }
+            | ClassElement::Field {
+                key: ClassKey::Computed(k),
+                ..
+            } => expr_eval(k),
+            _ => false,
+        })
+}
+
+fn expr_eval(e: &Expr) -> bool {
+    match e {
+        Expr::Call(f, args) => {
+            matches!(&**f, Expr::Ident(n) if n == "eval")
+                || expr_eval(f)
+                || args.iter().any(expr_eval)
+        }
+        Expr::Function(_) => false,
+        Expr::Class(c) => class_eval(c),
+        Expr::Template(_, xs) | Expr::Seq(xs) => xs.iter().any(expr_eval),
+        Expr::Array(xs, _) => xs.iter().flatten().any(expr_eval),
+        Expr::Object(ps) => ps
+            .iter()
+            .any(|p| expr_eval(&p.value) || matches!(&p.key, PropKey::Computed(k) if expr_eval(k))),
+        Expr::Unary(_, a)
+        | Expr::Spread(a)
+        | Expr::Await(a)
+        | Expr::Member(a, _)
+        | Expr::PrivateMember(a, _)
+        | Expr::PrivateIn(_, a)
+        | Expr::SuperIndex(a)
+        | Expr::CoverInit(_, a) => expr_eval(a),
+        Expr::Update { target, .. } => expr_eval(target),
+        Expr::Binary(_, a, b)
+        | Expr::Logical(_, a, b)
+        | Expr::Assign(_, a, b)
+        | Expr::Index(a, b) => expr_eval(a) || expr_eval(b),
+        Expr::Cond(a, b, c) => expr_eval(a) || expr_eval(b) || expr_eval(c),
+        Expr::New(f, args) => expr_eval(f) || args.iter().any(expr_eval),
+        Expr::SuperCall(args) => args.iter().any(expr_eval),
+        Expr::AssignPattern(p, v) => pat_eval(p) || expr_eval(v),
+        Expr::Yield(a, _) => a.as_deref().is_some_and(expr_eval),
+        Expr::FieldDefine(_, v) => v.as_deref().is_some_and(expr_eval),
+        _ => false,
+    }
+}
+
+// ---------- dynamic code entry points ----------
+
+fn new_compiler() -> Compiler {
+    Compiler {
+        fns: vec![],
+        script_lex: Default::default(),
+        classes: vec![],
+        next_ctor: None,
+    }
+}
+
+fn wrap_code(name: &str, nslots: usize, strict: bool, tdz: Vec<u16>, code: Code) -> FuncCode {
+    FuncCode {
+        name: name.into(),
+        nparams: 0,
+        nslots,
+        arrow: true,
+        strict,
+        length: 0,
+        rest_slot: None,
+        arguments_slot: None,
+        arguments_map: None,
+        generator: false,
+        is_async: false,
+        constructable: false,
+        class_ctor: false,
+        derived: false,
+        self_slot: None,
+        tdz_slots: tdz,
+        code,
+    }
+}
+
+/// CreateDynamicFunction (20.2.1.1.1): a function created in the global scope. The returned
+/// code evaluates to the function object.
+pub fn compile_dynamic_function(f: &Function) -> CResult<Rc<FuncCode>> {
+    let mut c = new_compiler();
+    c.fns.push(Fn::new(false, true));
+    c.f().scopes.push(Scope {
+        names: HashMap::new(),
+        env: true,
+    });
+    let idx = c.function(f)?;
+    c.emit(Op::Closure(idx));
+    c.emit(Op::Return);
+    let f = c.fns.pop().unwrap();
+    Ok(Rc::new(wrap_code(
+        "<dynamic function>",
+        0,
+        false,
+        vec![],
+        f.code,
+    )))
+}
+
+/// Eval code (19.2.1.1 PerformEval / EvalDeclarationInstantiation). `cap` is the captured
+/// scope chain of a direct eval (None: indirect eval in the global scope).
+pub fn compile_eval(p: &Program, cap: Option<&EvalCapture>) -> CResult<Rc<FuncCode>> {
+    let mut c = new_compiler();
+    let kind_of = |k: u8| match k {
+        0 => Kind::Var,
+        1 => Kind::Let,
+        _ => Kind::Const,
+    };
+    let at_global = match cap {
+        None => true,
+        Some(cap) => {
+            for cf in &cap.fns {
+                let mut f = Fn::new(cf.arrow, cf.is_script);
+                f.dynamic = cf.dynamic;
+                f.frozen = true;
+                for (names, env) in &cf.scopes {
+                    f.scopes.push(Scope {
+                        names: names
+                            .iter()
+                            .map(|(n, s, k)| (n.clone(), (*s, kind_of(*k))))
+                            .collect(),
+                        env: *env,
+                    });
+                }
+                c.fns.push(f);
+            }
+            // Eval in script top-level code (outside any function or block): var scope is global.
+            cap.fns.len() == 1
+        }
+    };
+    // The eval code's own environment: lexical declarations, completion value, and (strict
+    // or function-level sloppy) var declarations.
+    let mut ev = Fn::new(true, false);
+    ev.dynamic = true;
+    ev.completion = true;
+    let lex = lexical_decls(&p.body, false);
+    let mut vars = vec![];
+    collect_vars(&p.body, &mut vars);
+    let fn_decls: Vec<&Rc<Function>> = p
+        .body
+        .iter()
+        .filter_map(|s| match s {
+            Stmt::Function(f) => Some(f),
+            _ => None,
+        })
+        .collect();
+    let mut names: HashMap<String, (u16, Kind)> = HashMap::new();
+    let mut order = 0u16;
+    let mut add = |n: &str, k: Kind, names: &mut HashMap<String, (u16, Kind)>| {
+        if !names.contains_key(n) {
+            names.insert(n.to_string(), (order, k));
+            order += 1;
+        }
+    };
+    add("%completion", Kind::Var, &mut names);
+    for (n, k) in &lex {
+        add(n, *k, &mut names);
+    }
+    let var_names: Vec<String> = vars
+        .iter()
+        .cloned()
+        .chain(fn_decls.iter().map(|f| f.name.clone().unwrap()))
+        .collect();
+    if p.strict {
+        for v in &var_names {
+            add(v, Kind::Var, &mut names);
+        }
+    }
+    let nslots = names.len();
+    let tdz: Vec<u16> = names
+        .values()
+        .filter(|(_, k)| *k != Kind::Var)
+        .map(|(s, _)| *s)
+        .collect();
+    ev.scopes.push(Scope { names, env: true });
+    c.fns.push(ev);
+    c.emit(Op::Undef);
+    c.init_var("%completion")?;
+    if !p.strict {
+        if at_global {
+            let decls = GlobalDecls {
+                lex: vec![],
+                vars: vars
+                    .iter()
+                    .filter(|v| {
+                        !fn_decls
+                            .iter()
+                            .any(|f| f.name.as_deref() == Some(v.as_str()))
+                    })
+                    .map(|v| s16(v).into())
+                    .collect(),
+                funcs: fn_decls
+                    .iter()
+                    .map(|f| s16(f.name.as_deref().unwrap()).into())
+                    .collect(),
+                deletable: true,
+            };
+            c.f().code.global_decls.push(decls);
+            c.emit(Op::GlobalDeclare(0));
+        } else {
+            // Sloppy direct eval in a function: vars go to the caller's function environment.
+            let fn_level = c.fns.len() - 2;
+            let fn_level = (0..=fn_level)
+                .rev()
+                .find(|&i| !c.fns[i].arrow || c.fns[i].is_script)
+                .unwrap_or(0);
+            // Depth (in environments) from the eval environment to that function's env.
+            let mut depth: u16 = 1;
+            for f in c.fns[fn_level + 1..c.fns.len() - 1].iter() {
+                depth += f.scopes.iter().filter(|s| s.env).count() as u16;
+            }
+            depth += c.fns[fn_level]
+                .scopes
+                .iter()
+                .skip(1)
+                .filter(|s| s.env)
+                .count() as u16;
+            for v in &var_names {
+                let own = c.fns[fn_level].scopes[0].names.contains_key(v);
+                // A lexical binding between the eval and the var scope is a redeclaration.
+                let lexical_clash = c.fns[fn_level + 1..c.fns.len() - 1]
+                    .iter()
+                    .flat_map(|f| f.scopes.iter())
+                    .chain(c.fns[fn_level].scopes.iter().skip(1))
+                    .any(|s| s.names.get(v).is_some_and(|(_, k)| *k != Kind::Var));
+                if lexical_clash {
+                    return Err(CompileError::SyntaxError(format!(
+                        "Identifier '{v}' has already been declared"
+                    )));
+                }
+                if !own {
+                    let k = c.konst(v);
+                    c.emit(Op::DeclareDynVar(k, depth));
+                }
+            }
+        }
+    }
+    for f in &fn_decls {
+        let idx = c.function(f)?;
+        c.emit(Op::Closure(idx));
+        let n = f.name.as_deref().unwrap();
+        if !p.strict && at_global {
+            let k = c.konst(n);
+            c.emit(Op::DefineGlobalFunction(k, true));
+        } else {
+            c.set_var(n)?;
+            c.emit(Op::Pop);
+        }
+    }
+    c.stmts(&p.body)?;
+    c.get_var("%completion")?;
+    c.emit(Op::Return);
+    let f = c.fns.pop().unwrap();
+    Ok(Rc::new(wrap_code("<eval>", nslots, p.strict, tdz, f.code)))
 }

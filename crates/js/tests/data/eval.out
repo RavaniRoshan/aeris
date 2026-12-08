@@ -1,0 +1,8 @@
+local,2,global,7,number,1
+6 undefined 2 5 undefined
+5 true string
+1,2
+SyntaxError
+E ReferenceError
+1
+true

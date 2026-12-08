@@ -201,32 +201,22 @@ pub fn install(vm: &mut Vm) {
         fp,
         "apply",
         |vm, t, a| {
-            let args = match arg(a, 1) {
-                Value::Undefined | Value::Null => vec![],
-                Value::Obj(o) => match &vm.heap.get(o).kind {
-                    Kind::Array(items) => items
-                        .iter()
-                        .map(|v| {
-                            if matches!(v, Value::Empty) {
-                                Value::Undefined
-                            } else {
-                                v.clone()
-                            }
-                        })
-                        .collect(),
-                    _ => throw!(
-                        vm,
-                        TypeError,
-                        "unsupported: apply with non-array argument list"
-                    ),
-                },
-                _ => throw!(
+            if !vm.is_callable(&t) {
+                throw!(
                     vm,
                     TypeError,
-                    "CreateListFromArrayLike called on non-object"
-                ),
+                    "Function.prototype.apply was called on a non-function"
+                );
+            }
+            let args = match arg(a, 1) {
+                Value::Undefined | Value::Null => vec![],
+                v => crate::builtins_core::list_from_array_like(vm, &v)?,
             };
-            vm.call(&t, arg(a, 0), &args)
+            let base = vm.temp_roots.len();
+            vm.temp_roots.extend(args.iter().cloned());
+            let r = vm.call(&t, arg(a, 0), &args);
+            vm.temp_roots.truncate(base);
+            r
         },
         2,
     );

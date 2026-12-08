@@ -591,3 +591,45 @@ fn date_arithmetic_parse_format() {
             .unwrap();
     assert_eq!(out, expected.trim_end());
 }
+
+#[test]
+fn global_lexical_environment_is_shared_across_scripts() {
+    let mut vm = crate::vm::Vm::new(Limits::default());
+    assert_eq!(
+        crate::eval_in(
+            &mut vm,
+            "let a = 1; const b = 2; class C {} var v = 3; function f() { return a + b }"
+        ),
+        Outcome::Normal
+    );
+    assert_eq!(
+        crate::eval_in(
+            &mut vm,
+            "if (f() !== 3 || typeof C !== 'function') throw 'bad'; a = 5; undefinedName"
+        ),
+        Outcome::Threw("ReferenceError: undefinedName is not defined".into())
+    );
+    assert_eq!(
+        crate::eval_in(
+            &mut vm,
+            "if (a !== 5 || f() !== 7) throw 'shared binding lost'"
+        ),
+        Outcome::Normal
+    );
+    assert!(
+        matches!(crate::eval_in(&mut vm, "let a = 9"), Outcome::Threw(e) if e.starts_with("SyntaxError"))
+    );
+    assert!(
+        matches!(crate::eval_in(&mut vm, "var b"), Outcome::Threw(e) if e.starts_with("SyntaxError"))
+    );
+    assert!(
+        matches!(crate::eval_in(&mut vm, "b = 1"), Outcome::Threw(e) if e.starts_with("TypeError"))
+    );
+}
+
+#[test]
+fn eval_direct_indirect_and_function_constructor() {
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/eval.js")).unwrap();
+    let expected = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/eval.out")).unwrap();
+    assert_eq!(run(&src), expected.trim_end());
+}

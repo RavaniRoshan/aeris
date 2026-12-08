@@ -158,6 +158,22 @@ fn ends_expr(t: &Tok) -> bool {
 }
 
 pub fn parse_script(src: &str) -> PResult<Program> {
+    parse_with(src, &ParseOptions::default())
+}
+
+/// Context for parsing eval code (PerformEval 19.2.1.1 steps 5-11).
+#[derive(Debug, Clone, Default)]
+pub struct ParseOptions {
+    pub strict: bool,
+    pub new_target_ok: bool,
+    pub in_method: bool,
+    pub allow_super_call: bool,
+    pub in_field_init: bool,
+    /// Names of private identifiers visible at the call site (direct eval in class bodies).
+    pub private_names: Vec<String>,
+}
+
+pub fn parse_with(src: &str, opts: &ParseOptions) -> PResult<Program> {
     let mut lx = Lexer::new(src);
     let cur = lx.next(true)?;
     let mut p = Parser {
@@ -175,13 +191,17 @@ pub fn parse_script(src: &str) -> PResult<Program> {
         strict: false,
         in_generator: false,
         in_async: false,
-        in_method: false,
+        in_method: opts.in_method,
         injected_primary: None,
-        allow_super_call: false,
-        new_target_ok: false,
-        in_field_init: false,
+        allow_super_call: opts.allow_super_call,
+        new_target_ok: opts.new_target_ok,
+        in_field_init: opts.in_field_init,
         in_static_block: false,
-        private_scopes: vec![],
+        private_scopes: if opts.private_names.is_empty() {
+            vec![]
+        } else {
+            vec![(opts.private_names.iter().cloned().collect(), vec![])]
+        },
         ctor_super: false,
         stack_base: stack_addr(),
         scopes: vec![Scope {
@@ -190,11 +210,22 @@ pub fn parse_script(src: &str) -> PResult<Program> {
             function: true,
         }],
     };
-    let strict = p.directive_prologue();
+    let strict = p.directive_prologue() || opts.strict;
     p.strict = strict;
     let mut body = vec![];
     while p.cur.tok != Tok::Eof {
         body.push(p.statement()?);
+    }
+    if let Some((_, refs)) = p.private_scopes.pop() {
+        if let Some((n, line)) = refs
+            .into_iter()
+            .find(|(n, _)| !opts.private_names.contains(n))
+        {
+            return Err(ParseError::SyntaxError(
+                format!("reference to undeclared private name #{n}"),
+                line,
+            ));
+        }
     }
     Ok(Program { body, strict })
 }
