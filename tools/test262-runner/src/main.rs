@@ -6,7 +6,65 @@
 //!
 //! Status: PASS, FAIL, UNSUPPORTED (engine reported an unimplemented feature, or the test needs
 //! modules/async), TIMEOUT (budget), CRASH (engine panic - always a bug).
-use aeris_js::{run_script, Limits, Outcome};
+use aeris_js::vm::{Abrupt, Kind, Value, Vm};
+use aeris_js::{run_script_with, Limits, Outcome};
+
+/// Host-defined globals required by the Test262 harness (INTERPRETING.md): `print` and a
+/// partial `$262` (global, gc, evalScript). Unsupported host hooks are excluded per test.
+fn install_host(vm: &mut Vm) {
+    let g = vm.global;
+    vm.define_native(
+        g,
+        "print",
+        |vm, _, a| {
+            let mut parts = vec![];
+            for v in a {
+                let s = vm.to_string(v)?;
+                parts.push(String::from_utf16_lossy(&s));
+            }
+            vm.output.push(parts.join(" "));
+            Ok(Value::Undefined)
+        },
+        1,
+    );
+    let o = vm.new_object();
+    vm.heap.get_mut(o).props.set(
+        aeris_js::vm::key("global"),
+        Value::Obj(g),
+        aeris_js::vm::HIDDEN,
+    );
+    vm.define_native(
+        o,
+        "gc",
+        |vm, _, _| {
+            vm.collect_garbage();
+            Ok(Value::Undefined)
+        },
+        0,
+    );
+    vm.define_native(
+        o,
+        "evalScript",
+        |vm, _, a| {
+            let src = match a.first() {
+                Some(v) => String::from_utf16_lossy(&vm.to_string(v)?),
+                None => String::new(),
+            };
+            match aeris_js::compile(&src) {
+                Ok(code) => vm.run_script(code),
+                Err(Outcome::SyntaxError(m)) => Err(vm.error("SyntaxError", m)),
+                Err(o) => Err(Abrupt::Terminate(format!("evalScript: {o:?}"))),
+            }
+        },
+        1,
+    );
+    let _ = Kind::Ordinary;
+    vm.heap.get_mut(g).props.set(
+        aeris_js::vm::key("$262"),
+        Value::Obj(o),
+        aeris_js::vm::HIDDEN,
+    );
+}
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -127,16 +185,30 @@ fn run_one(root: &Path, harness: &HashMap<String, String>, path: &Path) -> Vec<R
             detail: "modules".into(),
         }];
     }
-    if has("async") {
-        return vec![Result1 {
-            id: rel,
-            status: "UNSUPPORTED",
-            detail: "async tests (Promise/job queue)".into(),
-        }];
+    for (needle, why) in [
+        ("$262.createRealm", "cross-realm ($262.createRealm)"),
+        ("$262.agent", "agents ($262.agent)"),
+        ("$262.detachArrayBuffer", "$262.detachArrayBuffer"),
+        ("$262.IsHTMLDDA", "IsHTMLDDA"),
+        ("$262.AbstractModuleSource", "module source"),
+    ] {
+        if src.contains(needle) {
+            return vec![Result1 {
+                id: rel,
+                status: "UNSUPPORTED",
+                detail: why.into(),
+            }];
+        }
     }
+    let is_async = has("async");
     let mut prelude = String::new();
     if !has("raw") {
-        for inc in ["assert.js", "sta.js"]
+        let base: &[&str] = if is_async {
+            &["assert.js", "sta.js", "doneprintHandle.js"]
+        } else {
+            &["assert.js", "sta.js"]
+        };
+        for inc in base
             .iter()
             .map(|s| s.to_string())
             .chain(meta.includes.iter().cloned())
@@ -176,7 +248,7 @@ fn run_one(root: &Path, harness: &HashMap<String, String>, path: &Path) -> Vec<R
             max_heap_objects: 2_000_000,
             ..Limits::default()
         };
-        let r = std::panic::catch_unwind(|| run_script(&code, limits));
+        let r = std::panic::catch_unwind(|| run_script_with(&code, limits, &install_host));
         let id = format!("{rel} [{}]", if strict { "strict" } else { "sloppy" });
         let (status, detail) = match r {
             Err(p) => {
@@ -219,6 +291,19 @@ fn run_one(root: &Path, harness: &HashMap<String, String>, path: &Path) -> Vec<R
                     "FAIL",
                     format!("expected {:?}, got {o:?}", meta.negative_type),
                 ),
+                (None, Outcome::Normal) if is_async => {
+                    if r.output.iter().any(|l| l == "Test262:AsyncTestComplete") {
+                        ("PASS", String::new())
+                    } else if let Some(f) = r
+                        .output
+                        .iter()
+                        .find(|l| l.starts_with("Test262:AsyncTestFailure"))
+                    {
+                        ("FAIL", f.clone())
+                    } else {
+                        ("FAIL", "async test did not signal completion".into())
+                    }
+                }
                 (None, Outcome::Normal) => ("PASS", String::new()),
                 (None, o) => ("FAIL", format!("{o:?}")),
             },

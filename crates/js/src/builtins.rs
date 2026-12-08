@@ -591,7 +591,10 @@ fn object_to_string(vm: &mut Vm, t: Value, _a: &[Value]) -> Result<Value, Abrupt
     let builtin = match &vm.heap.get(o).kind {
         Kind::Array(_) => "Array",
         Kind::Arguments { .. } => "Arguments",
-        Kind::Closure(_) | Kind::Native { .. } | Kind::Bound { .. } => "Function",
+        Kind::Closure(_)
+        | Kind::Native { .. }
+        | Kind::NativeClosure { .. }
+        | Kind::Bound { .. } => "Function",
         Kind::Error => "Error",
         Kind::Primitive(Value::Bool(_)) => "Boolean",
         Kind::Primitive(Value::Num(_)) => "Number",

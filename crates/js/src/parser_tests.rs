@@ -111,10 +111,7 @@ fn unsupported_is_explicit() {
         p("function* g() { yield 1 }"),
         "(function* g () (expr (yield 1)))"
     );
-    assert_eq!(
-        p("async function g() {}"),
-        "ERR Unsupported(\"async functions\")"
-    );
+    assert_eq!(p("async function g() {}"), "(async function g ())");
     assert_eq!(
         p("import x from 'y'"),
         "ERR Unsupported(\"modules (import/export)\")"

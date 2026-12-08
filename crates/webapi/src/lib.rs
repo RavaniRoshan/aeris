@@ -79,7 +79,6 @@ struct DomHost {
     /// Rooted ordinary object: timer id -> [callback, args...] array.
     timer_store: ObjRef,
     /// Rooted array of pending microtask callbacks.
-    microtasks: ObjRef,
     timers: Vec<Timer>,
     next_timer: u32,
     seq: u64,
@@ -1792,18 +1791,12 @@ fn clear_timer(vm: &mut Vm, _t: Value, a: &[Value]) -> Result<Value, Abrupt> {
     })
 }
 
+/// Perform a microtask checkpoint: promise jobs and queueMicrotask callbacks share the
+/// engine's FIFO job queue.
 fn run_microtasks(vm: &mut Vm, errors: &mut Vec<String>) -> Result<(), Abrupt> {
     for _ in 0..MAX_TASKS {
-        let q = with_host(vm, |_, h| Ok(h.microtasks))?;
-        let first = match &mut vm.heap.get_mut(q).kind {
-            Kind::Array(items) if !items.is_empty() => items.remove(0),
-            _ => return Ok(()),
-        };
-        vm.temp_roots.push(first.clone());
-        let r = vm.call(&first, Value::Undefined, &[]);
-        vm.temp_roots.pop();
-        match r {
-            Ok(_) => {}
+        match aeris_js::builtins_promise::run_jobs(vm) {
+            Ok(()) => return Ok(()),
             Err(t @ Abrupt::Terminate(_)) => return Err(t),
             Err(e) => report(vm, errors, e),
         }
@@ -1946,9 +1939,7 @@ fn install(vm: &mut Vm, doc: Document) {
         },
     );
     let timer_store = vm.new_object();
-    let microtasks = vm.new_array(vec![]);
-    vm.host_roots
-        .extend([window_target, timer_store, microtasks]);
+    vm.host_roots.extend([window_target, timer_store]);
     for (name, f) in [
         ("addEventListener", add_listener as NativeFn),
         ("removeEventListener", remove_listener as NativeFn),
@@ -1971,10 +1962,7 @@ fn install(vm: &mut Vm, doc: Document) {
                     "Failed to execute 'queueMicrotask': parameter 1 is not of type 'Function'",
                 ));
             }
-            let q = with_host(vm, |_, h| Ok(h.microtasks))?;
-            if let Kind::Array(items) = &mut vm.heap.get_mut(q).kind {
-                items.push(cb);
-            }
+            vm.jobs.push_back(aeris_js::vm::Job::Callback(cb));
             Ok(Value::Undefined)
         },
         1,
@@ -2005,7 +1993,7 @@ fn install(vm: &mut Vm, doc: Document) {
         protos,
         window_target,
         timer_store,
-        microtasks,
+
         timers: vec![],
         next_timer: 0,
         seq: 0,

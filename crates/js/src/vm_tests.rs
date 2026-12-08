@@ -446,3 +446,31 @@ fn generators_yield_delegate_return_throw() {
         "fin\n[{\"value\":5,\"done\":false},{\"value\":6,\"done\":false},{\"value\":\"end\",\"done\":true},{\"done\":true}]\nfin\n{\"value\":42,\"done\":true}\nfin\n7,NaN,end\n1,2 object true\n4\nthrown t\n{\"done\":true}\nTypeError\n0,1,1,2,3,5,8,13,21,34"
     );
 }
+
+#[test]
+fn promises_and_job_queue() {
+    assert_eq!(
+        run("var log = [];\nPromise.resolve(1).then(v => log.push('a' + v));\nnew Promise((res, rej) => rej(new Error('x'))).catch(e => log.push('c' + e.message)).finally(() => log.push('f'));\nPromise.all([1, Promise.resolve(2), {then(r) { r(3) }}]).then(v => log.push('all' + v.join()));\nPromise.allSettled([Promise.reject(1), 2]).then(v => log.push(JSON.stringify(v)));\nPromise.any([Promise.reject(1), Promise.reject(2)]).catch(e => log.push(e.constructor.name + e.errors.join()));\nPromise.race([new Promise(()=>{}), Promise.resolve('r')]).then(v => log.push('race' + v));\nlog.push('sync');\nfunction later(n, f) { n ? Promise.resolve().then(() => later(n - 1, f)) : f() } later(20, () => console.log(log.join(\" | \")));\n"),
+        "sync | a1 | cx | f | [{\"status\":\"rejected\",\"reason\":1},{\"status\":\"fulfilled\",\"value\":2}] | AggregateError1,2 | racer | all1,2,3"
+    );
+}
+
+#[test]
+fn async_functions_await() {
+    assert_eq!(
+        run("var log = [];\nasync function f(x) { log.push('start'); var a = await x; log.push('got ' + a); var b = await Promise.resolve(a + 1); return b * 2 }\nf(1).then(v => log.push('result ' + v));\nlog.push('sync');\nasync function g() { try { await Promise.reject(new Error('boom')) } catch (e) { return 'caught ' + e.message } }\ng().then(v => log.push(v));\nconst h = async (a = (() => { throw 'param' })()) => 1;\nh().catch(e => log.push('param rejected ' + e));\nvar o = { async m() { return this === o } }; o.m().then(v => log.push('method ' + v));\nasync function seq() { var s = 0; for (var i of [1, 2, 3]) s += await i; return s } seq().then(v => log.push('seq ' + v));\nvar async = function (x) { return 'call ' + x }; log.push(async(5));\nfunction later(n, f) { n ? Promise.resolve().then(() => later(n - 1, f)) : f() } later(30, () => console.log(log.join(' | ')));\n"),
+        "start | sync | call 5 | got 1 | param rejected param | method true | caught boom | result 4 | seq 6"
+    );
+    assert_eq!(
+        run("async function f() { var await = 1 }"),
+        "SYNTAX 'await' is not a valid identifier in async functions (line 1)"
+    );
+    assert_eq!(
+        run("var v\\u0061r = 1; console.log(var\\u0031 = 2, v\\u0061r)"),
+        "SYNTAX keywords cannot contain escape sequences (line 1)"
+    );
+    assert_eq!(
+        run("var \\u{1d4b3} = 3, a\\u0301 = 4; console.log(\\u{1d4b3} + a\\u0301)"),
+        "7"
+    );
+}

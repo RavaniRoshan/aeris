@@ -7,6 +7,7 @@ mod builtins;
 pub mod builtins_array;
 mod builtins_core;
 mod builtins_gen;
+pub mod builtins_promise;
 pub mod compiler;
 pub mod lexer;
 pub mod parser;
@@ -46,6 +47,11 @@ pub struct RunResult {
 
 /// Parse, compile and run a classic script in a fresh realm.
 pub fn run_script(src: &str, limits: Limits) -> RunResult {
+    run_script_with(src, limits, &|_| {})
+}
+
+/// Like `run_script`, letting the embedder install host globals into the fresh realm first.
+pub fn run_script_with(src: &str, limits: Limits, setup: &dyn Fn(&mut vm::Vm)) -> RunResult {
     let empty = |outcome| RunResult {
         output: vec![],
         outcome,
@@ -68,7 +74,10 @@ pub fn run_script(src: &str, limits: Limits) -> RunResult {
         }
     };
     let mut vm = vm::Vm::new(limits);
-    let r = vm.run_script(code);
+    setup(&mut vm);
+    let r = vm
+        .run_script(code)
+        .and_then(|_| builtins_promise::run_jobs(&mut vm).map(|_| vm::Value::Undefined));
     let outcome = match r {
         Ok(_) => Outcome::Normal,
         Err(vm::Abrupt::Throw(v)) => {
@@ -113,7 +122,10 @@ pub fn eval_in(vm: &mut vm::Vm, src: &str) -> Outcome {
         Ok(c) => c,
         Err(o) => return o,
     };
-    match vm.run_script(code) {
+    match vm
+        .run_script(code)
+        .and_then(|_| builtins_promise::run_jobs(vm).map(|_| vm::Value::Undefined))
+    {
         Ok(_) => Outcome::Normal,
         Err(vm::Abrupt::Throw(v)) => Outcome::Threw(inspect(vm, &v)),
         Err(vm::Abrupt::Terminate(m)) => Outcome::Terminated(m),

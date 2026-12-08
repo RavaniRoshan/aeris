@@ -148,6 +148,8 @@ pub enum Op {
     InitialYield,
     /// [v] -> suspend, producing v (raw: v is already an iterator result, for yield*).
     Yield(bool),
+    /// [v] -> suspend the async function until the promise for v settles.
+    Await,
     /// [v mode] -> [v]: mode 0 next (fall through), 1 throw v, 2 jump to the return path.
     ResumeDispatch(u32),
     /// yield* step (14.4.14): [rec v mode] -> [rec innerResult] to yield, or jump to
@@ -688,6 +690,13 @@ impl Compiler {
         tdz_slots.sort();
         fnc.scopes.push(Scope { names, env: true });
         self.fns.push(fnc);
+        if f.is_async && !f.generator {
+            // AsyncFunctionStart before FunctionDeclarationInstantiation: parameter errors
+            // reject the returned promise instead of throwing synchronously.
+            self.emit(Op::InitialYield);
+            self.emit_resume()?;
+            self.emit(Op::Pop);
+        }
         // Default parameter values and parameter patterns, left to right.
         for (i, (p, d)) in f.params.iter().enumerate() {
             let slot = match p {
@@ -1747,6 +1756,11 @@ impl Compiler {
                 self.emit(Op::Return);
                 let done = self.here();
                 self.f().code.ops[step] = Op::YieldStarStep(done, ret);
+            }
+            Expr::Await(a) => {
+                self.expr(a)?;
+                self.emit(Op::Await);
+                self.emit_resume()?;
             }
             Expr::Spread(_) | Expr::CoverInit(..) => {
                 unreachable!("parser only produces these inside literals/arguments")

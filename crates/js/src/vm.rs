@@ -281,17 +281,77 @@ pub enum Kind {
         env: ObjRef,
         map: Vec<Option<u16>>,
     },
-    /// Generator instance (27.5): suspended frame while not running.
+    /// Generator instance (27.5), also the internal state of async functions: suspended
+    /// frame while not running. `async_slots` = [promise, resolve, reject] for async functions.
     Generator {
         status: GenStatus,
         saved: Option<Box<GenFrame>>,
+        async_slots: Vec<Value>,
     },
+    /// Built-in function with internal slots (promise resolving functions, etc.).
+    NativeClosure {
+        f: NativeFn,
+        name: &'static str,
+        slots: Vec<Value>,
+    },
+    /// Promise instance (27.2.6).
+    Promise(Box<PromiseState>),
     /// Host (embedder) object, e.g. a DOM wrapper. `slots` are traced by the GC.
     Host {
         tag: u32,
         data: u64,
         slots: Vec<Value>,
     },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PromiseStatus {
+    Pending,
+    Fulfilled,
+    Rejected,
+}
+
+/// PromiseCapability Record (27.2.1.1).
+#[derive(Clone)]
+pub struct Capability {
+    pub promise: Value,
+    pub resolve: Value,
+    pub reject: Value,
+}
+
+/// PromiseReaction Record (27.2.1.2). `capability` None for Await reactions.
+#[derive(Clone)]
+pub struct Reaction {
+    pub capability: Option<Capability>,
+    pub reject: bool,
+    pub handler: Value,
+}
+
+pub struct PromiseState {
+    pub status: PromiseStatus,
+    pub result: Value,
+    pub fulfill_reactions: Vec<Reaction>,
+    pub reject_reactions: Vec<Reaction>,
+    pub handled: bool,
+}
+
+/// Jobs for the ECMAScript job queue (9.5).
+pub enum Job {
+    Reaction(Reaction, Value),
+    ResolveThenable {
+        promise: ObjRef,
+        thenable: Value,
+        then: Value,
+    },
+    /// Host callback microtask (HTML queueMicrotask).
+    Callback(Value),
+}
+
+/// How a resumed generator / async function stopped.
+pub enum Resumed {
+    Yield(Value, bool),
+    Await(Value),
+    Return(Value),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -473,8 +533,21 @@ pub struct Vm {
     pub extra_error_protos: Vec<(&'static str, ObjRef)>,
     /// Generators currently executing (innermost last).
     gen_stack: Vec<ObjRef>,
-    /// Set by Op::Yield for the resumer: Some(raw).
-    yield_signal: Option<bool>,
+    /// Set by Op::Yield / Op::Await for the resumer.
+    yield_signal: Option<YieldSignal>,
+    /// The ECMAScript job queue (promise jobs).
+    pub jobs: std::collections::VecDeque<Job>,
+    /// The NativeClosure currently being invoked (read before any nested call).
+    pub native_callee: Option<ObjRef>,
+    /// %Promise% and %Promise.prototype% once installed.
+    pub promise_ctor: Option<ObjRef>,
+    pub promise_proto: Option<ObjRef>,
+}
+
+#[derive(Clone, Copy)]
+enum YieldSignal {
+    Yield(bool),
+    Await,
 }
 
 pub struct WellKnown {
@@ -634,11 +707,16 @@ impl Vm {
             extra_error_protos: vec![],
             gen_stack: vec![],
             yield_signal: None,
+            jobs: std::collections::VecDeque::new(),
+            native_callee: None,
+            promise_ctor: None,
+            promise_proto: None,
         };
         crate::builtins::install(&mut vm);
         crate::builtins_core::install(&mut vm);
         crate::builtins_array::install(&mut vm);
         crate::builtins_gen::install(&mut vm);
+        crate::builtins_promise::install(&mut vm);
         vm
     }
 
@@ -797,6 +875,35 @@ impl Vm {
         };
         work.extend(self.host_roots.iter().copied());
         work.extend(self.gen_stack.iter().copied());
+        fn push_reaction(r: &Reaction, w: &mut Vec<ObjRef>) {
+            for v in [&r.handler].into_iter().chain(
+                r.capability
+                    .iter()
+                    .flat_map(|c| [&c.promise, &c.resolve, &c.reject]),
+            ) {
+                if let Value::Obj(o) = v {
+                    w.push(*o);
+                }
+            }
+        }
+        for j in &self.jobs {
+            match j {
+                Job::Reaction(r, v) => {
+                    push_reaction(r, &mut work);
+                    push_val(v, &mut work);
+                }
+                Job::ResolveThenable {
+                    promise,
+                    thenable,
+                    then,
+                } => {
+                    work.push(*promise);
+                    push_val(thenable, &mut work);
+                    push_val(then, &mut work);
+                }
+                Job::Callback(f) => push_val(f, &mut work),
+            }
+        }
         for v in self.stack.iter().chain(self.temp_roots.iter()) {
             push_val(v, &mut work);
         }
@@ -846,7 +953,26 @@ impl Vm {
                 }
                 Kind::ForIn { obj, .. } => push_val(obj, &mut work),
                 Kind::Arguments { env, .. } => work.push(*env),
-                Kind::Generator { saved: Some(g), .. } => {
+                Kind::NativeClosure { slots, .. } => {
+                    slots.iter().for_each(|v| push_val(v, &mut work))
+                }
+                Kind::Promise(p) => {
+                    push_val(&p.result, &mut work);
+                    for r in p.fulfill_reactions.iter().chain(p.reject_reactions.iter()) {
+                        push_reaction(r, &mut work);
+                    }
+                }
+                Kind::Generator {
+                    saved: None,
+                    async_slots,
+                    ..
+                } => async_slots.iter().for_each(|v| push_val(v, &mut work)),
+                Kind::Generator {
+                    saved: Some(g),
+                    async_slots,
+                    ..
+                } => {
+                    async_slots.iter().for_each(|v| push_val(v, &mut work));
                     let f = &g.frame;
                     work.push(f.env);
                     push_val(&f.this, &mut work);
@@ -926,7 +1052,7 @@ impl Vm {
     }
 
     pub fn is_callable(&self, v: &Value) -> bool {
-        matches!(v, Value::Obj(o) if matches!(self.heap.get(*o).kind, Kind::Closure(_) | Kind::Native { .. } | Kind::Bound { .. }))
+        matches!(v, Value::Obj(o) if matches!(self.heap.get(*o).kind, Kind::Closure(_) | Kind::Native { .. } | Kind::NativeClosure { .. } | Kind::Bound { .. }))
     }
 
     /// ToPrimitive (7.1.1) including @@toPrimitive. `hint_string`: Some(true) string,
@@ -1698,6 +1824,20 @@ impl Vm {
         };
         let fo = *fo;
         match &self.heap.get(fo).kind {
+            Kind::NativeClosure { f: nf, name, .. } => {
+                let nf = *nf;
+                self.native_name = name;
+                self.native_callee = Some(fo);
+                self.native_depth += 1;
+                if self.native_depth > 200 {
+                    self.native_depth -= 1;
+                    throw!(self, RangeError, "Maximum call stack size exceeded");
+                }
+                self.constructing = false;
+                let r = nf(self, this, args);
+                self.native_depth -= 1;
+                r
+            }
             Kind::Native { f: nf, name, .. } => {
                 let nf = *nf;
                 self.native_name = name;
@@ -1846,6 +1986,7 @@ impl Vm {
         );
         let stack_base = self.stack.len();
         let g = self.global;
+        let base = self.frames.len();
         self.frames.push(Frame {
             code,
             pc: 0,
@@ -1856,7 +1997,7 @@ impl Vm {
             handlers: vec![],
             stack_base,
         });
-        self.run(0)
+        self.run(base)
     }
 
     fn env_at(&self, mut env: ObjRef, depth: u16) -> ObjRef {
@@ -1932,12 +2073,22 @@ impl Vm {
 
     /// GeneratorResume / GeneratorResumeAbrupt (27.5.3.3-4). mode: 0 next, 1 throw, 2 return.
     pub fn generator_resume(&mut self, g: ObjRef, v: Value, mode: u8) -> Result<Value, Abrupt> {
+        match self.resume_frame(g, v, mode)? {
+            Resumed::Yield(v, true) => Ok(v),
+            Resumed::Yield(v, false) => Ok(crate::builtins_array::iter_result(self, v, false)),
+            Resumed::Return(v) => Ok(crate::builtins_array::iter_result(self, v, true)),
+            Resumed::Await(_) => throw!(self, TypeError, "unsupported: await inside a generator"),
+        }
+    }
+
+    /// Resume a suspended frame; reports how it stopped.
+    pub fn resume_frame(&mut self, g: ObjRef, v: Value, mode: u8) -> Result<Resumed, Abrupt> {
         let status = match &self.heap.get(g).kind {
             Kind::Generator { status, .. } => *status,
             _ => throw!(self, TypeError, "not a generator object"),
         };
         let set_status = |vm: &mut Vm, s: GenStatus| {
-            if let Kind::Generator { status, saved } = &mut vm.heap.get_mut(g).kind {
+            if let Kind::Generator { status, saved, .. } = &mut vm.heap.get_mut(g).kind {
                 *status = s;
                 if s == GenStatus::Completed {
                     *saved = None;
@@ -1949,12 +2100,8 @@ impl Vm {
             GenStatus::Completed => {
                 return match mode {
                     1 => Err(Abrupt::Throw(v)),
-                    2 => Ok(crate::builtins_array::iter_result(self, v, true)),
-                    _ => Ok(crate::builtins_array::iter_result(
-                        self,
-                        Value::Undefined,
-                        true,
-                    )),
+                    2 => Ok(Resumed::Return(v)),
+                    _ => Ok(Resumed::Return(Value::Undefined)),
                 }
             }
             GenStatus::SuspendedStart if mode != 0 => {
@@ -1962,20 +2109,23 @@ impl Vm {
                 return if mode == 1 {
                     Err(Abrupt::Throw(v))
                 } else {
-                    Ok(crate::builtins_array::iter_result(self, v, true))
+                    Ok(Resumed::Return(v))
                 };
             }
             _ => {}
         }
         let saved = match &mut self.heap.get_mut(g).kind {
-            Kind::Generator { saved, status } => {
+            Kind::Generator { saved, status, .. } => {
                 *status = GenStatus::Executing;
                 saved.take().expect("suspended generator has a frame")
             }
             _ => unreachable!(),
         };
         if self.frames.len() >= self.limits.max_frames || self.native_depth > 200 {
-            if let Kind::Generator { saved: s, status } = &mut self.heap.get_mut(g).kind {
+            if let Kind::Generator {
+                saved: s, status, ..
+            } = &mut self.heap.get_mut(g).kind
+            {
                 *s = Some(saved);
                 *status = GenStatus::SuspendedYield;
             }
@@ -1999,17 +2149,17 @@ impl Vm {
         self.gen_stack.pop();
         match r {
             Ok(v) => match self.yield_signal.take() {
-                Some(raw) => {
+                Some(YieldSignal::Yield(raw)) => {
                     set_status(self, GenStatus::SuspendedYield);
-                    Ok(if raw {
-                        v
-                    } else {
-                        crate::builtins_array::iter_result(self, v, false)
-                    })
+                    Ok(Resumed::Yield(v, raw))
+                }
+                Some(YieldSignal::Await) => {
+                    set_status(self, GenStatus::SuspendedYield);
+                    Ok(Resumed::Await(v))
                 }
                 None => {
                     set_status(self, GenStatus::Completed);
-                    Ok(crate::builtins_array::iter_result(self, v, true))
+                    Ok(Resumed::Return(v))
                 }
             },
             Err(e) => {
@@ -2784,6 +2934,22 @@ impl Vm {
                 }
                 self.stack.pop();
             }
+            Op::InitialYield if frame!().code.is_async => {
+                // AsyncFunctionStart (27.7.5.1): run until the first await, return the promise.
+                let saved = self.suspend_frame();
+                let g = self.alloc(
+                    None,
+                    Kind::Generator {
+                        status: GenStatus::SuspendedStart,
+                        saved: Some(Box::new(saved)),
+                        async_slots: vec![],
+                    },
+                );
+                self.temp_roots.push(Value::Obj(g));
+                let r = crate::builtins_promise::async_function_start(self, g);
+                self.temp_roots.pop();
+                return Ok(Some(r?));
+            }
             Op::InitialYield => {
                 let callee = frame!().callee.map(Value::Obj).unwrap_or(Value::Undefined);
                 let proto = match self.get(&callee, &key("prototype"))? {
@@ -2796,6 +2962,7 @@ impl Vm {
                     Kind::Generator {
                         status: GenStatus::SuspendedStart,
                         saved: Some(Box::new(saved)),
+                        async_slots: vec![],
                     },
                 );
                 return Ok(Some(Value::Obj(g)));
@@ -2810,7 +2977,20 @@ impl Vm {
                 if let Kind::Generator { saved: s, .. } = &mut self.heap.get_mut(g).kind {
                     *s = Some(Box::new(saved));
                 }
-                self.yield_signal = Some(raw);
+                self.yield_signal = Some(YieldSignal::Yield(raw));
+                return Ok(Some(v));
+            }
+            Op::Await => {
+                let v = self.pop();
+                let g = *self
+                    .gen_stack
+                    .last()
+                    .expect("await outside a running async function");
+                let saved = self.suspend_frame();
+                if let Kind::Generator { saved: s, .. } = &mut self.heap.get_mut(g).kind {
+                    *s = Some(Box::new(saved));
+                }
+                self.yield_signal = Some(YieldSignal::Await);
                 return Ok(Some(v));
             }
             Op::ResumeDispatch(t) => {

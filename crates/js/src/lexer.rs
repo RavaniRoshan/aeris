@@ -19,7 +19,13 @@ pub struct Token {
     pub tok: Tok,
     pub nl_before: bool,
     pub line: u32,
+    /// An identifier written with `\u` escapes (cannot act as a keyword).
+    pub escaped: bool,
 }
+
+/// Prefix marking an escaped identifier that spells a reserved word: it is neither the keyword
+/// nor a usable identifier (12.7.1 early error), so the parser rejects it where used.
+pub const ESCAPED_RESERVED: char = '\u{1}';
 
 const PUNCTS: &[&str] = &[
     ">>>=", "...", "===", "!==", "**=", "<<=", ">>=", ">>>", "&&=", "||=", "??=", "=>", "==", "!=",
@@ -35,10 +41,10 @@ pub struct Lexer {
 }
 
 fn is_id_start(c: char) -> bool {
-    c == '$' || c == '_' || c.is_alphabetic()
+    c == '$' || c == '_' || unicode_ident::is_xid_start(c)
 }
 fn is_id_part(c: char) -> bool {
-    is_id_start(c) || c.is_alphanumeric() || c == '\u{200c}' || c == '\u{200d}'
+    c == '$' || unicode_ident::is_xid_continue(c) || c == '\u{200c}' || c == '\u{200d}'
 }
 fn is_line_term(c: char) -> bool {
     matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
@@ -116,6 +122,7 @@ impl Lexer {
                 tok,
                 nl_before: nl,
                 line,
+                escaped: false,
             })
         };
         let Some(c) = self.peek(0) else {
@@ -123,9 +130,25 @@ impl Lexer {
         };
         if is_id_start(c) || c == '\\' {
             let mut s = String::new();
-            while let Some(c) = self.peek(0) {
+            let mut escaped = false;
+            while let Some(mut c) = self.peek(0) {
                 if c == '\\' {
-                    return Err(ParseError::Unsupported("unicode escapes in identifiers"));
+                    if self.peek(1) != Some('u') {
+                        return Err(self.err("invalid escape in identifier"));
+                    }
+                    self.i += 2;
+                    c = self.ident_escape()?;
+                    let ok = if s.is_empty() {
+                        is_id_start(c)
+                    } else {
+                        is_id_part(c)
+                    };
+                    if !ok {
+                        return Err(self.err("invalid identifier character escape"));
+                    }
+                    escaped = true;
+                    s.push(c);
+                    continue;
                 }
                 if !is_id_part(c) {
                     break;
@@ -133,7 +156,15 @@ impl Lexer {
                 s.push(c);
                 self.i += 1;
             }
-            return mk(Tok::Ident(s));
+            if escaped && crate::parser::is_reserved_word(&s) {
+                s.insert(0, ESCAPED_RESERVED);
+            }
+            return Ok(Token {
+                tok: Tok::Ident(s),
+                nl_before: nl,
+                line,
+                escaped,
+            });
         }
         if c.is_ascii_digit() || (c == '.' && self.peek(1).is_some_and(|d| d.is_ascii_digit())) {
             return mk(Tok::Num(self.number()?));
@@ -175,6 +206,7 @@ impl Lexer {
             tok: Tok::Template(s, tail),
             nl_before: false,
             line,
+            escaped: false,
         })
     }
 
@@ -271,6 +303,28 @@ impl Lexer {
             return Err(self.err("identifier starts immediately after numeric literal"));
         }
         Ok(v)
+    }
+
+    /// `\\u` already consumed: `XXXX` or `{X...}` as a code point.
+    fn ident_escape(&mut self) -> Result<char, ParseError> {
+        let v = if self.peek(0) == Some('{') {
+            self.i += 1;
+            let mut v: u32 = 0;
+            let mut n = 0;
+            while let Some(d) = self.peek(0).and_then(|c| c.to_digit(16)) {
+                v = v.saturating_mul(16).saturating_add(d);
+                n += 1;
+                self.i += 1;
+            }
+            if n == 0 || self.peek(0) != Some('}') {
+                return Err(self.err("invalid unicode escape"));
+            }
+            self.i += 1;
+            v
+        } else {
+            self.hex(4)?
+        };
+        char::from_u32(v).ok_or_else(|| self.err("invalid unicode escape"))
     }
 
     fn hex(&mut self, n: usize) -> Result<u32, ParseError> {

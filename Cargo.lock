@@ -81,6 +81,9 @@ dependencies = [
 [[package]]
 name = "aeris-js"
 version = "0.0.1"
+dependencies = [
+ "unicode-ident",
+]
 
 [[package]]
 name = "aeris-js-shell"

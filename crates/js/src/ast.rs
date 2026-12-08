@@ -139,6 +139,8 @@ pub enum Expr {
     CoverInit(String, Box<Expr>),
     /// `yield` / `yield expr` / `yield* expr` (delegate).
     Yield(Option<Box<Expr>>, bool),
+    /// `await expr` (async function bodies).
+    Await(Box<Expr>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -278,10 +280,12 @@ fn e(x: &Expr) -> String {
         }
         Expr::Member(o, p) => format!("(. {} {p})", e(o)),
         Expr::Index(o, p) => format!("(index {} {})", e(o), e(p)),
+        Expr::Seq(xs) if xs.len() == 1 => e(&xs[0]),
         Expr::Seq(xs) => format!("(seq {})", xs.iter().map(e).collect::<Vec<_>>().join(" ")),
         Expr::Spread(x) => format!("(... {})", e(x)),
         Expr::AssignPattern(p, v) => format!("(= {} {})", pat(p), e(v)),
         Expr::CoverInit(n, d) => format!("(cover {n} {})", e(d)),
+        Expr::Await(a) => format!("(await {})", e(a)),
         Expr::Yield(a, d) => {
             let kw = if *d { "yield*" } else { "yield" };
             match a {
@@ -355,7 +359,8 @@ fn func(f: &Function) -> String {
         format!("(arrow {}{})", params(&f.params, &f.rest), body(&f.body))
     } else {
         format!(
-            "(function{} {} {}{})",
+            "({}function{} {} {}{})",
+            if f.is_async { "async " } else { "" },
             if f.generator { "*" } else { "" },
             f.name.as_deref().unwrap_or("-"),
             params(&f.params, &f.rest),

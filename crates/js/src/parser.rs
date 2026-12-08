@@ -13,6 +13,11 @@ pub enum ParseError {
 
 const MAX_DEPTH: usize = 256;
 
+/// ReservedWord (12.7.1) plus the literals, as spelled (used by the lexer for escaped names).
+pub(crate) fn is_reserved_word(s: &str) -> bool {
+    RESERVED.contains(&s)
+}
+
 const RESERVED: &[&str] = &[
     "break",
     "case",
@@ -78,6 +83,12 @@ pub struct Parser {
     strict: bool,
     /// Inside a generator function body (`yield` is an operator).
     in_generator: bool,
+    /// Inside an async function body (`await` is an operator).
+    in_async: bool,
+    /// Inside a method body (super property access allowed); arrows inherit it.
+    in_method: bool,
+    /// Primary expression already parsed by lookahead (`async` that was not an arrow).
+    injected_primary: Option<Expr>,
 }
 
 type PResult<T> = Result<T, ParseError>;
@@ -137,6 +148,9 @@ pub fn parse_script(src: &str) -> PResult<Program> {
         allow_cover: false,
         strict: false,
         in_generator: false,
+        in_async: false,
+        in_method: false,
+        injected_primary: None,
         scopes: vec![Scope {
             lexical: HashSet::new(),
             vars: HashSet::new(),
@@ -166,7 +180,7 @@ impl Parser {
         matches!(&self.cur.tok, Tok::Punct(x) if *x == p)
     }
     fn is_kw(&self, k: &str) -> bool {
-        matches!(&self.cur.tok, Tok::Ident(x) if x == k)
+        !self.cur.escaped && matches!(&self.cur.tok, Tok::Ident(x) if x == k)
     }
     fn eat(&mut self, p: &str) -> PResult<bool> {
         if self.is(p) {
@@ -202,6 +216,14 @@ impl Parser {
     fn leave(&mut self) {
         self.depth -= 1;
     }
+    /// Peek at the full token after `cur` (with its line-terminator flag).
+    fn peek_token(&mut self) -> PResult<Token> {
+        let (i, line) = (self.lx.i, self.lx.line);
+        let t = self.lx.next(false);
+        self.lx.i = i;
+        self.lx.line = line;
+        t
+    }
     /// Peek at the token after `cur` without consuming anything.
     fn peek_next(&mut self) -> PResult<Tok> {
         let (i, line) = (self.lx.i, self.lx.line);
@@ -214,11 +236,46 @@ impl Parser {
         match &self.cur.tok {
             Tok::Ident(s) if !RESERVED.contains(&s.as_str()) => {
                 let s = s.clone();
+                self.check_binding_name(&s)?;
                 self.advance()?;
                 Ok(s)
             }
             t => self.err(format!("expected identifier but found {}", describe(t))),
         }
+    }
+
+    /// Early errors for BindingIdentifier / IdentifierReference names (13.1.1).
+    fn check_binding_name(&self, s: &str) -> PResult<()> {
+        if s.starts_with(crate::lexer::ESCAPED_RESERVED) {
+            return self.err("keywords cannot contain escape sequences");
+        }
+        if self.in_async && s == "await" {
+            return self.err("'await' is not a valid identifier in async functions");
+        }
+        if self.in_generator && s == "yield" {
+            return self.err("'yield' is not a valid identifier in generators");
+        }
+        if self.strict
+            && matches!(
+                s,
+                "yield"
+                    | "let"
+                    | "static"
+                    | "implements"
+                    | "interface"
+                    | "package"
+                    | "private"
+                    | "protected"
+                    | "public"
+                    | "eval"
+                    | "arguments"
+            )
+        {
+            return self.err(format!(
+                "'{s}' may not be used as a binding name in strict mode"
+            ));
+        }
+        Ok(())
     }
 
     /// BindingIdentifier or BindingPattern (14.3.3).
@@ -511,6 +568,9 @@ impl Parser {
         let Tok::Ident(kw) = self.cur.tok.clone() else {
             return self.expression_statement();
         };
+        if self.cur.escaped && !matches!(self.peek_next()?, Tok::Punct(":")) {
+            return self.expression_statement();
+        }
         match kw.as_str() {
             "var" | "const" => {
                 let s = self.var_decl()?;
@@ -537,8 +597,17 @@ impl Parser {
                 }
                 Ok(Stmt::Function(f))
             }
-            "async" if matches!(self.peek_next()?, Tok::Ident(ref f) if f == "function") => {
-                Err(ParseError::Unsupported("async functions"))
+            "async" if matches!(self.peek_token()?, Token { tok: Tok::Ident(ref f), nl_before: false, .. } if f == "function") =>
+            {
+                self.advance()?;
+                let f = self.function_kind(false, true)?;
+                let name = f.name.clone().unwrap();
+                if self.scopes.last().unwrap().function {
+                    self.declare_var(&name)?;
+                } else {
+                    self.declare_lexical(&name)?;
+                }
+                Ok(Stmt::Function(f))
             }
             "class" => Err(ParseError::Unsupported("class declarations")),
             "import" | "export" => Err(ParseError::Unsupported("modules (import/export)")),
@@ -731,6 +800,12 @@ impl Parser {
                 {
                     if self.labels.iter().any(|(n, _)| *n == kw) {
                         return self.err(format!("duplicate label '{kw}'"));
+                    }
+                    if (self.in_async && kw == "await")
+                        || ((self.in_generator || self.strict) && kw == "yield")
+                        || kw.starts_with(crate::lexer::ESCAPED_RESERVED)
+                    {
+                        return self.err(format!("'{kw}' is not a valid label"));
                     }
                     let is_loop = self.label_is_loop();
                     self.advance()?;
@@ -936,11 +1011,17 @@ impl Parser {
         Ok((ps, rest))
     }
 
-    fn function_body(&mut self, params: &Params, generator: bool) -> PResult<(Vec<Stmt>, bool)> {
+    fn function_body(
+        &mut self,
+        params: &Params,
+        generator: bool,
+        is_async: bool,
+    ) -> PResult<(Vec<Stmt>, bool)> {
         let saved = (self.in_function, self.loops, self.switches, self.no_in);
         let saved_labels = std::mem::take(&mut self.labels);
-        let saved_mode = (self.strict, self.in_generator);
+        let saved_mode = (self.strict, self.in_generator, self.in_async);
         self.in_generator = generator;
+        self.in_async = is_async;
         self.in_function = true;
         self.loops = 0;
         self.switches = 0;
@@ -981,23 +1062,32 @@ impl Parser {
         self.advance()?;
         self.pop_scope();
         (self.in_function, self.loops, self.switches, self.no_in) = saved;
-        (self.strict, self.in_generator) = saved_mode;
+        (self.strict, self.in_generator, self.in_async) = saved_mode;
         self.labels = saved_labels;
         Ok((out, strict))
     }
 
     /// `function` keyword is current. `expr` allows an anonymous function.
     fn function(&mut self, expr: bool) -> PResult<Rc<Function>> {
+        self.function_kind(expr, false)
+    }
+
+    /// `function` keyword is current (after `async` when is_async).
+    fn function_kind(&mut self, expr: bool, is_async: bool) -> PResult<Rc<Function>> {
         self.advance()?;
         let generator = self.eat("*")?;
+        if generator && is_async {
+            return Err(ParseError::Unsupported("async generators"));
+        }
         let name = if matches!(self.cur.tok, Tok::Ident(_)) {
             // A generator expression's own name is parsed with [Yield] of the expression itself.
-            let saved = self.in_generator;
+            let saved = (self.in_generator, self.in_async);
             if expr {
                 self.in_generator = generator;
+                self.in_async = is_async;
             }
             let n = self.binding_ident();
-            self.in_generator = saved;
+            (self.in_generator, self.in_async) = saved;
             Some(n?)
         } else if expr {
             None
@@ -1005,11 +1095,11 @@ impl Parser {
             return self.err("function declaration requires a name");
         };
         let binds_self = expr && name.is_some();
-        self.function_rest(name, binds_self, generator, false)
+        self.function_rest(name, binds_self, generator, false, is_async)
     }
 
     fn method_rest(&mut self, name: Option<String>, binds_self: bool) -> PResult<Rc<Function>> {
-        self.function_rest(name, binds_self, false, true)
+        self.function_rest(name, binds_self, false, true, false)
     }
 
     fn function_rest(
@@ -1018,16 +1108,42 @@ impl Parser {
         binds_self: bool,
         generator: bool,
         method: bool,
+        is_async: bool,
     ) -> PResult<Rc<Function>> {
-        let saved = self.in_generator;
+        let saved = (self.in_generator, self.in_async, self.in_method);
         self.in_generator = generator;
+        self.in_async = is_async;
+        self.in_method = method;
         let params = self.params();
-        self.in_generator = saved;
-        let params = params?;
+        (self.in_generator, self.in_async) = (saved.0, saved.1);
+        let params = params.inspect_err(|_| self.in_method = saved.2)?;
         if generator && params_contain_yield(&params) {
             return self.err("yield expression not allowed in formal parameters");
         }
-        let (body, strict) = self.function_body(&params, generator)?;
+        if is_async && params_contain_await(&params) {
+            return self.err("await expression not allowed in formal parameters");
+        }
+        let body = self.function_body(&params, generator, is_async);
+        self.in_method = saved.2;
+        let (body, strict) = body?;
+        let simple = params.1.is_none()
+            && params
+                .0
+                .iter()
+                .all(|(p, d)| matches!(p, Pattern::Ident(_)) && d.is_none());
+        if strict || !simple || method {
+            self.check_duplicate_params(&params)?;
+        }
+        if strict {
+            for n in params_names(&params) {
+                self.check_strict_param(&n)?;
+            }
+            if let Some(n) = &name {
+                if !method && (n == "eval" || n == "arguments") {
+                    return self.err(format!("'{n}' may not be a function name in strict mode"));
+                }
+            }
+        }
         Ok(Rc::new(Function {
             name,
             params: params.0,
@@ -1037,7 +1153,7 @@ impl Parser {
             strict,
             binds_self,
             generator,
-            is_async: false,
+            is_async,
             method,
         }))
     }
@@ -1074,20 +1190,57 @@ impl Parser {
     }
 
     fn arrow(&mut self, params: Params) -> PResult<Expr> {
+        self.arrow_kind(params, false)
+    }
+
+    fn check_duplicate_params(&self, params: &Params) -> PResult<()> {
+        let names = params_names(params);
+        let mut seen = HashSet::new();
+        for n in names {
+            if !seen.insert(n.clone()) {
+                return self.err(format!("duplicate parameter name '{n}'"));
+            }
+        }
+        Ok(())
+    }
+
+    fn check_strict_param(&self, n: &str) -> PResult<()> {
+        if n == "eval" || n == "arguments" {
+            return self.err(format!("'{n}' may not be a parameter name in strict mode"));
+        }
+        Ok(())
+    }
+
+    fn arrow_kind(&mut self, params: Params, is_async: bool) -> PResult<Expr> {
+        self.check_duplicate_params(&params)?;
+        if is_async && params_contain_await(&params) {
+            return self.err("await expression not allowed in formal parameters");
+        }
         // cur is "=>"
         if self.cur.nl_before {
             return self.err("line terminator before =>");
         }
         self.advance()?;
         let (body, strict) = if self.is("{") {
-            self.function_body(&params, false)?
+            self.function_body(&params, false, is_async)?
         } else {
-            let saved = (self.in_function, self.no_in, self.in_generator);
+            let saved = (
+                self.in_function,
+                self.no_in,
+                self.in_generator,
+                self.in_async,
+            );
             let saved_labels = std::mem::take(&mut self.labels);
             self.in_function = true;
             self.in_generator = false;
+            self.in_async = is_async;
             let e = self.assign()?;
-            (self.in_function, self.no_in, self.in_generator) = saved;
+            (
+                self.in_function,
+                self.no_in,
+                self.in_generator,
+                self.in_async,
+            ) = saved;
             self.labels = saved_labels;
             (vec![Stmt::Return(Some(e))], self.strict)
         };
@@ -1100,7 +1253,7 @@ impl Parser {
             strict,
             binds_self: false,
             generator: false,
-            is_async: false,
+            is_async,
             method: false,
         })))
     }
@@ -1131,13 +1284,37 @@ impl Parser {
         }
         // Arrow functions.
         if let Tok::Ident(name) = self.cur.tok.clone() {
-            if name == "async" && !self.cur.nl_before {
-                // `async x =>`, `async (..) =>` and `async function` are unsupported; `async` alone is an identifier.
-                let n = self.peek_next()?;
-                if matches!(n, Tok::Punct("("))
-                    || matches!(n, Tok::Ident(ref k) if !matches!(k.as_str(), "in" | "of" | "instanceof"))
-                {
-                    return Err(ParseError::Unsupported("async functions"));
+            if name == "async" {
+                let n = self.peek_token()?;
+                if !n.nl_before {
+                    match &n.tok {
+                        // async x => ...
+                        Tok::Ident(k) if !RESERVED.contains(&k.as_str()) && k != "function" => {
+                            self.advance()?;
+                            let saved = self.in_async;
+                            self.in_async = true;
+                            let p = self.binding_ident();
+                            self.in_async = saved;
+                            let p = p?;
+                            if !self.is("=>") {
+                                return self.err("expected => after async arrow parameter");
+                            }
+                            return self.arrow_kind((vec![(Pattern::Ident(p), None)], None), true);
+                        }
+                        // async (...) => ... or a call of a function named async
+                        Tok::Punct("(") => {
+                            self.advance()?;
+                            if self.arrow_ahead() {
+                                let saved = self.in_async;
+                                self.in_async = true;
+                                let params = self.params();
+                                self.in_async = saved;
+                                return self.arrow_kind(params?, true);
+                            }
+                            self.injected_primary = Some(Expr::Ident("async".into()));
+                        }
+                        _ => {}
+                    }
                 }
             }
             if !RESERVED.contains(&name.as_str()) && matches!(self.peek_next()?, Tok::Punct("=>")) {
@@ -1308,6 +1485,11 @@ impl Parser {
     }
 
     fn unary_inner(&mut self) -> PResult<Expr> {
+        if self.in_async && self.is_kw("await") {
+            self.advance()?;
+            let a = self.unary()?;
+            return Ok(Expr::Await(Box::new(a)));
+        }
         let op = match &self.cur.tok {
             Tok::Punct(p @ ("!" | "-" | "+" | "~")) => Some(*p),
             Tok::Ident(k) if k == "typeof" => Some("typeof"),
@@ -1426,6 +1608,9 @@ impl Parser {
     }
 
     fn primary(&mut self) -> PResult<Expr> {
+        if let Some(e) = self.injected_primary.take() {
+            return Ok(e);
+        }
         let t = self.cur.tok.clone();
         match t {
             Tok::Num(n) => {
@@ -1444,7 +1629,12 @@ impl Parser {
                 let e = self.expression()?;
                 self.no_in = saved;
                 self.expect(")")?;
-                Ok(e)
+                // A parenthesized literal is not a destructuring pattern: wrap it so that
+                // reinterpretation as an assignment target fails.
+                Ok(match e {
+                    Expr::Object(_) | Expr::Array(..) => Expr::Seq(vec![e]),
+                    e => e,
+                })
             }
             Tok::Punct("[") => {
                 self.advance()?;
@@ -1492,11 +1682,26 @@ impl Parser {
                     Ok(Expr::Bool(k == "true"))
                 }
                 "function" => Ok(Expr::Function(self.function(true)?)),
+                "async" if matches!(self.peek_token()?, Token { tok: Tok::Ident(ref f), nl_before: false, .. } if f == "function") =>
+                {
+                    self.advance()?;
+                    Ok(Expr::Function(self.function_kind(true, true)?))
+                }
                 "class" => Err(ParseError::Unsupported("class expressions")),
+                "super" if !self.in_method => self.err("'super' keyword unexpected here"),
                 "super" => Err(ParseError::Unsupported("super")),
                 "import" => Err(ParseError::Unsupported("modules (import/export)")),
                 _ if RESERVED.contains(&k.as_str()) => self.err(format!("unexpected keyword {k}")),
                 _ => {
+                    if k.starts_with(crate::lexer::ESCAPED_RESERVED) {
+                        return self.err("keywords cannot contain escape sequences");
+                    }
+                    if (self.in_async && k == "await") || (self.in_generator && k == "yield") {
+                        return self.err(format!("unexpected '{k}'"));
+                    }
+                    if self.strict && k == "yield" {
+                        return self.err("'yield' is reserved in strict mode");
+                    }
                     self.advance()?;
                     Ok(Expr::Ident(k))
                 }
@@ -1556,6 +1761,7 @@ impl Parser {
                 continue;
             }
             let generator_method = self.eat("*")?;
+            let mut is_async_method = false;
             let mut t = self.advance()?;
             let mut kind = PropKind::Init;
             if let (Tok::Ident(s), false) = (&t.tok, generator_method) {
@@ -1574,8 +1780,12 @@ impl Parser {
                         PropKind::Set
                     };
                     t = self.advance()?;
-                } else if s == "async" && !plain {
-                    return Err(ParseError::Unsupported("async functions"));
+                } else if s == "async" && !plain && !self.cur.nl_before {
+                    if self.is("*") {
+                        return Err(ParseError::Unsupported("async generators"));
+                    }
+                    is_async_method = true;
+                    t = self.advance()?;
                 }
             }
             let (key, ident) = self.property_key(t)?;
@@ -1589,7 +1799,7 @@ impl Parser {
                     return self.err("expected ( after generator method name");
                 }
                 method = true;
-                Expr::Function(self.function_rest(method_name, false, true, true)?)
+                Expr::Function(self.function_rest(method_name, false, true, true, false)?)
             } else if kind != PropKind::Init {
                 let prefix = if kind == PropKind::Get {
                     "get "
@@ -1612,7 +1822,13 @@ impl Parser {
                 v
             } else if self.is("(") {
                 method = true;
-                Expr::Function(self.method_rest(method_name, false)?)
+                Expr::Function(self.function_rest(
+                    method_name,
+                    false,
+                    false,
+                    true,
+                    is_async_method,
+                )?)
             } else if let Some(id) = ident.filter(|i| !RESERVED.contains(&i.as_str())) {
                 if self.eat("=")? {
                     let d = self.assign()?;
@@ -1639,46 +1855,74 @@ impl Parser {
     }
 }
 
+/// Early error helper: an async function's formal parameters may not contain AwaitExpressions.
+fn params_contain_await(p: &Params) -> bool {
+    contains_in_params(p, &|e| matches!(e, Expr::Await(_)))
+}
+
 /// Early error helper: a generator's formal parameters may not contain YieldExpressions.
 fn params_contain_yield(p: &Params) -> bool {
-    fn pat(p: &Pattern) -> bool {
+    contains_in_params(p, &|e| matches!(e, Expr::Yield(..)))
+}
+
+fn contains_in_params(p: &Params, hit: &dyn Fn(&Expr) -> bool) -> bool {
+    fn pat(p: &Pattern, hit: &dyn Fn(&Expr) -> bool) -> bool {
+        let ex = |e: &Expr| expr(e, hit);
         match p {
             Pattern::Ident(_) => false,
-            Pattern::Target(e) => expr(e),
+            Pattern::Target(e) => ex(e),
             Pattern::Array { elems, rest } => {
                 elems
                     .iter()
                     .flatten()
-                    .any(|(p, d)| pat(p) || d.as_ref().is_some_and(expr))
-                    || rest.as_deref().is_some_and(pat)
+                    .any(|(p, d)| pat(p, hit) || d.as_ref().is_some_and(ex))
+                    || rest.as_deref().is_some_and(|r| pat(r, hit))
             }
             Pattern::Object { props, rest } => {
                 props.iter().any(|(k, p, d)| {
-                    matches!(k, PropKey::Computed(e) if expr(e))
-                        || pat(p)
-                        || d.as_ref().is_some_and(expr)
-                }) || rest.as_deref().is_some_and(pat)
+                    matches!(k, PropKey::Computed(e) if ex(e))
+                        || pat(p, hit)
+                        || d.as_ref().is_some_and(ex)
+                }) || rest.as_deref().is_some_and(|r| pat(r, hit))
             }
         }
     }
-    fn expr(e: &Expr) -> bool {
-        // Only direct YieldExpressions matter (nested functions have their own parameters).
-        matches!(e, Expr::Yield(..))
+    fn expr(e: &Expr, hit: &dyn Fn(&Expr) -> bool) -> bool {
+        // Only direct occurrences matter (nested functions have their own parameters).
+        let ex = |e: &Expr| expr(e, hit);
+        hit(e)
             || match e {
                 Expr::Binary(_, a, b) | Expr::Logical(_, a, b) | Expr::Assign(_, a, b) => {
-                    expr(a) || expr(b)
+                    ex(a) || ex(b)
                 }
-                Expr::Unary(_, a) | Expr::Spread(a) => expr(a),
-                Expr::Cond(a, b, c) => expr(a) || expr(b) || expr(c),
-                Expr::Call(f, xs) | Expr::New(f, xs) => expr(f) || xs.iter().any(expr),
-                Expr::Array(xs, _) => xs.iter().flatten().any(expr),
-                Expr::Seq(xs) => xs.iter().any(expr),
-                Expr::Member(o, _) => expr(o),
-                Expr::Index(o, k) => expr(o) || expr(k),
+                Expr::Unary(_, a) | Expr::Spread(a) | Expr::Await(a) => ex(a),
+                Expr::Yield(Some(a), _) => ex(a),
+                Expr::Cond(a, b, c) => ex(a) || ex(b) || ex(c),
+                Expr::Call(f, xs) | Expr::New(f, xs) => ex(f) || xs.iter().any(ex),
+                Expr::Array(xs, _) => xs.iter().flatten().any(ex),
+                Expr::Seq(xs) => xs.iter().any(ex),
+                Expr::Member(o, _) => ex(o),
+                Expr::Index(o, k) => ex(o) || ex(k),
+                Expr::Object(ps) => ps
+                    .iter()
+                    .any(|p| ex(&p.value) || matches!(&p.key, PropKey::Computed(k) if ex(k))),
+                Expr::Template(_, xs) => xs.iter().any(ex),
+                Expr::AssignPattern(p, v) => pat(p, hit) || ex(v),
                 _ => false,
             }
     }
     p.0.iter()
-        .any(|(p, d)| pat(p) || d.as_ref().is_some_and(expr))
-        || p.1.as_ref().is_some_and(pat)
+        .any(|(p, d)| pat(p, hit) || d.as_ref().is_some_and(|e| expr(e, hit)))
+        || p.1.as_ref().is_some_and(|r| pat(r, hit))
+}
+
+fn params_names(p: &Params) -> Vec<String> {
+    let mut v = vec![];
+    for (pat, _) in &p.0 {
+        pat.names(&mut v);
+    }
+    if let Some(r) = &p.1 {
+        r.names(&mut v);
+    }
+    v
 }

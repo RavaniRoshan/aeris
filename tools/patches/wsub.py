@@ -9,19 +9,28 @@ import re
 
 
 def _pattern(old: str) -> str:
+    """Token-level pattern: identifiers keep their boundaries, punctuation may be surrounded by
+    any whitespace, and a trailing comma may precede any closing bracket."""
+    toks = re.findall(r"\w+|\s+|.", old.strip(), re.S)
     out = []
-    for tok in re.split(r"(\s+)", old.strip()):
-        if not tok:
-            continue
+    prev_word = False
+    pending_ws = False
+    for tok in toks:
         if tok.isspace():
-            out.append(r"\s*")
-        else:
-            esc = re.escape(tok)
-            out.append(esc)
-    pat = "".join(out)
-    # allow rustfmt-inserted trailing commas: "x }" may appear as "x, }"
-    pat = re.sub(r"(\\s\*)(\\\}|\\\)|\\\])", r",?\1\2", pat)
-    return pat
+            pending_ws = True
+            continue
+        word = bool(re.match(r"\w", tok))
+        if out:
+            if word and prev_word:
+                out.append(r"\s+")
+            else:
+                out.append(r"\s*")
+        if tok in ")]}":
+            out.append(r",?\s*")
+        out.append(re.escape(tok))
+        prev_word = word
+        pending_ws = False
+    return "".join(out)
 
 
 def wsub(path: str, old: str, new: str, count: int = 1) -> None:
