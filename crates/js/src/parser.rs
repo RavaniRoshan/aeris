@@ -1111,27 +1111,30 @@ impl Parser {
             if self.is("*") {
                 return Err(ParseError::Unsupported("generators"));
             }
-            let t = self.advance()?;
-            let (key, ident) = match t.tok {
-                Tok::Ident(s) => {
-                    if (s == "get" || s == "set")
-                        && !matches!(
-                            self.cur.tok,
-                            Tok::Punct(",") | Tok::Punct(":") | Tok::Punct("(") | Tok::Punct("}")
-                        )
-                    {
-                        return Err(ParseError::Unsupported("getters/setters"));
-                    }
-                    if s == "async"
-                        && !matches!(
-                            self.cur.tok,
-                            Tok::Punct(",") | Tok::Punct(":") | Tok::Punct("(") | Tok::Punct("}")
-                        )
-                    {
-                        return Err(ParseError::Unsupported("async functions"));
-                    }
-                    (PropKey::Named(s.encode_utf16().collect()), Some(s))
+            let mut t = self.advance()?;
+            let mut kind = PropKind::Init;
+            if let Tok::Ident(s) = &t.tok {
+                let plain = matches!(
+                    self.cur.tok,
+                    Tok::Punct(",")
+                        | Tok::Punct(":")
+                        | Tok::Punct("(")
+                        | Tok::Punct("}")
+                        | Tok::Punct("=")
+                );
+                if (s == "get" || s == "set") && !plain {
+                    kind = if s == "get" {
+                        PropKind::Get
+                    } else {
+                        PropKind::Set
+                    };
+                    t = self.advance()?;
+                } else if s == "async" && !plain {
+                    return Err(ParseError::Unsupported("async functions"));
                 }
+            }
+            let (key, ident) = match t.tok {
+                Tok::Ident(s) => (PropKey::Named(s.encode_utf16().collect()), Some(s)),
                 Tok::Str(s) => (PropKey::Named(s), None),
                 Tok::Num(n) => (
                     PropKey::Named(crate::value::number_to_string(n).encode_utf16().collect()),
@@ -1144,14 +1147,24 @@ impl Parser {
                 }
                 t => return self.err(format!("unexpected {} in object literal", describe(&t))),
             };
-            let value = if self.eat(":")? {
+            let method_name = match &key {
+                PropKey::Named(k) => Some(String::from_utf16_lossy(k)),
+                _ => None,
+            };
+            let value = if kind != PropKind::Init {
+                let f = self.method_rest(method_name, false)?;
+                let n = f.params.len();
+                if kind == PropKind::Get && n != 0 {
+                    return self.err("getter must have no parameters");
+                }
+                if kind == PropKind::Set && n != 1 {
+                    return self.err("setter must have exactly one parameter");
+                }
+                Expr::Function(f)
+            } else if self.eat(":")? {
                 self.assign()?
             } else if self.is("(") {
-                let name = match &key {
-                    PropKey::Named(k) => Some(String::from_utf16_lossy(k)),
-                    _ => None,
-                };
-                Expr::Function(self.method_rest(name, false)?)
+                Expr::Function(self.method_rest(method_name, false)?)
             } else if let Some(id) = ident.filter(|i| !RESERVED.contains(&i.as_str())) {
                 if self.is("=") {
                     return Err(ParseError::Unsupported("destructuring patterns"));
@@ -1160,7 +1173,7 @@ impl Parser {
             } else {
                 return self.err(format!("expected : but found {}", describe(&self.cur.tok)));
             };
-            props.push(Prop { key, value });
+            props.push(Prop { key, value, kind });
             if !self.is("}") {
                 self.expect(",")?;
             }

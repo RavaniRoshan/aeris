@@ -124,6 +124,13 @@ pub fn install(vm: &mut Vm) {
         },
         2,
     );
+    vm.define_native(oc, "defineProperty", object_define_property, 3);
+    vm.define_native(
+        oc,
+        "getOwnPropertyDescriptor",
+        object_get_own_property_descriptor,
+        2,
+    );
     vm.define_native(
         op,
         "hasOwnProperty",
@@ -549,6 +556,143 @@ fn list_from_keys(vm: &mut Vm, v: &Value, mode: u8) -> Result<Value, Abrupt> {
     }
     vm.temp_roots.pop();
     Ok(Value::Obj(vm.new_array(out)))
+}
+
+fn desc_field(vm: &mut Vm, d: &Value, k: &str) -> Result<Option<Value>, Abrupt> {
+    let Value::Obj(o) = d else { return Ok(None) };
+    let key = key(k);
+    let mut cur = Some(*o);
+    while let Some(c) = cur {
+        if vm.has_own(c, &key) {
+            return Ok(Some(vm.get(d, &key)?));
+        }
+        cur = vm.heap.get(c).proto;
+    }
+    Ok(None)
+}
+
+/// Object.defineProperty (ECMA-262 20.1.2.4), simplified ValidateAndApplyPropertyDescriptor:
+/// redefining a non-configurable property throws; arrays' index/length are unsupported.
+fn object_define_property(vm: &mut Vm, _t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    let Value::Obj(o) = arg(a, 0) else {
+        throw!(vm, TypeError, "Object.defineProperty called on non-object")
+    };
+    let k = vm.to_key(&arg(a, 1))?;
+    let d = arg(a, 2);
+    if !matches!(d, Value::Obj(_)) {
+        throw!(vm, TypeError, "Property description must be an object");
+    }
+    if matches!(vm.heap.get(o).kind, Kind::Array(_))
+        && (array_index(&k).is_some() || *k == *key("length"))
+    {
+        throw!(
+            vm,
+            TypeError,
+            "unsupported: defineProperty on array elements or length"
+        );
+    }
+    let value = desc_field(vm, &d, "value")?;
+    let writable = desc_field(vm, &d, "writable")?;
+    let get = desc_field(vm, &d, "get")?;
+    let set = desc_field(vm, &d, "set")?;
+    let enumerable = desc_field(vm, &d, "enumerable")?;
+    let configurable = desc_field(vm, &d, "configurable")?;
+    let accessor = get.is_some() || set.is_some();
+    if accessor && (value.is_some() || writable.is_some()) {
+        throw!(vm, TypeError, "Invalid property descriptor. Cannot both specify accessors and a value or writable attribute");
+    }
+    for f in [&get, &set].into_iter().flatten() {
+        if !matches!(f, Value::Undefined) && !vm.is_callable(f) {
+            throw!(vm, TypeError, "Getter/setter must be a function");
+        }
+    }
+    let existing = vm.heap.get(o).props.flags(&k);
+    if existing.is_some_and(|f| f & CONFIGURABLE == 0) {
+        throw!(
+            vm,
+            TypeError,
+            "Cannot redefine property: {}",
+            rust_string(&k)
+        );
+    }
+    let old = existing.unwrap_or(0);
+    let bit = |v: &Option<Value>, b: u8, vm: &Vm| match v {
+        Some(x) if vm.truthy(x) => b,
+        Some(_) => 0,
+        None => old & b,
+    };
+    let base = bit(&enumerable, ENUMERABLE, vm) | bit(&configurable, CONFIGURABLE, vm);
+    if accessor {
+        if old & ACCESSOR == 0 {
+            vm.heap.get_mut(o).props.remove(&k);
+        }
+        vm.define_accessor(o, k.clone(), get.unwrap_or(Value::Undefined), true, base);
+        if let Some(s) = set {
+            vm.define_accessor(o, k, s, false, base);
+        }
+    } else {
+        let was_accessor = old & ACCESSOR != 0;
+        let writable_bit = match &writable {
+            Some(w) if vm.truthy(w) => WRITABLE,
+            Some(_) => 0,
+            None if was_accessor => 0,
+            None => old & WRITABLE,
+        };
+        let v = match value {
+            Some(v) => v,
+            None if !was_accessor => vm
+                .heap
+                .get(o)
+                .props
+                .get(&k)
+                .cloned()
+                .unwrap_or(Value::Undefined),
+            None => Value::Undefined,
+        };
+        vm.heap.get_mut(o).props.define(k, v, base | writable_bit);
+    }
+    Ok(Value::Obj(o))
+}
+
+fn object_get_own_property_descriptor(
+    vm: &mut Vm,
+    _t: Value,
+    a: &[Value],
+) -> Result<Value, Abrupt> {
+    let o = vm.to_object(&arg(a, 0))?;
+    let k = vm.to_key(&arg(a, 1))?;
+    let is_array = matches!(vm.heap.get(o).kind, Kind::Array(_));
+    let (val, flags) = match vm.heap.get(o).props.flags(&k) {
+        Some(f) => (
+            vm.heap
+                .get(o)
+                .props
+                .get(&k)
+                .cloned()
+                .unwrap_or(Value::Undefined),
+            f,
+        ),
+        None if is_array && *k == *key("length") => (vm.get(&Value::Obj(o), &k)?, WRITABLE),
+        None if is_array && vm.has_own(o, &k) => (vm.get(&Value::Obj(o), &k)?, DEFAULT_FLAGS),
+        None => return Ok(Value::Undefined),
+    };
+    let d = vm.new_object();
+    let put =
+        |vm: &mut Vm, n: &str, v: Value| vm.heap.get_mut(d).props.set(key(n), v, DEFAULT_FLAGS);
+    if flags & ACCESSOR != 0 {
+        let (g, s) = (
+            vm.accessor_part(o, &k, true),
+            vm.accessor_part(o, &k, false),
+        );
+        put(vm, "get", g);
+        put(vm, "set", s);
+    } else {
+        put(vm, "value", val);
+        put(vm, "writable", Value::Bool(flags & WRITABLE != 0));
+    }
+    put(vm, "enumerable", Value::Bool(flags & ENUMERABLE != 0));
+    put(vm, "configurable", Value::Bool(flags & CONFIGURABLE != 0));
+    Ok(Value::Obj(d))
 }
 
 fn object_assign(vm: &mut Vm, _t: Value, a: &[Value]) -> Result<Value, Abrupt> {

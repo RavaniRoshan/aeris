@@ -258,3 +258,27 @@ fn errors_and_misc_semantics() {
     assert_eq!(run("console.log((0.5).toFixed(0), (1.005).toFixed(2), (-1.5).toFixed(0), (1e21).toFixed(2), Math.round(-2.5), Math.round(2.5))"), "1 1.00 -2 1e+21 -2 3");
     assert_eq!(run("label: for (;;) {}"), "UNSUPPORTED labeled statements");
 }
+
+#[test]
+fn accessors_and_define_property() {
+    assert_eq!(
+        run("const o = { _v: 1, get v() { return this._v * 10 }, set v(x) { this._v = x } }; o.v = 4; console.log(o.v, Object.keys(o).join())"),
+        "40 _v,v"
+    );
+    assert_eq!(
+        run("const o = {}; Object.defineProperty(o, 'x', { value: 5, writable: false, enumerable: false }); o.x = 9; console.log(o.x, Object.keys(o).length, JSON.stringify(Object.getOwnPropertyDescriptor(o, 'x')))"),
+        "5 0 {\"value\":5,\"writable\":false,\"enumerable\":false,\"configurable\":false}"
+    );
+    assert_eq!(
+        run("let calls = 0; const p = { get g() { calls++; return 'p' } }; const c = Object.create(p); console.log(c.g, c.g, calls); Object.defineProperty(c, 'h', { get() { return this === c }, configurable: true }); console.log(c.h, 'h' in c)"),
+        "p p 2\ntrue true"
+    );
+    assert_eq!(
+        run("const o = { get only() { return 1 } }; o.only = 2; console.log(o.only)"),
+        "1"
+    );
+    assert_eq!(
+        run("try { Object.defineProperty(1, 'x', {}) } catch (e) { console.log(e.name) }"),
+        "TypeError"
+    );
+}

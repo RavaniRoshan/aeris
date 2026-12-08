@@ -15,10 +15,18 @@ pub enum PropKey {
     Computed(Expr),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PropKind {
+    Init,
+    Get,
+    Set,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Prop {
     pub key: PropKey,
     pub value: Expr,
+    pub kind: PropKind,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -146,11 +154,18 @@ fn e(x: &Expr) -> String {
         Expr::Object(ps) => {
             let p: Vec<String> = ps
                 .iter()
-                .map(|p| match &p.key {
-                    PropKey::Named(k) => {
-                        format!("({} {})", String::from_utf16_lossy(k), e(&p.value))
+                .map(|p| {
+                    let tag = match p.kind {
+                        PropKind::Init => "",
+                        PropKind::Get => "get ",
+                        PropKind::Set => "set ",
+                    };
+                    match &p.key {
+                        PropKey::Named(k) => {
+                            format!("({tag}{} {})", String::from_utf16_lossy(k), e(&p.value))
+                        }
+                        PropKey::Computed(k) => format!("({tag}[{}] {})", e(k), e(&p.value)),
                     }
-                    PropKey::Computed(k) => format!("([{}] {})", e(k), e(&p.value)),
                 })
                 .collect();
             format!("(obj {})", p.join(" "))

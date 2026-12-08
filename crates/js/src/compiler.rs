@@ -93,6 +93,10 @@ pub enum Op {
     Object,
     DefineField(u32),
     DefineIndexed,
+    /// [obj fn] -> [obj]; true = getter
+    DefineAccessor(u32, bool),
+    /// [obj key fn] -> [obj]
+    DefineAccessorIndexed(bool),
     This,
     Callee,
     ThrowConstAssign(u32),
@@ -977,17 +981,27 @@ impl Compiler {
             Expr::Object(ps) => {
                 self.emit(Op::Object);
                 for p in ps {
-                    match &p.key {
-                        PropKey::Named(k) => {
+                    let getter = p.kind == PropKind::Get;
+                    match (&p.key, p.kind) {
+                        (PropKey::Named(k), PropKind::Init) => {
                             self.expr(&p.value)?;
                             let k = self.konst16(k.clone());
                             self.emit(Op::DefineField(k));
                         }
-                        PropKey::Computed(k) => {
+                        (PropKey::Named(k), _) => {
+                            self.expr(&p.value)?;
+                            let k = self.konst16(k.clone());
+                            self.emit(Op::DefineAccessor(k, getter));
+                        }
+                        (PropKey::Computed(k), kind) => {
                             self.expr(k)?;
                             self.emit(Op::ToKey);
                             self.expr(&p.value)?;
-                            self.emit(Op::DefineIndexed);
+                            self.emit(if kind == PropKind::Init {
+                                Op::DefineIndexed
+                            } else {
+                                Op::DefineAccessorIndexed(getter)
+                            });
                         }
                     }
                 }

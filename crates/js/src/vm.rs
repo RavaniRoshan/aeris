@@ -71,6 +71,8 @@ pub const WRITABLE: u8 = 2;
 pub const CONFIGURABLE: u8 = 4;
 pub const DEFAULT_FLAGS: u8 = ENUMERABLE | WRITABLE | CONFIGURABLE;
 pub const HIDDEN: u8 = WRITABLE | CONFIGURABLE;
+/// The property's value is a `Kind::Accessor` pair object.
+pub const ACCESSOR: u8 = 8;
 
 #[derive(Debug, Default)]
 pub struct PropMap {
@@ -90,6 +92,15 @@ impl PropMap {
     }
     pub fn flags(&self, k: &[u16]) -> Option<u8> {
         self.find(k).map(|i| self.entries[i].2)
+    }
+    /// Define or replace a property including its flags.
+    pub fn define(&mut self, k: Key, v: Value, flags: u8) {
+        if let Some(i) = self.find(&k) {
+            self.entries[i].1 = v;
+            self.entries[i].2 = flags;
+            return;
+        }
+        self.set(k, v, flags);
     }
     pub fn set(&mut self, k: Key, v: Value, flags: u8) {
         if let Some(i) = self.find(&k) {
@@ -156,6 +167,17 @@ pub enum Kind {
         parent: Option<ObjRef>,
     },
     Error,
+    /// Getter/setter pair stored as the value of an ACCESSOR property (never exposed).
+    Accessor {
+        get: Value,
+        set: Value,
+    },
+    /// Host (embedder) object, e.g. a DOM wrapper. `slots` are traced by the GC.
+    Host {
+        tag: u32,
+        data: u64,
+        slots: Vec<Value>,
+    },
 }
 
 pub struct Obj {
@@ -282,6 +304,10 @@ pub struct Vm {
     stack: Vec<Value>,
     frames: Vec<Frame>,
     pub temp_roots: Vec<Value>,
+    /// Objects kept alive by the embedder (e.g. DOM wrapper cache).
+    pub host_roots: Vec<ObjRef>,
+    /// Embedder state reachable from host natives (take it out while using it).
+    pub host: Option<Box<dyn std::any::Any>>,
     pub limits: Limits,
     steps: u64,
     native_depth: usize,
@@ -361,6 +387,8 @@ impl Vm {
             stack: vec![],
             frames: vec![],
             temp_roots: vec![],
+            host_roots: vec![],
+            host: None,
             limits,
             steps: 0,
             native_depth: 0,
@@ -460,6 +488,7 @@ impl Vm {
                 w.push(*o);
             }
         };
+        work.extend(self.host_roots.iter().copied());
         for v in self.stack.iter().chain(self.temp_roots.iter()) {
             push_val(v, &mut work);
         }
@@ -494,6 +523,11 @@ impl Vm {
                     push_val(this, &mut work);
                     args.iter().for_each(|v| push_val(v, &mut work));
                 }
+                Kind::Accessor { get, set } => {
+                    push_val(get, &mut work);
+                    push_val(set, &mut work);
+                }
+                Kind::Host { slots, .. } => slots.iter().for_each(|v| push_val(v, &mut work)),
                 Kind::Env { slots, parent } => {
                     slots.iter().for_each(|v| push_val(v, &mut work));
                     work.extend(*parent);
@@ -709,12 +743,80 @@ impl Vm {
             _ => self.proto_of_primitive(v),
         };
         while let Some(o) = cur {
+            if self
+                .heap
+                .get(o)
+                .props
+                .flags(k)
+                .is_some_and(|f| f & ACCESSOR != 0)
+            {
+                let getter = self.accessor_part(o, k, true);
+                return if matches!(getter, Value::Undefined) {
+                    Ok(Value::Undefined)
+                } else {
+                    self.call(&getter, v.clone(), &[])
+                };
+            }
             if let Some(val) = self.own_get(o, k) {
                 return Ok(val);
             }
             cur = self.heap.get(o).proto;
         }
         Ok(Value::Undefined)
+    }
+
+    /// Getter (or setter) of the accessor property `k` on `o`.
+    pub fn accessor_part(&self, o: ObjRef, k: &[u16], getter: bool) -> Value {
+        match self.heap.get(o).props.get(k) {
+            Some(Value::Obj(p)) => match &self.heap.get(*p).kind {
+                Kind::Accessor { get, set } => {
+                    if getter {
+                        get.clone()
+                    } else {
+                        set.clone()
+                    }
+                }
+                _ => Value::Undefined,
+            },
+            _ => Value::Undefined,
+        }
+    }
+
+    /// Define/merge an accessor half on `o` (object literals, defineProperty).
+    pub fn define_accessor(&mut self, o: ObjRef, k: Key, f: Value, getter: bool, flags: u8) {
+        let existing = match self.heap.get(o).props.get(&k) {
+            Some(Value::Obj(p))
+                if self
+                    .heap
+                    .get(o)
+                    .props
+                    .flags(&k)
+                    .is_some_and(|fl| fl & ACCESSOR != 0) =>
+            {
+                Some(*p)
+            }
+            _ => None,
+        };
+        let pair = existing.unwrap_or_else(|| {
+            self.alloc(
+                None,
+                Kind::Accessor {
+                    get: Value::Undefined,
+                    set: Value::Undefined,
+                },
+            )
+        });
+        if let Kind::Accessor { get, set } = &mut self.heap.get_mut(pair).kind {
+            if getter {
+                *get = f;
+            } else {
+                *set = f;
+            }
+        }
+        self.heap
+            .get_mut(o)
+            .props
+            .define(k, Value::Obj(pair), flags | ACCESSOR);
     }
 
     pub fn set(&mut self, target: &Value, k: Key, val: Value) -> Result<(), Abrupt> {
@@ -740,6 +842,13 @@ impl Vm {
         let mut cur = Some(o);
         while let Some(c) = cur {
             if let Some(f) = self.heap.get(c).props.flags(&k) {
+                if f & ACCESSOR != 0 {
+                    let setter = self.accessor_part(c, &k, false);
+                    if !matches!(setter, Value::Undefined) {
+                        self.call(&setter, target.clone(), &[val])?;
+                    }
+                    return Ok(());
+                }
                 if f & WRITABLE == 0 {
                     return Ok(());
                 }
@@ -1324,25 +1433,26 @@ impl Vm {
             }
             Op::GetGlobal(k) => {
                 let name: Key = frame!().code.code.consts[k as usize].clone().into();
-                let g = self.global;
-                let mut cur = Some(g);
-                let mut found = None;
+                let mut cur = Some(self.global);
+                let mut exists = false;
                 while let Some(c) = cur {
-                    if let Some(v) = self.own_get(c, &name) {
-                        found = Some(v);
+                    if self.has_own(c, &name) {
+                        exists = true;
                         break;
                     }
                     cur = self.heap.get(c).proto;
                 }
-                match found {
-                    Some(v) => self.stack.push(v),
-                    None => throw!(
+                if !exists {
+                    throw!(
                         self,
                         ReferenceError,
                         "{} is not defined",
                         rust_string(&name)
-                    ),
+                    );
                 }
+                let g = Value::Obj(self.global);
+                let v = self.get(&g, &name)?;
+                self.stack.push(v);
             }
             Op::TypeofGlobal(k) => {
                 let name: Key = frame!().code.code.consts[k as usize].clone().into();
@@ -1623,6 +1733,24 @@ impl Vm {
                     unreachable!()
                 };
                 self.heap.get_mut(o).props.set(k, v, DEFAULT_FLAGS);
+            }
+            Op::DefineAccessor(k, getter) => {
+                let name: Key = frame!().code.code.consts[k as usize].clone().into();
+                let f = self.pop();
+                let Value::Obj(o) = self.stack.last().unwrap().clone() else {
+                    unreachable!()
+                };
+                self.define_accessor(o, name, f, getter, ENUMERABLE | CONFIGURABLE);
+            }
+            Op::DefineAccessorIndexed(getter) => {
+                let f = self.pop();
+                let Value::Str(k) = self.pop() else {
+                    unreachable!("ToKey precedes DefineAccessorIndexed")
+                };
+                let Value::Obj(o) = self.stack.last().unwrap().clone() else {
+                    unreachable!()
+                };
+                self.define_accessor(o, k, f, getter, ENUMERABLE | CONFIGURABLE);
             }
             Op::This => {
                 let t = frame!().this.clone();
