@@ -1,0 +1,147 @@
+test262 (53837 files, 98140 runs): PASS 30351, FAIL 28092, UNSUPPORTED 39697, TIMEOUT 0, CRASH 0
+  annexB/built-ins                         PASS 0, FAIL 394, UNSUPPORTED 88, TIMEOUT 0, CRASH 0
+  annexB/language                          PASS 131, FAIL 737, UNSUPPORTED 26, TIMEOUT 0, CRASH 0
+  built-ins/AbstractModuleSource           PASS 0, FAIL 0, UNSUPPORTED 8, TIMEOUT 0, CRASH 0
+  built-ins/AggregateError                 PASS 0, FAIL 50, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  built-ins/Array                          PASS 5486, FAIL 431, UNSUPPORTED 118, TIMEOUT 0, CRASH 0
+  built-ins/ArrayBuffer                    PASS 0, FAIL 430, UNSUPPORTED 12, TIMEOUT 0, CRASH 0
+  built-ins/ArrayIteratorPrototype         PASS 28, FAIL 20, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  built-ins/AsyncDisposableStack           PASS 0, FAIL 136, UNSUPPORTED 43, TIMEOUT 0, CRASH 0
+  built-ins/AsyncFromSyncIteratorPrototype PASS 0, FAIL 0, UNSUPPORTED 39, TIMEOUT 0, CRASH 0
+  built-ins/AsyncFunction                  PASS 2, FAIL 2, UNSUPPORTED 32, TIMEOUT 0, CRASH 0
+  built-ins/AsyncGeneratorFunction         PASS 0, FAIL 4, UNSUPPORTED 36, TIMEOUT 0, CRASH 0
+  built-ins/AsyncGeneratorPrototype        PASS 0, FAIL 0, UNSUPPORTED 61, TIMEOUT 0, CRASH 0
+  built-ins/AsyncIteratorPrototype         PASS 0, FAIL 0, UNSUPPORTED 22, TIMEOUT 0, CRASH 0
+  built-ins/Atomics                        PASS 0, FAIL 388, UNSUPPORTED 325, TIMEOUT 0, CRASH 0
+  built-ins/BigInt                         PASS 0, FAIL 68, UNSUPPORTED 86, TIMEOUT 0, CRASH 0
+  built-ins/Boolean                        PASS 87, FAIL 14, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  built-ins/DataView                       PASS 0, FAIL 1064, UNSUPPORTED 56, TIMEOUT 0, CRASH 0
+  built-ins/Date                           PASS 0, FAIL 1208, UNSUPPORTED 12, TIMEOUT 0, CRASH 0
+  built-ins/DisposableStack                PASS 0, FAIL 178, UNSUPPORTED 8, TIMEOUT 0, CRASH 0
+  built-ins/Error                          PASS 82, FAIL 94, UNSUPPORTED 10, TIMEOUT 0, CRASH 0
+  built-ins/FinalizationRegistry           PASS 0, FAIL 94, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  built-ins/Function                       PASS 356, FAIL 381, UNSUPPORTED 156, TIMEOUT 0, CRASH 0
+  built-ins/GeneratorFunction              PASS 14, FAIL 32, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  built-ins/GeneratorPrototype             PASS 122, FAIL 0, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  built-ins/Infinity                       PASS 10, FAIL 0, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  built-ins/Iterator                       PASS 32, FAIL 898, UNSUPPORTED 438, TIMEOUT 0, CRASH 0
+  built-ins/JSON                           PASS 172, FAIL 146, UNSUPPORTED 14, TIMEOUT 0, CRASH 0
+  built-ins/Map                            PASS 0, FAIL 399, UNSUPPORTED 6, TIMEOUT 0, CRASH 0
+  built-ins/MapIteratorPrototype           PASS 0, FAIL 22, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  built-ins/Math                           PASS 558, FAIL 94, UNSUPPORTED 2, TIMEOUT 0, CRASH 0
+  built-ins/NaN                            PASS 10, FAIL 0, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  built-ins/NativeErrors                   PASS 150, FAIL 38, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  built-ins/Number                         PASS 602, FAIL 74, UNSUPPORTED 4, TIMEOUT 0, CRASH 0
+  built-ins/Object                         PASS 5864, FAIL 904, UNSUPPORTED 34, TIMEOUT 0, CRASH 0
+  built-ins/Promise                        PASS 0, FAIL 584, UNSUPPORTED 463, TIMEOUT 0, CRASH 0
+  built-ins/Proxy                          PASS 0, FAIL 577, UNSUPPORTED 30, TIMEOUT 0, CRASH 0
+  built-ins/Reflect                        PASS 262, FAIL 44, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  built-ins/RegExp                         PASS 0, FAIL 910, UNSUPPORTED 2846, TIMEOUT 0, CRASH 0
+  built-ins/RegExpStringIteratorPrototype  PASS 0, FAIL 0, UNSUPPORTED 34, TIMEOUT 0, CRASH 0
+  built-ins/Set                            PASS 0, FAIL 646, UNSUPPORTED 118, TIMEOUT 0, CRASH 0
+  built-ins/SetIteratorPrototype           PASS 0, FAIL 22, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  built-ins/ShadowRealm                    PASS 0, FAIL 120, UNSUPPORTED 4, TIMEOUT 0, CRASH 0
+  built-ins/SharedArrayBuffer              PASS 0, FAIL 204, UNSUPPORTED 4, TIMEOUT 0, CRASH 0
+  built-ins/String                         PASS 1640, FAIL 568, UNSUPPORTED 235, TIMEOUT 0, CRASH 0
+  built-ins/StringIteratorPrototype        PASS 14, FAIL 0, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  built-ins/SuppressedError                PASS 0, FAIL 44, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  built-ins/Symbol                         PASS 122, FAIL 68, UNSUPPORTED 2, TIMEOUT 0, CRASH 0
+  built-ins/Temporal                       PASS 0, FAIL 4552, UNSUPPORTED 4700, TIMEOUT 0, CRASH 0
+  built-ins/ThrowTypeError                 PASS 24, FAIL 4, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  built-ins/TypedArray                     PASS 0, FAIL 2306, UNSUPPORTED 584, TIMEOUT 0, CRASH 0
+  built-ins/TypedArrayConstructors         PASS 0, FAIL 1236, UNSUPPORTED 218, TIMEOUT 0, CRASH 0
+  built-ins/Uint8Array                     PASS 0, FAIL 136, UNSUPPORTED 4, TIMEOUT 0, CRASH 0
+  built-ins/WeakMap                        PASS 0, FAIL 281, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  built-ins/WeakRef                        PASS 0, FAIL 58, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  built-ins/WeakSet                        PASS 0, FAIL 170, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  built-ins/decodeURI                      PASS 2, FAIL 108, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  built-ins/decodeURIComponent             PASS 2, FAIL 110, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  built-ins/encodeURI                      PASS 2, FAIL 60, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  built-ins/encodeURIComponent             PASS 2, FAIL 60, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  built-ins/eval                           PASS 0, FAIL 20, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  built-ins/global                         PASS 30, FAIL 26, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  built-ins/isFinite                       PASS 30, FAIL 0, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  built-ins/isNaN                          PASS 30, FAIL 0, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  built-ins/parseFloat                     PASS 108, FAIL 0, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  built-ins/parseInt                       PASS 110, FAIL 0, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  built-ins/undefined                      PASS 10, FAIL 2, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  harness                                  PASS 154, FAIL 20, UNSUPPORTED 43, TIMEOUT 0, CRASH 0
+  intl402                                  PASS 0, FAIL 0, UNSUPPORTED 44, TIMEOUT 0, CRASH 0
+  intl402/Array                            PASS 2, FAIL 2, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  intl402/BigInt                           PASS 0, FAIL 8, UNSUPPORTED 14, TIMEOUT 0, CRASH 0
+  intl402/Collator                         PASS 0, FAIL 104, UNSUPPORTED 26, TIMEOUT 0, CRASH 0
+  intl402/Date                             PASS 0, FAIL 22, UNSUPPORTED 2, TIMEOUT 0, CRASH 0
+  intl402/DateTimeFormat                   PASS 0, FAIL 402, UNSUPPORTED 90, TIMEOUT 0, CRASH 0
+  intl402/DisplayNames                     PASS 0, FAIL 112, UNSUPPORTED 2, TIMEOUT 0, CRASH 0
+  intl402/DurationFormat                   PASS 0, FAIL 130, UNSUPPORTED 90, TIMEOUT 0, CRASH 0
+  intl402/FallbackSymbol                   PASS 0, FAIL 4, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  intl402/Intl                             PASS 0, FAIL 68, UNSUPPORTED 64, TIMEOUT 0, CRASH 0
+  intl402/ListFormat                       PASS 0, FAIL 154, UNSUPPORTED 8, TIMEOUT 0, CRASH 0
+  intl402/Locale                           PASS 0, FAIL 362, UNSUPPORTED 20, TIMEOUT 0, CRASH 0
+  intl402/Number                           PASS 4, FAIL 8, UNSUPPORTED 2, TIMEOUT 0, CRASH 0
+  intl402/NumberFormat                     PASS 0, FAIL 392, UNSUPPORTED 110, TIMEOUT 0, CRASH 0
+  intl402/PluralRules                      PASS 0, FAIL 94, UNSUPPORTED 12, TIMEOUT 0, CRASH 0
+  intl402/RelativeTimeFormat               PASS 0, FAIL 154, UNSUPPORTED 6, TIMEOUT 0, CRASH 0
+  intl402/Segmenter                        PASS 0, FAIL 148, UNSUPPORTED 10, TIMEOUT 0, CRASH 0
+  intl402/String                           PASS 2, FAIL 34, UNSUPPORTED 2, TIMEOUT 0, CRASH 0
+  intl402/Temporal                         PASS 0, FAIL 1262, UNSUPPORTED 2864, TIMEOUT 0, CRASH 0
+  intl402/TypedArray                       PASS 0, FAIL 2, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  language/arguments-object                PASS 175, FAIL 5, UNSUPPORTED 220, TIMEOUT 0, CRASH 0
+  language/asi                             PASS 204, FAIL 0, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  language/block-scope                     PASS 177, FAIL 8, UNSUPPORTED 102, TIMEOUT 0, CRASH 0
+  language/comments                        PASS 52, FAIL 17, UNSUPPORTED 12, TIMEOUT 0, CRASH 0
+  language/computed-property-names         PASS 28, FAIL 0, UNSUPPORTED 68, TIMEOUT 0, CRASH 0
+  language/destructuring                   PASS 30, FAIL 2, UNSUPPORTED 5, TIMEOUT 0, CRASH 0
+  language/directive-prologue              PASS 39, FAIL 23, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  language/eval-code                       PASS 22, FAIL 326, UNSUPPORTED 106, TIMEOUT 0, CRASH 0
+  language/export                          PASS 0, FAIL 0, UNSUPPORTED 3, TIMEOUT 0, CRASH 0
+  language/expressions                     PASS 6775, FAIL 718, UNSUPPORTED 11831, TIMEOUT 0, CRASH 0
+  language/function-code                   PASS 244, FAIL 37, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  language/future-reserved-words           PASS 60, FAIL 9, UNSUPPORTED 16, TIMEOUT 0, CRASH 0
+  language/global-code                     PASS 20, FAIL 24, UNSUPPORTED 31, TIMEOUT 0, CRASH 0
+  language/identifier-resolution           PASS 14, FAIL 1, UNSUPPORTED 7, TIMEOUT 0, CRASH 0
+  language/identifiers                     PASS 124, FAIL 39, UNSUPPORTED 372, TIMEOUT 0, CRASH 0
+  language/import                          PASS 0, FAIL 0, UNSUPPORTED 135, TIMEOUT 0, CRASH 0
+  language/keywords                        PASS 48, FAIL 0, UNSUPPORTED 2, TIMEOUT 0, CRASH 0
+  language/line-terminators                PASS 34, FAIL 32, UNSUPPORTED 16, TIMEOUT 0, CRASH 0
+  language/literals                        PASS 412, FAIL 69, UNSUPPORTED 560, TIMEOUT 0, CRASH 0
+  language/module-code                     PASS 0, FAIL 0, UNSUPPORTED 600, TIMEOUT 0, CRASH 0
+  language/punctuators                     PASS 2, FAIL 0, UNSUPPORTED 20, TIMEOUT 0, CRASH 0
+  language/reserved-words                  PASS 40, FAIL 0, UNSUPPORTED 13, TIMEOUT 0, CRASH 0
+  language/rest-parameters                 PASS 20, FAIL 0, UNSUPPORTED 2, TIMEOUT 0, CRASH 0
+  language/source-text                     PASS 2, FAIL 0, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  language/statementList                   PASS 48, FAIL 80, UNSUPPORTED 32, TIMEOUT 0, CRASH 0
+  language/statements                      PASS 4681, FAIL 780, UNSUPPORTED 10227, TIMEOUT 0, CRASH 0
+  language/types                           PASS 204, FAIL 7, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  language/white-space                     PASS 42, FAIL 32, UNSUPPORTED 60, TIMEOUT 0, CRASH 0
+  staging                                  PASS 0, FAIL 8, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  staging/Temporal                         PASS 0, FAIL 4, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  staging/Uint8Array                       PASS 0, FAIL 2, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  staging/built-ins                        PASS 2, FAIL 8, UNSUPPORTED 6, TIMEOUT 0, CRASH 0
+  staging/decorators                       PASS 0, FAIL 0, UNSUPPORTED 14, TIMEOUT 0, CRASH 0
+  staging/explicit-resource-management     PASS 0, FAIL 32, UNSUPPORTED 37, TIMEOUT 0, CRASH 0
+  staging/set-methods                      PASS 0, FAIL 6, UNSUPPORTED 0, TIMEOUT 0, CRASH 0
+  staging/sm                               PASS 596, FAIL 1125, UNSUPPORTED 910, TIMEOUT 0, CRASH 0
+  staging/source-phase-imports             PASS 0, FAIL 0, UNSUPPORTED 2, TIMEOUT 0, CRASH 0
+  staging/top-level-await                  PASS 0, FAIL 0, UNSUPPORTED 1, TIMEOUT 0, CRASH 0
+top unsupported reasons:
+   10336 regular expression literals
+    8349 class declarations
+    6413 class expressions
+    5523 async tests (Promise/job queue)
+    3523 BigInt
+    2038 async functions
+     987 unicode escapes in identifiers
+     843 modules
+     755 modules (import/export)
+     361 with statement
+     123 optional chaining
+     105 super
+      91 tagged templates
+      86 new.target
+      50 legacy octal literals
+      38 labelled function declarations (Annex B)
+      36 private names
+      23 legacy octal escapes
+      12 logical assignment to computed member
+       5 for-in var initializer (Annex B)

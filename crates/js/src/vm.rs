@@ -281,12 +281,32 @@ pub enum Kind {
         env: ObjRef,
         map: Vec<Option<u16>>,
     },
+    /// Generator instance (27.5): suspended frame while not running.
+    Generator {
+        status: GenStatus,
+        saved: Option<Box<GenFrame>>,
+    },
     /// Host (embedder) object, e.g. a DOM wrapper. `slots` are traced by the GC.
     Host {
         tag: u32,
         data: u64,
         slots: Vec<Value>,
     },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GenStatus {
+    SuspendedStart,
+    SuspendedYield,
+    Executing,
+    Completed,
+}
+
+/// A suspended execution context: the frame and its operand stack segment. Handler stack
+/// heights are stored relative to the segment start.
+pub struct GenFrame {
+    frame: Frame,
+    stack: Vec<Value>,
 }
 
 pub struct Obj {
@@ -357,6 +377,9 @@ impl Heap {
 }
 
 pub struct Intrinsics {
+    /// %GeneratorFunction.prototype% and %GeneratorPrototype%.
+    pub generator_function_proto: ObjRef,
+    pub generator_proto: ObjRef,
     /// %ThrowTypeError% (10.2.4.1).
     pub throw_type_error: ObjRef,
     /// %IteratorPrototype%, %ArrayIteratorPrototype%, %StringIteratorPrototype%.
@@ -448,6 +471,10 @@ pub struct Vm {
     pub sym_registry: HashMap<Key, Sym>,
     /// Error prototypes installed by builtins_core (EvalError, URIError).
     pub extra_error_protos: Vec<(&'static str, ObjRef)>,
+    /// Generators currently executing (innermost last).
+    gen_stack: Vec<ObjRef>,
+    /// Set by Op::Yield for the resumer: Some(raw).
+    yield_signal: Option<bool>,
 }
 
 pub struct WellKnown {
@@ -556,7 +583,11 @@ impl Vm {
                 name: "",
             },
         );
+        let generator_function_proto = mk(Some(function_proto), Kind::Ordinary);
+        let generator_proto = mk(Some(iterator_proto), Kind::Ordinary);
         let intr = Intrinsics {
+            generator_function_proto,
+            generator_proto,
             throw_type_error,
             iterator_proto,
             array_iter_proto,
@@ -601,10 +632,13 @@ impl Vm {
             wks: WellKnown::new(),
             sym_registry: HashMap::new(),
             extra_error_protos: vec![],
+            gen_stack: vec![],
+            yield_signal: None,
         };
         crate::builtins::install(&mut vm);
         crate::builtins_core::install(&mut vm);
         crate::builtins_array::install(&mut vm);
+        crate::builtins_gen::install(&mut vm);
         vm
     }
 
@@ -750,6 +784,8 @@ impl Vm {
             i.syntax_error_proto,
             i.symbol_proto,
             i.iterator_proto,
+            i.generator_function_proto,
+            i.generator_proto,
             i.throw_type_error,
             i.array_iter_proto,
             i.string_iter_proto,
@@ -760,6 +796,7 @@ impl Vm {
             }
         };
         work.extend(self.host_roots.iter().copied());
+        work.extend(self.gen_stack.iter().copied());
         for v in self.stack.iter().chain(self.temp_roots.iter()) {
             push_val(v, &mut work);
         }
@@ -809,6 +846,15 @@ impl Vm {
                 }
                 Kind::ForIn { obj, .. } => push_val(obj, &mut work),
                 Kind::Arguments { env, .. } => work.push(*env),
+                Kind::Generator { saved: Some(g), .. } => {
+                    let f = &g.frame;
+                    work.push(f.env);
+                    push_val(&f.this, &mut work);
+                    work.extend(f.callee);
+                    work.extend(f.construct);
+                    work.extend(f.handlers.iter().map(|h| h.env));
+                    g.stack.iter().for_each(|v| push_val(v, &mut work));
+                }
                 Kind::PatSrc { src, .. } => push_val(src, &mut work),
                 Kind::Env { slots, parent } => {
                     slots.iter().for_each(|v| push_val(v, &mut work));
@@ -1697,7 +1743,7 @@ impl Vm {
     pub fn is_constructor(&self, f: &Value) -> bool {
         match f {
             Value::Obj(o) => match &self.heap.get(*o).kind {
-                Kind::Closure(c) => !c.code.arrow,
+                Kind::Closure(c) => c.code.constructable,
                 Kind::Native { ctor, .. } => *ctor,
                 Kind::Bound { target, .. } => self.is_constructor(&Value::Obj(*target)),
                 _ => false,
@@ -1771,7 +1817,8 @@ impl Vm {
             None if code.strict => this,
             None => match this {
                 Value::Undefined | Value::Null => Value::Obj(self.global),
-                t => t,
+                Value::Obj(o) => Value::Obj(o),
+                t => Value::Obj(self.to_object(&t)?),
             },
         };
         let stack_base = self.stack.len();
@@ -1828,7 +1875,13 @@ impl Vm {
         let arrow = code.arrow;
         let name = js(&code.name);
         let nparams = code.length as f64;
-        let fp = self.intr.function_proto;
+        let generator = code.generator;
+        let constructable = code.constructable;
+        let fp = if generator {
+            self.intr.generator_function_proto
+        } else {
+            self.intr.function_proto
+        };
         let f = self.alloc(
             Some(fp),
             Kind::Closure(Closure {
@@ -1845,7 +1898,14 @@ impl Vm {
             .get_mut(f)
             .props
             .set(key("length"), Value::Num(nparams), CONFIGURABLE);
-        if !arrow {
+        if generator {
+            let gp = self.intr.generator_proto;
+            let p = self.alloc(Some(gp), Kind::Ordinary);
+            self.heap
+                .get_mut(f)
+                .props
+                .set(key("prototype"), Value::Obj(p), WRITABLE);
+        } else if constructable {
             let p = self.new_object();
             self.heap
                 .get_mut(p)
@@ -1857,6 +1917,107 @@ impl Vm {
                 .set(key("prototype"), Value::Obj(p), WRITABLE);
         }
         f
+    }
+
+    /// Detach the current frame (and its operand stack segment) for later resumption.
+    fn suspend_frame(&mut self) -> GenFrame {
+        let mut frame = self.frames.pop().unwrap();
+        let stack: Vec<Value> = self.stack.drain(frame.stack_base..).collect();
+        for h in &mut frame.handlers {
+            h.stack -= frame.stack_base;
+        }
+        frame.stack_base = 0;
+        GenFrame { frame, stack }
+    }
+
+    /// GeneratorResume / GeneratorResumeAbrupt (27.5.3.3-4). mode: 0 next, 1 throw, 2 return.
+    pub fn generator_resume(&mut self, g: ObjRef, v: Value, mode: u8) -> Result<Value, Abrupt> {
+        let status = match &self.heap.get(g).kind {
+            Kind::Generator { status, .. } => *status,
+            _ => throw!(self, TypeError, "not a generator object"),
+        };
+        let set_status = |vm: &mut Vm, s: GenStatus| {
+            if let Kind::Generator { status, saved } = &mut vm.heap.get_mut(g).kind {
+                *status = s;
+                if s == GenStatus::Completed {
+                    *saved = None;
+                }
+            }
+        };
+        match status {
+            GenStatus::Executing => throw!(self, TypeError, "Generator is already running"),
+            GenStatus::Completed => {
+                return match mode {
+                    1 => Err(Abrupt::Throw(v)),
+                    2 => Ok(crate::builtins_array::iter_result(self, v, true)),
+                    _ => Ok(crate::builtins_array::iter_result(
+                        self,
+                        Value::Undefined,
+                        true,
+                    )),
+                }
+            }
+            GenStatus::SuspendedStart if mode != 0 => {
+                set_status(self, GenStatus::Completed);
+                return if mode == 1 {
+                    Err(Abrupt::Throw(v))
+                } else {
+                    Ok(crate::builtins_array::iter_result(self, v, true))
+                };
+            }
+            _ => {}
+        }
+        let saved = match &mut self.heap.get_mut(g).kind {
+            Kind::Generator { saved, status } => {
+                *status = GenStatus::Executing;
+                saved.take().expect("suspended generator has a frame")
+            }
+            _ => unreachable!(),
+        };
+        if self.frames.len() >= self.limits.max_frames || self.native_depth > 200 {
+            if let Kind::Generator { saved: s, status } = &mut self.heap.get_mut(g).kind {
+                *s = Some(saved);
+                *status = GenStatus::SuspendedYield;
+            }
+            throw!(self, RangeError, "Maximum call stack size exceeded");
+        }
+        let GenFrame { mut frame, stack } = *saved;
+        let base = self.frames.len();
+        let sb = self.stack.len();
+        frame.stack_base = sb;
+        for h in &mut frame.handlers {
+            h.stack += sb;
+        }
+        self.stack.extend(stack);
+        self.stack.push(v);
+        self.stack.push(Value::Num(mode as f64));
+        self.frames.push(frame);
+        self.gen_stack.push(g);
+        self.native_depth += 1;
+        let r = self.run(base);
+        self.native_depth -= 1;
+        self.gen_stack.pop();
+        match r {
+            Ok(v) => match self.yield_signal.take() {
+                Some(raw) => {
+                    set_status(self, GenStatus::SuspendedYield);
+                    Ok(if raw {
+                        v
+                    } else {
+                        crate::builtins_array::iter_result(self, v, false)
+                    })
+                }
+                None => {
+                    set_status(self, GenStatus::Completed);
+                    Ok(crate::builtins_array::iter_result(self, v, true))
+                }
+            },
+            Err(e) => {
+                self.yield_signal = None;
+                set_status(self, GenStatus::Completed);
+                Err(e)
+            }
+        }
     }
 
     fn pop(&mut self) -> Value {
@@ -2622,6 +2783,106 @@ impl Vm {
                     self.set(&o, name, v)?;
                 }
                 self.stack.pop();
+            }
+            Op::InitialYield => {
+                let callee = frame!().callee.map(Value::Obj).unwrap_or(Value::Undefined);
+                let proto = match self.get(&callee, &key("prototype"))? {
+                    Value::Obj(p) => p,
+                    _ => self.intr.generator_proto,
+                };
+                let saved = self.suspend_frame();
+                let g = self.alloc(
+                    Some(proto),
+                    Kind::Generator {
+                        status: GenStatus::SuspendedStart,
+                        saved: Some(Box::new(saved)),
+                    },
+                );
+                return Ok(Some(Value::Obj(g)));
+            }
+            Op::Yield(raw) => {
+                let v = self.pop();
+                let g = *self
+                    .gen_stack
+                    .last()
+                    .expect("yield outside a running generator");
+                let saved = self.suspend_frame();
+                if let Kind::Generator { saved: s, .. } = &mut self.heap.get_mut(g).kind {
+                    *s = Some(Box::new(saved));
+                }
+                self.yield_signal = Some(raw);
+                return Ok(Some(v));
+            }
+            Op::ResumeDispatch(t) => {
+                let mode = match self.pop() {
+                    Value::Num(n) => n as u8,
+                    _ => unreachable!(),
+                };
+                match mode {
+                    0 => {}
+                    1 => {
+                        let v = self.pop();
+                        return Err(Abrupt::Throw(v));
+                    }
+                    _ => frame!().pc = t as usize,
+                }
+            }
+            Op::YieldStarStep(done_t, ret_t) => {
+                let mode = match self.pop() {
+                    Value::Num(n) => n as u8,
+                    _ => unreachable!(),
+                };
+                let received = self.stack.last().unwrap().clone();
+                let n = self.stack.len();
+                let Value::Obj(r) = self.stack[n - 2].clone() else {
+                    unreachable!()
+                };
+                let (iter, next) = match &self.heap.get(r).kind {
+                    Kind::IterRec { iter, next, .. } => (iter.clone(), next.clone()),
+                    _ => unreachable!(),
+                };
+                let inner = match mode {
+                    0 => self.call(&next, iter.clone(), &[received])?,
+                    1 => match crate::builtins_array::get_method(self, &iter, &key("throw"))? {
+                        Some(t) => self.call(&t, iter.clone(), &[received])?,
+                        None => {
+                            let rec = crate::builtins_array::IterRecord {
+                                iterator: iter.clone(),
+                                next,
+                            };
+                            crate::builtins_array::iterator_close(self, &rec)?;
+                            throw!(
+                                self,
+                                TypeError,
+                                "The iterator does not provide a 'throw' method"
+                            );
+                        }
+                    },
+                    _ => match crate::builtins_array::get_method(self, &iter, &key("return"))? {
+                        None => {
+                            self.stack.truncate(n - 2);
+                            self.stack.push(received);
+                            frame!().pc = ret_t as usize;
+                            return Ok(None);
+                        }
+                        Some(f) => self.call(&f, iter.clone(), &[received])?,
+                    },
+                };
+                if !matches!(inner, Value::Obj(_)) {
+                    throw!(self, TypeError, "iterator result is not an object");
+                }
+                *self.stack.last_mut().unwrap() = inner.clone();
+                let done = self.get(&inner, &key("done"))?;
+                if self.truthy(&done) {
+                    let value = self.get(&inner, &key("value"))?;
+                    self.stack.truncate(n - 2);
+                    self.stack.push(value);
+                    frame!().pc = if mode == 2 { ret_t } else { done_t } as usize;
+                } else {
+                    // [rec innerResult]: the next instruction yields it as-is.
+                    self.stack.truncate(n - 1);
+                    self.stack.push(inner);
+                }
             }
             Op::SetIndexRev => {
                 let n = self.stack.len();

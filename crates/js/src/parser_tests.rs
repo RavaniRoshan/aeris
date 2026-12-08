@@ -107,7 +107,10 @@ fn unsupported_is_explicit() {
         p("x = /re/g"),
         "ERR Unsupported(\"regular expression literals\")"
     );
-    assert_eq!(p("function* g() {}"), "ERR Unsupported(\"generators\")");
+    assert_eq!(
+        p("function* g() { yield 1 }"),
+        "(function* g () (expr (yield 1)))"
+    );
     assert_eq!(
         p("async function g() {}"),
         "ERR Unsupported(\"async functions\")"

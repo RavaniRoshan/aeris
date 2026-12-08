@@ -6,6 +6,7 @@ pub mod ast;
 mod builtins;
 pub mod builtins_array;
 mod builtins_core;
+mod builtins_gen;
 pub mod compiler;
 pub mod lexer;
 pub mod parser;

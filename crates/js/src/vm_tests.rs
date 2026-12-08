@@ -437,3 +437,12 @@ fn arguments_object_mapped_and_unmapped() {
         "9,7,3,function,[object Arguments] 1 TypeError 5 1 1 1-2-3"
     );
 }
+
+#[test]
+fn generators_yield_delegate_return_throw() {
+    let src = "function* g(a) { var x = yield a; try { yield x * 2 } finally { console.log('fin') } return 'end' }\nvar it = g(5);\nconsole.log(JSON.stringify([it.next(), it.next(3), it.next(), it.next()]));\nvar it2 = g(1); it2.next(); it2.next(1); console.log(JSON.stringify(it2.return(42)));\nfunction* d() { var r = yield* g(7); yield r; }\nconsole.log([...d()].join());\nvar o = { *m() { yield 1; yield 2 } }; console.log([...o.m()].join(), typeof o.m.prototype, Object.getPrototypeOf(g) === Object.getPrototypeOf(o.m));\nfunction* inf() { var i = 0; while (true) yield i++ } for (var v of inf()) { if (v > 3) break; } console.log(v);\nvar it3 = g(1); try { it3.throw(new Error('t')) } catch (e) { console.log('thrown', e.message) } console.log(JSON.stringify(it3.next()));\ntry { new g() } catch (e) { console.log(e.name) }\nfunction* fib() { let [a, b] = [0, 1]; for (;;) { yield a; [a, b] = [b, a + b]; } }\nvar out = []; for (const f of fib()) { if (f > 50) break; out.push(f) } console.log(out.join());\n";
+    assert_eq!(
+        run(src),
+        "fin\n[{\"value\":5,\"done\":false},{\"value\":6,\"done\":false},{\"value\":\"end\",\"done\":true},{\"done\":true}]\nfin\n{\"value\":42,\"done\":true}\nfin\n7,NaN,end\n1,2 object true\n4\nthrown t\n{\"done\":true}\nTypeError\n0,1,1,2,3,5,8,13,21,34"
+    );
+}

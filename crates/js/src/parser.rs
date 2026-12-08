@@ -74,6 +74,10 @@ pub struct Parser {
     cover_inits: usize,
     /// Set while parsing an element of an array/object literal (which may become a pattern).
     allow_cover: bool,
+    /// Current code is strict mode code.
+    strict: bool,
+    /// Inside a generator function body (`yield` is an operator).
+    in_generator: bool,
 }
 
 type PResult<T> = Result<T, ParseError>;
@@ -131,6 +135,8 @@ pub fn parse_script(src: &str) -> PResult<Program> {
         labels: vec![],
         cover_inits: 0,
         allow_cover: false,
+        strict: false,
+        in_generator: false,
         scopes: vec![Scope {
             lexical: HashSet::new(),
             vars: HashSet::new(),
@@ -138,6 +144,7 @@ pub fn parse_script(src: &str) -> PResult<Program> {
         }],
     };
     let strict = p.directive_prologue();
+    p.strict = strict;
     let mut body = vec![];
     while p.cur.tok != Tok::Eof {
         body.push(p.statement()?);
@@ -441,9 +448,33 @@ impl Parser {
         Ok(())
     }
 
+    /// Directive prologue (11.2.1): leading string-literal statements; true if one of them is
+    /// "use strict". The statements are still parsed normally afterwards.
     fn directive_prologue(&mut self) -> bool {
-        // Only detects a leading "use strict" string statement; it is still parsed normally.
-        matches!(&self.cur.tok, Tok::Str(s) if *s == "use strict".encode_utf16().collect::<Vec<_>>())
+        let use_strict: Vec<u16> = "use strict".encode_utf16().collect();
+        let (i, line) = (self.lx.i, self.lx.line);
+        let mut tok = self.cur.tok.clone();
+        let mut found = false;
+        while let Tok::Str(s) = &tok {
+            if *s == use_strict {
+                found = true;
+            }
+            match self.lx.next(false) {
+                Ok(t) => match t.tok {
+                    Tok::Punct(";") => match self.lx.next(false) {
+                        Ok(n) => tok = n.tok,
+                        Err(_) => break,
+                    },
+                    Tok::Punct("}") | Tok::Eof => break,
+                    ref n if t.nl_before && matches!(n, Tok::Str(_)) => tok = t.tok,
+                    _ => break,
+                },
+                Err(_) => break,
+            }
+        }
+        self.lx.i = i;
+        self.lx.line = line;
+        found
     }
 
     // ----- statements -----
@@ -905,9 +936,11 @@ impl Parser {
         Ok((ps, rest))
     }
 
-    fn function_body(&mut self, params: &Params) -> PResult<(Vec<Stmt>, bool)> {
+    fn function_body(&mut self, params: &Params, generator: bool) -> PResult<(Vec<Stmt>, bool)> {
         let saved = (self.in_function, self.loops, self.switches, self.no_in);
         let saved_labels = std::mem::take(&mut self.labels);
+        let saved_mode = (self.strict, self.in_generator);
+        self.in_generator = generator;
         self.in_function = true;
         self.loops = 0;
         self.switches = 0;
@@ -924,7 +957,20 @@ impl Parser {
             self.scopes.last_mut().unwrap().vars.insert(n);
         }
         self.expect("{")?;
-        let strict = self.directive_prologue();
+        let own_strict = self.directive_prologue();
+        if own_strict {
+            let simple = params.1.is_none()
+                && params
+                    .0
+                    .iter()
+                    .all(|(p, d)| matches!(p, Pattern::Ident(_)) && d.is_none());
+            if !simple {
+                return self
+                    .err("\"use strict\" not allowed in function with non-simple parameters");
+            }
+        }
+        self.strict |= own_strict;
+        let strict = self.strict;
         let mut out = vec![];
         while !self.is("}") {
             if self.cur.tok == Tok::Eof {
@@ -935,6 +981,7 @@ impl Parser {
         self.advance()?;
         self.pop_scope();
         (self.in_function, self.loops, self.switches, self.no_in) = saved;
+        (self.strict, self.in_generator) = saved_mode;
         self.labels = saved_labels;
         Ok((out, strict))
     }
@@ -942,23 +989,45 @@ impl Parser {
     /// `function` keyword is current. `expr` allows an anonymous function.
     fn function(&mut self, expr: bool) -> PResult<Rc<Function>> {
         self.advance()?;
-        if self.is("*") {
-            return Err(ParseError::Unsupported("generators"));
-        }
+        let generator = self.eat("*")?;
         let name = if matches!(self.cur.tok, Tok::Ident(_)) {
-            Some(self.binding_ident()?)
+            // A generator expression's own name is parsed with [Yield] of the expression itself.
+            let saved = self.in_generator;
+            if expr {
+                self.in_generator = generator;
+            }
+            let n = self.binding_ident();
+            self.in_generator = saved;
+            Some(n?)
         } else if expr {
             None
         } else {
             return self.err("function declaration requires a name");
         };
         let binds_self = expr && name.is_some();
-        self.method_rest(name, binds_self)
+        self.function_rest(name, binds_self, generator, false)
     }
 
     fn method_rest(&mut self, name: Option<String>, binds_self: bool) -> PResult<Rc<Function>> {
-        let params = self.params()?;
-        let (body, strict) = self.function_body(&params)?;
+        self.function_rest(name, binds_self, false, true)
+    }
+
+    fn function_rest(
+        &mut self,
+        name: Option<String>,
+        binds_self: bool,
+        generator: bool,
+        method: bool,
+    ) -> PResult<Rc<Function>> {
+        let saved = self.in_generator;
+        self.in_generator = generator;
+        let params = self.params();
+        self.in_generator = saved;
+        let params = params?;
+        if generator && params_contain_yield(&params) {
+            return self.err("yield expression not allowed in formal parameters");
+        }
+        let (body, strict) = self.function_body(&params, generator)?;
         Ok(Rc::new(Function {
             name,
             params: params.0,
@@ -967,6 +1036,9 @@ impl Parser {
             arrow: false,
             strict,
             binds_self,
+            generator,
+            is_async: false,
+            method,
         }))
     }
 
@@ -1008,15 +1080,16 @@ impl Parser {
         }
         self.advance()?;
         let (body, strict) = if self.is("{") {
-            self.function_body(&params)?
+            self.function_body(&params, false)?
         } else {
-            let saved = (self.in_function, self.no_in);
+            let saved = (self.in_function, self.no_in, self.in_generator);
             let saved_labels = std::mem::take(&mut self.labels);
             self.in_function = true;
+            self.in_generator = false;
             let e = self.assign()?;
-            (self.in_function, self.no_in) = saved;
+            (self.in_function, self.no_in, self.in_generator) = saved;
             self.labels = saved_labels;
-            (vec![Stmt::Return(Some(e))], false)
+            (vec![Stmt::Return(Some(e))], self.strict)
         };
         Ok(Expr::Function(Rc::new(Function {
             name: None,
@@ -1026,6 +1099,9 @@ impl Parser {
             arrow: true,
             strict,
             binds_self: false,
+            generator: false,
+            is_async: false,
+            method: false,
         })))
     }
 
@@ -1050,6 +1126,9 @@ impl Parser {
     }
 
     fn assign_inner(&mut self) -> PResult<Expr> {
+        if self.in_generator && self.is_kw("yield") {
+            return self.yield_expr();
+        }
         // Arrow functions.
         if let Tok::Ident(name) = self.cur.tok.clone() {
             if name == "async" && !self.cur.nl_before {
@@ -1115,6 +1194,28 @@ impl Parser {
         self.advance()?;
         let rhs = self.assign()?;
         Ok(Expr::Assign(op, Box::new(lhs), Box::new(rhs)))
+    }
+
+    /// YieldExpression (15.5): `yield`, `yield AssignmentExpression`, `yield* AssignmentExpression`.
+    fn yield_expr(&mut self) -> PResult<Expr> {
+        self.advance()?;
+        if self.cur.nl_before {
+            return Ok(Expr::Yield(None, false));
+        }
+        if self.eat("*")? {
+            let e = self.assign()?;
+            return Ok(Expr::Yield(Some(Box::new(e)), true));
+        }
+        let ends = matches!(
+            self.cur.tok,
+            Tok::Punct(")" | "]" | "}" | "," | ";" | ":") | Tok::Eof
+        ) || self.is_kw("in")
+            || self.is_kw("of");
+        if ends {
+            return Ok(Expr::Yield(None, false));
+        }
+        let e = self.assign()?;
+        Ok(Expr::Yield(Some(Box::new(e)), false))
     }
 
     fn conditional(&mut self) -> PResult<Expr> {
@@ -1454,12 +1555,10 @@ impl Parser {
                 }
                 continue;
             }
-            if self.is("*") {
-                return Err(ParseError::Unsupported("generators"));
-            }
+            let generator_method = self.eat("*")?;
             let mut t = self.advance()?;
             let mut kind = PropKind::Init;
-            if let Tok::Ident(s) = &t.tok {
+            if let (Tok::Ident(s), false) = (&t.tok, generator_method) {
                 let plain = matches!(
                     self.cur.tok,
                     Tok::Punct(",")
@@ -1485,8 +1584,19 @@ impl Parser {
                 PropKey::Named(k) => Some(String::from_utf16_lossy(k)),
                 _ => None,
             };
-            let value = if kind != PropKind::Init {
-                let f = self.method_rest(method_name, false)?;
+            let value = if generator_method {
+                if !self.is("(") {
+                    return self.err("expected ( after generator method name");
+                }
+                method = true;
+                Expr::Function(self.function_rest(method_name, false, true, true)?)
+            } else if kind != PropKind::Init {
+                let prefix = if kind == PropKind::Get {
+                    "get "
+                } else {
+                    "set "
+                };
+                let f = self.method_rest(method_name.map(|n| format!("{prefix}{n}")), false)?;
                 let n = f.params.len() + f.rest.is_some() as usize * 2;
                 if kind == PropKind::Get && n != 0 {
                     return self.err("getter must have no parameters");
@@ -1527,4 +1637,48 @@ impl Parser {
         self.no_in = saved;
         Ok(Expr::Object(props))
     }
+}
+
+/// Early error helper: a generator's formal parameters may not contain YieldExpressions.
+fn params_contain_yield(p: &Params) -> bool {
+    fn pat(p: &Pattern) -> bool {
+        match p {
+            Pattern::Ident(_) => false,
+            Pattern::Target(e) => expr(e),
+            Pattern::Array { elems, rest } => {
+                elems
+                    .iter()
+                    .flatten()
+                    .any(|(p, d)| pat(p) || d.as_ref().is_some_and(expr))
+                    || rest.as_deref().is_some_and(pat)
+            }
+            Pattern::Object { props, rest } => {
+                props.iter().any(|(k, p, d)| {
+                    matches!(k, PropKey::Computed(e) if expr(e))
+                        || pat(p)
+                        || d.as_ref().is_some_and(expr)
+                }) || rest.as_deref().is_some_and(pat)
+            }
+        }
+    }
+    fn expr(e: &Expr) -> bool {
+        // Only direct YieldExpressions matter (nested functions have their own parameters).
+        matches!(e, Expr::Yield(..))
+            || match e {
+                Expr::Binary(_, a, b) | Expr::Logical(_, a, b) | Expr::Assign(_, a, b) => {
+                    expr(a) || expr(b)
+                }
+                Expr::Unary(_, a) | Expr::Spread(a) => expr(a),
+                Expr::Cond(a, b, c) => expr(a) || expr(b) || expr(c),
+                Expr::Call(f, xs) | Expr::New(f, xs) => expr(f) || xs.iter().any(expr),
+                Expr::Array(xs, _) => xs.iter().flatten().any(expr),
+                Expr::Seq(xs) => xs.iter().any(expr),
+                Expr::Member(o, _) => expr(o),
+                Expr::Index(o, k) => expr(o) || expr(k),
+                _ => false,
+            }
+    }
+    p.0.iter()
+        .any(|(p, d)| pat(p) || d.as_ref().is_some_and(expr))
+        || p.1.as_ref().is_some_and(pat)
 }

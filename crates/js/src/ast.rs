@@ -96,6 +96,10 @@ pub struct Function {
     pub strict: bool,
     /// Named function expressions bind their own name inside the body.
     pub binds_self: bool,
+    pub generator: bool,
+    pub is_async: bool,
+    /// Method definitions, getters and setters: not constructors, no `prototype`.
+    pub method: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -133,6 +137,8 @@ pub enum Expr {
     AssignPattern(Box<Pattern>, Box<Expr>),
     /// CoverInitializedName `{ a = 1 }`: only valid once reinterpreted as a pattern.
     CoverInit(String, Box<Expr>),
+    /// `yield` / `yield expr` / `yield* expr` (delegate).
+    Yield(Option<Box<Expr>>, bool),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -276,6 +282,13 @@ fn e(x: &Expr) -> String {
         Expr::Spread(x) => format!("(... {})", e(x)),
         Expr::AssignPattern(p, v) => format!("(= {} {})", pat(p), e(v)),
         Expr::CoverInit(n, d) => format!("(cover {n} {})", e(d)),
+        Expr::Yield(a, d) => {
+            let kw = if *d { "yield*" } else { "yield" };
+            match a {
+                Some(a) => format!("({kw} {})", e(a)),
+                None => format!("({kw})"),
+            }
+        }
     }
 }
 
@@ -342,7 +355,8 @@ fn func(f: &Function) -> String {
         format!("(arrow {}{})", params(&f.params, &f.rest), body(&f.body))
     } else {
         format!(
-            "(function {} {}{})",
+            "(function{} {} {}{})",
+            if f.generator { "*" } else { "" },
             f.name.as_deref().unwrap_or("-"),
             params(&f.params, &f.rest),
             body(&f.body)

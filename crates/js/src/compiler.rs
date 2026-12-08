@@ -144,6 +144,15 @@ pub enum Op {
     SetPropRev(u32),
     /// [v obj key] -> [v]: obj[key] = v
     SetIndexRev,
+    /// Generator start: suspend the frame and return the generator object to the caller.
+    InitialYield,
+    /// [v] -> suspend, producing v (raw: v is already an iterator result, for yield*).
+    Yield(bool),
+    /// [v mode] -> [v]: mode 0 next (fall through), 1 throw v, 2 jump to the return path.
+    ResumeDispatch(u32),
+    /// yield* step (14.4.14): [rec v mode] -> [rec innerResult] to yield, or jump to
+    /// (done target with [value]) / (return target with [value]).
+    YieldStarStep(u32, u32),
 }
 
 #[derive(Debug)]
@@ -172,6 +181,10 @@ pub struct FuncCode {
     /// (mapped arguments: sloppy functions with simple parameter lists).
     pub arguments_slot: Option<u16>,
     pub arguments_map: Option<Vec<u16>>,
+    pub generator: bool,
+    pub is_async: bool,
+    /// Has [[Construct]] (ordinary non-arrow, non-method, non-generator functions).
+    pub constructable: bool,
     /// Slot holding the function itself (named function expressions), if any.
     pub self_slot: Option<usize>,
     /// Slots that start uninitialized (let/const): reading them before initialization throws.
@@ -409,6 +422,9 @@ pub fn compile_script(p: &Program) -> CResult<Rc<FuncCode>> {
         rest_slot: None,
         arguments_slot: None,
         arguments_map: None,
+        generator: false,
+        is_async: false,
+        constructable: false,
         self_slot: None,
         tdz_slots: (0..n).collect(),
         code: f.code,
@@ -439,6 +455,7 @@ impl Compiler {
             Op::EnterTry(_) => Op::EnterTry(target),
             Op::ForOfStep(_) => Op::ForOfStep(target),
             Op::ForInStep(_) => Op::ForInStep(target),
+            Op::ResumeDispatch(_) => Op::ResumeDispatch(target),
             o => panic!("patch target is not a jump: {o:?}"),
         };
     }
@@ -702,6 +719,11 @@ impl Compiler {
                 self.init_var(g.name.as_deref().unwrap())?;
             }
         }
+        if f.generator {
+            self.emit(Op::InitialYield);
+            self.emit_resume()?;
+            self.emit(Op::Pop);
+        }
         self.stmts(&f.body)?;
         self.emit(Op::Undef);
         self.emit(Op::Return);
@@ -726,6 +748,9 @@ impl Compiler {
             nslots,
             arguments_slot: done.arguments_slot,
             arguments_map,
+            generator: f.generator,
+            is_async: f.is_async,
+            constructable: !f.arrow && !f.method && !f.generator && !f.is_async,
             arrow: f.arrow,
             strict: f.strict,
             length,
@@ -1697,6 +1722,32 @@ impl Compiler {
                 self.emit(Op::Dup);
                 self.bind(p, BindMode::Assign)?;
             }
+            Expr::Yield(arg, false) => {
+                match arg {
+                    Some(a) => self.expr(a)?,
+                    None => {
+                        self.emit(Op::Undef);
+                    }
+                }
+                self.emit(Op::Yield(false));
+                self.emit_resume()?;
+            }
+            Expr::Yield(arg, true) => {
+                self.expr(arg.as_deref().expect("yield* has an operand"))?;
+                self.emit(Op::GetIter);
+                self.emit(Op::Undef);
+                let zero = self.num(0.0);
+                self.emit(Op::Const(zero));
+                let l = self.here();
+                let step = self.emit(Op::YieldStarStep(0, 0));
+                self.emit(Op::Yield(true));
+                self.emit(Op::Jump(l));
+                let ret = self.here();
+                self.unwind_to(0, true)?;
+                self.emit(Op::Return);
+                let done = self.here();
+                self.f().code.ops[step] = Op::YieldStarStep(done, ret);
+            }
             Expr::Spread(_) | Expr::CoverInit(..) => {
                 unreachable!("parser only produces these inside literals/arguments")
             }
@@ -1719,6 +1770,19 @@ impl Compiler {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// After a suspension point: [v mode] -> [v], or throw / run the return path.
+    fn emit_resume(&mut self) -> CResult<()> {
+        let d = self.emit(Op::ResumeDispatch(0));
+        let j = self.emit(Op::Jump(0));
+        let ret = self.here();
+        self.patch(d, ret);
+        self.unwind_to(0, true)?;
+        self.emit(Op::Return);
+        let cont = self.here();
+        self.patch(j, cont);
         Ok(())
     }
 
