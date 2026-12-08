@@ -106,9 +106,10 @@ fn unsupported_is_explicit() {
         p("class A extends B { #x = 1; static m() {} }"),
         "(class A (extends B) (field #x 1) (static method m (function m ())))"
     );
+    assert_eq!(p("x = /re/g"), "(expr (= x (regexp \"re\" \"g\")))");
     assert_eq!(
-        p("x = /re/g"),
-        "ERR Unsupported(\"regular expression literals\")"
+        p("/(/"),
+        "ERR SyntaxError(\"Invalid regular expression: Unterminated group\", 1)"
     );
     assert_eq!(
         p("function* g() { yield 1 }"),

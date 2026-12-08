@@ -184,6 +184,8 @@ pub enum Expr {
     Yield(Option<Box<Expr>>, bool),
     /// `await expr` (async function bodies).
     Await(Box<Expr>),
+    /// Regular expression literal: pattern and flags.
+    RegExp(JsStr, JsStr),
     Class(Rc<Class>),
     /// `obj.#name`
     PrivateMember(Box<Expr>, String),
@@ -344,6 +346,7 @@ fn e(x: &Expr) -> String {
         Expr::AssignPattern(p, v) => format!("(= {} {})", pat(p), e(v)),
         Expr::CoverInit(n, d) => format!("(cover {n} {})", e(d)),
         Expr::Await(a) => format!("(await {})", e(a)),
+        Expr::RegExp(p, f) => format!("(regexp {} {})", str_lit(p), str_lit(f)),
         Expr::Class(c) => class(c),
         Expr::PrivateMember(o, n) => format!("(. {} #{n})", e(o)),
         Expr::PrivateIn(n, o) => format!("(in #{n} {})", e(o)),

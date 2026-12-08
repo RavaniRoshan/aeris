@@ -210,6 +210,8 @@ pub enum Op {
     SetFunctionNameFromKey,
     /// [obj v] -> [obj]: `__proto__: v` in an object literal (B.3.1 / 13.2.5.5).
     SetProtoLiteral,
+    /// Regular expression literal (pattern const, flags const).
+    RegExp(u32, u32),
 }
 
 #[derive(Debug)]
@@ -1636,6 +1638,11 @@ impl Compiler {
                 }
             },
             Expr::Class(c) => self.class(c, None)?,
+            Expr::RegExp(p, f) => {
+                let p = self.konst16(p.clone());
+                let f = self.konst16(f.clone());
+                self.emit(Op::RegExp(p, f));
+            }
             Expr::PrivateMember(o, n) => {
                 self.expr(o)?;
                 self.get_var(&format!("#{n}"))?;

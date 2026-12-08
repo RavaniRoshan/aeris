@@ -8,10 +8,12 @@ pub mod builtins_array;
 mod builtins_core;
 mod builtins_gen;
 pub mod builtins_promise;
+pub mod builtins_regexp;
 pub mod compiler;
 pub mod lexer;
 pub mod parser;
 pub mod props;
+pub mod regexp;
 pub mod value;
 pub mod vm;
 

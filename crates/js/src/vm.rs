@@ -304,6 +304,16 @@ pub enum Kind {
     },
     /// Promise instance (27.2.6).
     Promise(Box<PromiseState>),
+    /// RegExp instance (22.2.3.1): [[OriginalSource]], [[OriginalFlags]], [[RegExpMatcher]].
+    RegExp(Box<crate::builtins_regexp::RegExpState>),
+    /// %RegExpStringIteratorPrototype% instance (22.2.9).
+    RegExpIter {
+        rx: Value,
+        s: Key,
+        global: bool,
+        unicode: bool,
+        done: bool,
+    },
     /// Host (embedder) object, e.g. a DOM wrapper. `slots` are traced by the GC.
     Host {
         tag: u32,
@@ -552,6 +562,10 @@ pub struct Vm {
     /// %Promise% and %Promise.prototype% once installed.
     pub promise_ctor: Option<ObjRef>,
     pub promise_proto: Option<ObjRef>,
+    /// %RegExp.prototype%, %RegExpStringIteratorPrototype% and compiled-pattern cache.
+    pub regexp_proto: Option<ObjRef>,
+    pub regexp_iter_proto: Option<ObjRef>,
+    pub regexp_cache: HashMap<(Vec<u16>, Vec<u16>), Rc<crate::regexp::Program>>,
 }
 
 #[derive(Clone, Copy)]
@@ -722,12 +736,16 @@ impl Vm {
             native_callee: None,
             promise_ctor: None,
             promise_proto: None,
+            regexp_proto: None,
+            regexp_iter_proto: None,
+            regexp_cache: HashMap::new(),
         };
         crate::builtins::install(&mut vm);
         crate::builtins_core::install(&mut vm);
         crate::builtins_array::install(&mut vm);
         crate::builtins_gen::install(&mut vm);
         crate::builtins_promise::install(&mut vm);
+        crate::builtins_regexp::install(&mut vm);
         vm
     }
 
@@ -971,6 +989,7 @@ impl Vm {
                 }
                 Kind::ForIn { obj, .. } => push_val(obj, &mut work),
                 Kind::Arguments { env, .. } => work.push(*env),
+                Kind::RegExpIter { rx, .. } => push_val(rx, &mut work),
                 Kind::NativeClosure { slots, .. } => {
                     slots.iter().for_each(|v| push_val(v, &mut work))
                 }
@@ -3499,6 +3518,12 @@ impl Vm {
                 let m = rust_string(&frame!().code.code.consts[k as usize]);
                 throw!(self, ReferenceError, "{m}");
             }
+            Op::RegExp(p, f) => {
+                let c = &frame!().code.code;
+                let (p, f) = (c.consts[p as usize].clone(), c.consts[f as usize].clone());
+                let r = crate::builtins_regexp::regexp_literal(self, &p, &f)?;
+                self.stack.push(r);
+            }
             Op::SetProtoLiteral => {
                 let v = self.pop();
                 let Some(Value::Obj(o)) = self.stack.last().cloned() else {
@@ -3711,6 +3736,24 @@ impl Vm {
         }
         self.heap.get_mut(*ob).props.define(k, v, flags);
         Ok(())
+    }
+
+    /// Value of a global property installed by the realm (no getters involved).
+    pub fn get_own_global(&self, name: &str) -> Value {
+        self.heap
+            .get(self.global)
+            .props
+            .get(&key(name))
+            .cloned()
+            .unwrap_or(Value::Undefined)
+    }
+
+    /// Backtracking steps one RegExp execution may take: a share of the realm's step budget.
+    pub fn regexp_step_budget(&self) -> u64 {
+        self.limits
+            .max_steps
+            .saturating_sub(self.steps)
+            .clamp(1_000_000, 20_000_000)
     }
 
     /// IteratorStepValue on an IterRec: Some(value), or None when done. Any abrupt completion

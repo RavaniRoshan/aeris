@@ -11,6 +11,8 @@ pub enum Tok {
     /// Template chunk: cooked value and whether it ends the template (`` ` ``) or opens `${`.
     Template(JsStr, bool),
     Punct(&'static str),
+    /// RegularExpressionLiteral: body and flags (12.9.5).
+    Regex(JsStr, JsStr),
     /// PrivateIdentifier `#name` (name without `#`).
     Private(String),
     Eof,
@@ -167,7 +169,7 @@ impl Lexer {
             return mk(Tok::Template(s, tail));
         }
         if c == '/' && regex_ok {
-            return Err(ParseError::Unsupported("regular expression literals"));
+            return mk(self.regex_literal()?);
         }
         for p in PUNCTS {
             if p.chars()
@@ -291,6 +293,55 @@ impl Lexer {
             return Err(self.err("identifier starts immediately after numeric literal"));
         }
         Ok(v)
+    }
+
+    /// RegularExpressionLiteral after the opening `/` is at the cursor.
+    fn regex_literal(&mut self) -> Result<Tok, ParseError> {
+        self.i += 1;
+        let mut body = String::new();
+        let mut in_class = false;
+        loop {
+            let Some(c) = self.peek(0) else {
+                return Err(self.err("unterminated regular expression literal"));
+            };
+            if is_line_term(c) {
+                return Err(self.err("unterminated regular expression literal"));
+            }
+            self.i += 1;
+            match c {
+                '\\' => {
+                    body.push(c);
+                    match self.peek(0) {
+                        Some(n) if !is_line_term(n) => {
+                            body.push(n);
+                            self.i += 1;
+                        }
+                        _ => return Err(self.err("unterminated regular expression literal")),
+                    }
+                    continue;
+                }
+                '[' => in_class = true,
+                ']' => in_class = false,
+                '/' if !in_class => break,
+                _ => {}
+            }
+            body.push(c);
+        }
+        let mut flags = String::new();
+        while let Some(c) = self.peek(0) {
+            if c == '\\' {
+                return Err(self.err("invalid regular expression flags"));
+            }
+            if !is_id_part(c) {
+                break;
+            }
+            flags.push(c);
+            self.i += 1;
+        }
+        Ok(Tok::Regex(
+            body.encode_utf16().collect(),
+            flags.encode_utf16().collect(),
+        ))
     }
 
     /// IdentifierName (with `\\u` escapes): (decoded name, had escapes).

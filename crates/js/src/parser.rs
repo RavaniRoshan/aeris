@@ -12,6 +12,14 @@ pub enum ParseError {
 }
 
 const MAX_DEPTH: usize = 256;
+/// Native stack the recursive-descent parser may use before reporting LimitExceeded. The
+/// depth counter alone is not enough: frame sizes differ between debug and release builds.
+const MAX_STACK_BYTES: usize = 768 * 1024;
+
+fn stack_addr() -> usize {
+    let probe = 0u8;
+    std::hint::black_box(&probe) as *const u8 as usize
+}
 
 /// ReservedWord (12.7.1) plus the literals, as spelled (used by the lexer for escaped names).
 pub(crate) fn is_reserved_word(s: &str) -> bool {
@@ -99,6 +107,8 @@ pub struct Parser {
     in_static_block: bool,
     /// One-shot: the next function_rest parses a derived class constructor.
     ctor_super: bool,
+    /// Approximate native stack address at parse start (stacks grow downward).
+    stack_base: usize,
     /// Private names declared by each enclosing class body, and unresolved references.
     private_scopes: Vec<PrivateScope>,
 }
@@ -116,6 +126,7 @@ fn describe(t: &Tok) -> String {
         Tok::Template(..) => "template".into(),
         Tok::Punct(p) => p.to_string(),
         Tok::Private(n) => format!("#{n}"),
+        Tok::Regex(..) => "regular expression".into(),
         Tok::Eof => "end of input".into(),
     }
 }
@@ -139,7 +150,7 @@ fn ends_expr(t: &Tok) -> bool {
                 | "yield"
                 | "await"
         ),
-        Tok::Num(_) | Tok::Str(_) | Tok::Private(_) => true,
+        Tok::Num(_) | Tok::Str(_) | Tok::Private(_) | Tok::Regex(..) => true,
         Tok::Template(_, tail) => *tail,
         Tok::Punct(p) => matches!(*p, ")" | "]" | "}" | "++" | "--"),
         Tok::Eof => false,
@@ -172,6 +183,7 @@ pub fn parse_script(src: &str) -> PResult<Program> {
         in_static_block: false,
         private_scopes: vec![],
         ctor_super: false,
+        stack_base: stack_addr(),
         scopes: vec![Scope {
             lexical: HashSet::new(),
             vars: HashSet::new(),
@@ -229,7 +241,8 @@ impl Parser {
     }
     fn enter(&mut self) -> PResult<()> {
         self.depth += 1;
-        if self.depth > MAX_DEPTH {
+        if self.depth > MAX_DEPTH || self.stack_base.saturating_sub(stack_addr()) > MAX_STACK_BYTES
+        {
             return Err(ParseError::LimitExceeded("nesting depth"));
         }
         Ok(())
@@ -2122,8 +2135,19 @@ impl Parser {
                 Ok(Expr::Array(xs, spread_comma))
             }
             Tok::Punct("{") => self.object(),
-            Tok::Punct("/") | Tok::Punct("/=") => {
-                Err(ParseError::Unsupported("regular expression literals"))
+            Tok::Regex(body, flags) => {
+                // Early errors: the pattern and flags must parse (13.2.7.2).
+                match crate::regexp::Flags::parse(&flags)
+                    .and_then(|f| crate::regexp::compile(&body, f))
+                {
+                    Ok(_) => {}
+                    Err(crate::regexp::ReError::Syntax(m)) => return self.err(m),
+                    Err(crate::regexp::ReError::Unsupported(u)) => {
+                        return Err(ParseError::Unsupported(u))
+                    }
+                }
+                self.advance()?;
+                Ok(Expr::RegExp(body, flags))
             }
             Tok::Ident(k) => match k.as_str() {
                 "this" => {

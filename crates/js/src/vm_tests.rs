@@ -489,3 +489,36 @@ fn classes_fields_private_super() {
         "SYNTAX 'super' call is only valid in derived class constructors (line 1)"
     );
 }
+
+#[test]
+fn regexp_engine_and_string_methods() {
+    assert_eq!(
+        run(r#"var m = /(\d+)-(?<w>[a-z]+)/.exec('x 12-ab y');
+console.log(m[0], m[1], m.groups.w, m.index);
+console.log('aBc'.replace(/b/i, '[$&]'), 'a1b22c'.split(/\d+/).join('|'), 'abcabc'.replace(/b/g, (x, i) => i), 'xyz'.search(/z/));
+console.log([...'a1b2'.matchAll(/\d/g)].map(x => x[0] + x.index).join(), 'aaa'.match(/a/g).length, /^\w+$/.test('hello_1'), /a.c/s.test('a\nc'));
+console.log(/(?<=\$)\d+/.exec('cost $42')[0], /(?<!\$)\b\d+/.exec('cost $42 or 17')[0], /(a)|(b)/.exec('b')[1], /(\w)\1/.exec('hello')[0]);
+console.log(/x*/g[Symbol.replace]('abc', '-'), 'abc'.replace(/(?:)/g, '-'), /[^]/.test('\n'), /\u{1F600}/u.test('😀'), /^.$/u.test('😀'), /^.$/.test('😀'));
+var re = /o/g; re.test('foo'); console.log(re.lastIndex, String(re), re.flags, re.source, new RegExp('a/b', 'gi').toString());
+console.log('2020-12-31'.replace(/(?<y>\d+)-(?<m>\d+)-(?<d>\d+)/, '$<d>/$<m>/$<y>'), /a{2,3}/.exec('caaaat')[0], /a{2,3}?/.exec('caaaat')[0], /(a|ab)(c|bcd)(d*)/.exec('abcd').join());
+console.log(/(z)((a+)?(b+)?(c))*/.exec('zaacbbbcac').join(), 'Straße'.match(/STRASSE/i), /\u212a/i.test('k'), /\u212a/iu.test('k'));
+try { new RegExp('(') } catch (e) { console.log(e.name) }
+"#),
+        r#"12-ab 12 ab 2
+a[B]c a|b|c a1ca4c 2
+11,23 3 true true
+42 17 undefined ll
+-a-b-c- -a-b-c- true true true false
+2 /o/g g o /a\/b/gi
+31/12/2020 aaa aa abcd,a,bcd,
+zaacbbbcac,z,ac,a,,c null false true
+SyntaxError"#
+    );
+    // Single-character repeats over long inputs stay linear (no budget exhaustion).
+    assert_eq!(
+        run(
+            r#"var s = 'x'.repeat(200000); console.log(/^\D+$/.test(s), /^(?:x)+$/.test(s.slice(0, 2000)))"#
+        ),
+        "true true"
+    );
+}
