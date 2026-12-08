@@ -24,6 +24,7 @@ pub enum Key {
     End,
     Space,
     Q,
+    R,
     Other(u32),
 }
 

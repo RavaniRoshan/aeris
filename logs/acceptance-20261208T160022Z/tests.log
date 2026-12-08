@@ -1,0 +1,35 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.05s
+     Running unittests src/lib.rs (target/debug/deps/aeris_content-b1b45166be4753a3)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/renderer.rs (target/debug/deps/aeris_renderer-ed0f09a7c85ab06f)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/isolation.rs (target/debug/deps/isolation-98deb7d40a8e173c)
+
+running 3 tests
+test unsupported_content_reports_load_error ... ok
+test sandboxed_renderer_renders_with_brokered_fonts ... ok
+test crash_is_contained_to_one_renderer ... FAILED
+
+failures:
+
+---- crash_is_contained_to_one_renderer stdout ----
+
+thread 'crash_is_contained_to_one_renderer' (38162) panicked at crates/content/tests/isolation.rs:59:44:
+signal: 25 (SIGXFSZ) (core dumped)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    crash_is_contained_to_one_renderer
+
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+error: test failed, to rerun pass `-p aeris-content --test isolation`

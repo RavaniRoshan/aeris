@@ -1,33 +1,53 @@
-//! Aeris desktop prototype: shows a LOCAL HTML file in a native X11 window (ADR 0004).
-//! Offline only: there is no network code, no address bar and no JavaScript.
+//! Aeris desktop prototype (browser process). Shows a LOCAL HTML file in a native X11 window.
+//! Page content is parsed, styled and laid out in a separate sandboxed renderer process
+//! (`--type=renderer`, ADR 0005/0006); this process rasterizes the validated display list.
+//! Offline only: there is no network code, no address bar and no JavaScript execution in pages.
 //!
-//! aeris-desktop <file.html>          interactive (scroll: wheel, arrows, PgUp/PgDn, Home/End; quit: Esc/q)
+//! aeris-desktop <file.html>          interactive (scroll: wheel, arrows, PgUp/PgDn, Home/End;
+//!                                    R: reload; Esc/q: quit)
 //! aeris-desktop --smoke <file.html>  open, present, read pixels back from the server and compare
+use aeris_content::{HostError, RendererHost};
+use aeris_ipc::DocId;
 use aeris_platform::x11::Window;
 use aeris_platform::{Event, Key};
 use std::process::ExitCode;
 
 struct Page {
-    doc: aeris_dom::Document,
+    src: String,
     fonts: aeris_text::SystemFonts,
+    host: Option<RendererHost>,
+    epoch: u32,
     rgba: Vec<u8>,
     w: u32,
     h: u32,
+    status: String,
+}
+
+fn escape(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            '<' => "&lt;".to_string(),
+            '>' => "&gt;".to_string(),
+            '&' => "&amp;".to_string(),
+            '"' => "&quot;".to_string(),
+            c => c.to_string(),
+        })
+        .collect()
+}
+
+/// Browser-internal page: fixed markup, rendered in this process from trusted constants only.
+fn internal_page(title: &str, detail: &str) -> String {
+    format!(
+        "<body style='font-family:sans-serif;background:#F7F8FA;color:#17212B;margin:48px'>\
+         <h1 style='color:#176C65'>{}</h1><p>{}</p><p style='color:#555'>Press R to reload, Esc to quit.</p></body>",
+        escape(title),
+        escape(detail)
+    )
 }
 
 impl Page {
-    fn render(&mut self, width: u32, viewport_h: u32) -> Result<(), String> {
-        let ctx = aeris_style::Context {
-            viewport_w: width as f32,
-            viewport_h: viewport_h as f32,
-        };
-        let styles = aeris_style::compute(&self.doc, ctx);
-        let lay = aeris_layout::layout(&self.doc, &styles, &self.fonts, ctx);
-        for u in styles.unsupported.iter().chain(lay.unsupported.iter()) {
-            eprintln!("unsupported: {u}");
-        }
-        let dl = aeris_layout::display_list(&lay);
-        let r = aeris_raster::rasterize(&dl, &self.fonts, None).map_err(|e| format!("{e:?}"))?;
+    fn raster(&mut self, list: &aeris_layout::DisplayList) -> Result<(), String> {
+        let r = aeris_raster::rasterize(list, &self.fonts, None).map_err(|e| format!("{e:?}"))?;
         if r.clipped {
             eprintln!("warning: page clipped to {} px", r.pixmap.height());
         }
@@ -45,7 +65,74 @@ impl Page {
         Ok(())
     }
 
-    /// Window-sized slice starting at `scroll`, padded with the last row's background if short.
+    fn render_internal(&mut self, html: &str, width: u32, height: u32) -> Result<(), String> {
+        let doc =
+            aeris_dom::parse(html, aeris_html::Limits::default()).map_err(|e| format!("{e:?}"))?;
+        let ctx = aeris_style::Context {
+            viewport_w: width as f32,
+            viewport_h: height as f32,
+        };
+        let styles = aeris_style::compute(&doc, ctx);
+        let lay = aeris_layout::layout(&doc, &styles, &self.fonts, ctx);
+        let dl = aeris_layout::display_list(&lay);
+        self.raster(&dl)
+    }
+
+    fn render(&mut self, width: u32, height: u32) -> Result<(), String> {
+        if self.host.as_ref().is_none_or(|h| !h.is_alive()) {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            match RendererHost::spawn(
+                &exe,
+                &["--type=renderer"],
+                aeris_text::FontSource::catalog(&self.fonts.source),
+            ) {
+                Ok(h) => {
+                    self.status = format!(
+                        "renderer pid={} seccomp=true namespaces={}",
+                        h.pid, h.namespaces
+                    );
+                    self.host = Some(h);
+                }
+                Err(HostError::SandboxUnavailable) => {
+                    self.status = "sandbox unavailable".into();
+                    let page = internal_page("Sandbox unavailable", "Aeris will not display web content without its process sandbox on this system.");
+                    return self.render_internal(&page, width, height);
+                }
+                Err(e) => return Err(format!("cannot start renderer: {e:?}")),
+            }
+        }
+        self.epoch += 1;
+        let host = self.host.as_mut().unwrap();
+        match host.render(
+            &self.fonts.source,
+            DocId(1),
+            self.epoch,
+            &self.src,
+            width,
+            height,
+        ) {
+            Ok(frame) => {
+                for u in &frame.unsupported {
+                    eprintln!("unsupported: {u}");
+                }
+                self.raster(&frame.list)
+            }
+            Err(HostError::Load(m)) => {
+                let page = internal_page("This page uses unsupported features", &m);
+                self.render_internal(&page, width, height)
+            }
+            Err(e) => {
+                eprintln!("renderer failure: {e:?}");
+                self.status = format!("renderer failure: {e:?}");
+                let page = internal_page(
+                    "This page crashed",
+                    "The renderer process stopped. Other windows are not affected.",
+                );
+                self.render_internal(&page, width, height)
+            }
+        }
+    }
+
     fn viewport(&self, ww: u32, wh: u32, scroll: u32) -> Vec<u8> {
         let mut out = vec![255u8; (ww * wh * 4) as usize];
         let cw = ww.min(self.w) as usize;
@@ -63,6 +150,9 @@ impl Page {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--type=renderer") {
+        aeris_content::renderer_main();
+    }
     let (smoke, file) = match args.as_slice() {
         [f] => (false, f.clone()),
         [s, f] if s == "--smoke" => (true, f.clone()),
@@ -90,13 +180,6 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let doc = match aeris_dom::parse(&src, aeris_html::Limits::default()) {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("error: {e:?}");
-            return ExitCode::from(3);
-        }
-    };
     let fonts = match aeris_text::SystemFonts::load() {
         Ok(f) => f,
         Err(e) => {
@@ -106,16 +189,20 @@ fn main() -> ExitCode {
     };
     let (mut ww, mut wh) = (800u32, 600u32);
     let mut page = Page {
-        doc,
+        src,
         fonts,
+        host: None,
+        epoch: 0,
         rgba: vec![],
         w: 0,
         h: 0,
+        status: String::new(),
     };
     if let Err(e) = page.render(ww, wh) {
         eprintln!("error: {e}");
         return ExitCode::from(3);
     }
+    eprintln!("{}", page.status);
     let name = std::path::Path::new(&file)
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
@@ -139,6 +226,7 @@ fn main() -> ExitCode {
         };
         let max_scroll = page.h.saturating_sub(wh);
         let mut redraw = false;
+        let mut rerender = false;
         match ev {
             Event::Close | Event::Key(Key::Escape) | Event::Key(Key::Q) => {
                 return ExitCode::SUCCESS
@@ -146,13 +234,9 @@ fn main() -> ExitCode {
             Event::Expose => redraw = true,
             Event::Resized { width, height } => {
                 (ww, wh) = (width.max(1), height.max(1));
-                if let Err(e) = page.render(ww, wh) {
-                    eprintln!("error: {e}");
-                    return ExitCode::from(3);
-                }
-                scroll = scroll.min(page.h.saturating_sub(wh));
-                redraw = true;
+                rerender = true;
             }
+            Event::Key(Key::R) => rerender = true,
             Event::Scroll { down: true } | Event::Key(Key::Down) => {
                 scroll = (scroll + step).min(max_scroll);
                 redraw = true;
@@ -179,6 +263,14 @@ fn main() -> ExitCode {
             }
             Event::Key(_) => {}
         }
+        if rerender {
+            if let Err(e) = page.render(ww, wh) {
+                eprintln!("error: {e}");
+                return ExitCode::from(3);
+            }
+            scroll = scroll.min(page.h.saturating_sub(wh));
+            redraw = true;
+        }
         if redraw {
             let img = page.viewport(ww, wh, scroll);
             if let Err(e) = win.present(&img, ww, wh) {
@@ -186,13 +278,14 @@ fn main() -> ExitCode {
                 return ExitCode::from(5);
             }
             if smoke {
-                return smoke_check(&mut win, &img, ww, wh);
+                println!("smoke: {}", page.status);
+                return smoke_check(&mut win, &img, ww, wh, &page.status);
             }
         }
     }
 }
 
-fn smoke_check(win: &mut Window, img: &[u8], w: u32, h: u32) -> ExitCode {
+fn smoke_check(win: &mut Window, img: &[u8], w: u32, h: u32, status: &str) -> ExitCode {
     if let Err(e) = win.sync() {
         eprintln!("smoke: sync failed: {e:?}");
         return ExitCode::from(6);
@@ -217,7 +310,7 @@ fn smoke_check(win: &mut Window, img: &[u8], w: u32, h: u32) -> ExitCode {
         .filter(|p| p[..3] != img[..3])
         .count();
     println!("smoke: window {w}x{h}, pixels read {}, matching {same}/{total}, non-background pixels in frame {non_bg}", px.len());
-    if px.len() == total && same == total && non_bg > 0 {
+    if px.len() == total && same == total && non_bg > 0 && status.contains("seccomp=true") {
         println!("smoke: PASS");
         ExitCode::SUCCESS
     } else {

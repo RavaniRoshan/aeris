@@ -21,7 +21,10 @@ Status values: DONE (evidence in logs), IN-PROGRESS, TODO, BLOCKED(reason). "Lau
 | G-M3c | Builtins subset + standalone shell | M3 | DONE (subset) |
 | G-M3d | Test262 harness with published denominator | M3 | BLOCKED (network) |
 | G-M3e | Classes, destructuring, spread, iterators, generators, Promise/jobs, RegExp, Symbol, Map/Set | M3/M10 | TODO |
-| G-M4 | Processes, IPC, sandbox per OS | M4 | TODO |
+| G-M4a | Linux renderer sandbox + adversarial tests | M4 | DONE (Linux x86_64) |
+| G-M4b | Brokered fonts | M4 | DONE |
+| G-M4c | Typed IPC, renderer process, crash isolation, desktop integration | M4 | DONE (Linux) |
+| G-M4d | Windows/macOS sandboxes, GPU/utility processes, async IPC | M4 | TODO (no Windows/macOS machine here) |
 | G-M5 | Web bindings, event loop | M5 | TODO |
 | G-M6 | Network, TLS, security policy, online gate | M6 | TODO (online stays disabled) |
 | G-M7..M11 | Desktop alpha ... beta | | TODO |

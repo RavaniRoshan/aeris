@@ -1,0 +1,774 @@
+//! Typed, bounded browser <-> renderer protocol (ADR 0006).
+//!
+//! Framing: little-endian u32 length + payload, payload <= MAX_MESSAGE. Decoding never trusts a
+//! length beyond the remaining bytes, rejects unknown tags and invalid UTF-8, and is total (no
+//! panics). The browser additionally validates display lists semantically (`validate_frame`).
+#![forbid(unsafe_code)]
+
+use aeris_layout::{DisplayList, Glyph, Item, Rgba};
+use aeris_text::{FaceInfo, FontCatalog};
+use std::io::{Read, Write};
+
+pub const PROTOCOL_VERSION: u32 = 1;
+pub const MAX_MESSAGE: usize = 64 << 20;
+pub const MAX_ITEMS: usize = 2_000_000;
+pub const MAX_GLYPHS: usize = 8_000_000;
+pub const MAX_COORD: f32 = 1.0e7;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IpcError {
+    Io(std::io::ErrorKind),
+    Closed,
+    TooLarge(usize),
+    Malformed(&'static str),
+    Invalid(String),
+}
+
+impl From<std::io::Error> for IpcError {
+    fn from(e: std::io::Error) -> Self {
+        if e.kind() == std::io::ErrorKind::UnexpectedEof {
+            IpcError::Closed
+        } else {
+            IpcError::Io(e.kind())
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DocId(pub u64);
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ToRenderer {
+    Init {
+        version: u32,
+        catalog: FontCatalog,
+    },
+    Load {
+        doc: DocId,
+        epoch: u32,
+        width: u32,
+        height: u32,
+        html: String,
+    },
+    FontData {
+        face: u32,
+        file_index: u32,
+        data: Vec<u8>,
+    },
+    FontMissing {
+        face: u32,
+    },
+    FallbackReply {
+        ch: u32,
+        face: Option<u32>,
+    },
+    /// Test hook: renderer attempts to read /etc/passwd and reports the result.
+    Probe,
+    /// Test hook: renderer panics (crash isolation tests).
+    CrashForTesting,
+    Shutdown,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ToBrowser {
+    Ready {
+        version: u32,
+        pid: u32,
+        seccomp: bool,
+        namespaces: bool,
+    },
+    NeedFont {
+        face: u32,
+    },
+    NeedFallback {
+        ch: u32,
+    },
+    Frame {
+        doc: DocId,
+        epoch: u32,
+        list: DisplayList,
+        unsupported: Vec<String>,
+    },
+    LoadError {
+        doc: DocId,
+        epoch: u32,
+        message: String,
+    },
+    ProbeResult {
+        file_read_allowed: bool,
+    },
+}
+
+// ---------- codec ----------
+
+#[derive(Default)]
+pub struct Enc(pub Vec<u8>);
+impl Enc {
+    fn u8(&mut self, v: u8) {
+        self.0.push(v)
+    }
+    fn u16(&mut self, v: u16) {
+        self.0.extend_from_slice(&v.to_le_bytes())
+    }
+    fn u32(&mut self, v: u32) {
+        self.0.extend_from_slice(&v.to_le_bytes())
+    }
+    fn u64(&mut self, v: u64) {
+        self.0.extend_from_slice(&v.to_le_bytes())
+    }
+    fn f32(&mut self, v: f32) {
+        self.u32(v.to_bits())
+    }
+    fn bool(&mut self, v: bool) {
+        self.u8(v as u8)
+    }
+    fn bytes(&mut self, b: &[u8]) {
+        self.u32(b.len() as u32);
+        self.0.extend_from_slice(b);
+    }
+    fn str(&mut self, s: &str) {
+        self.bytes(s.as_bytes())
+    }
+    fn rgba(&mut self, c: Rgba) {
+        self.0.extend_from_slice(&[c.0, c.1, c.2, c.3]);
+    }
+}
+
+pub struct Dec<'a> {
+    b: &'a [u8],
+    i: usize,
+}
+type D<T> = Result<T, IpcError>;
+impl<'a> Dec<'a> {
+    pub fn new(b: &'a [u8]) -> Self {
+        Dec { b, i: 0 }
+    }
+    fn take(&mut self, n: usize) -> D<&'a [u8]> {
+        if self.b.len() - self.i < n {
+            return Err(IpcError::Malformed("truncated"));
+        }
+        let s = &self.b[self.i..self.i + n];
+        self.i += n;
+        Ok(s)
+    }
+    fn u8(&mut self) -> D<u8> {
+        Ok(self.take(1)?[0])
+    }
+    fn u16(&mut self) -> D<u16> {
+        Ok(u16::from_le_bytes(self.take(2)?.try_into().unwrap()))
+    }
+    fn u32(&mut self) -> D<u32> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+    fn u64(&mut self) -> D<u64> {
+        Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+    }
+    fn f32(&mut self) -> D<f32> {
+        Ok(f32::from_bits(self.u32()?))
+    }
+    fn bool(&mut self) -> D<bool> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(IpcError::Malformed("bool")),
+        }
+    }
+    fn bytes(&mut self) -> D<Vec<u8>> {
+        let n = self.u32()? as usize;
+        Ok(self.take(n)?.to_vec())
+    }
+    fn str(&mut self) -> D<String> {
+        String::from_utf8(self.bytes()?).map_err(|_| IpcError::Malformed("utf-8"))
+    }
+    fn rgba(&mut self) -> D<Rgba> {
+        let b = self.take(4)?;
+        Ok(Rgba(b[0], b[1], b[2], b[3]))
+    }
+    /// Element count, bounded by the bytes that remain (each element needs >= `min_size` bytes).
+    fn count(&mut self, min_size: usize, max: usize) -> D<usize> {
+        let n = self.u32()? as usize;
+        if n > max || n.saturating_mul(min_size) > self.b.len() - self.i {
+            return Err(IpcError::Malformed("count"));
+        }
+        Ok(n)
+    }
+    fn end(&self) -> D<()> {
+        if self.i != self.b.len() {
+            return Err(IpcError::Malformed("trailing bytes"));
+        }
+        Ok(())
+    }
+}
+
+fn enc_catalog(e: &mut Enc, c: &FontCatalog) {
+    e.str(&c.serif);
+    e.str(&c.sans_serif);
+    e.str(&c.monospace);
+    e.u32(c.faces.len() as u32);
+    for f in &c.faces {
+        e.u32(f.families.len() as u32);
+        for n in &f.families {
+            e.str(n);
+        }
+        e.u16(f.weight);
+        e.bool(f.italic);
+    }
+}
+
+fn dec_catalog(d: &mut Dec) -> D<FontCatalog> {
+    let (serif, sans_serif, monospace) = (d.str()?, d.str()?, d.str()?);
+    let n = d.count(7, 100_000)?;
+    let mut faces = Vec::with_capacity(n);
+    for _ in 0..n {
+        let k = d.count(4, 64)?;
+        let mut families = Vec::with_capacity(k);
+        for _ in 0..k {
+            families.push(d.str()?);
+        }
+        faces.push(FaceInfo {
+            families,
+            weight: d.u16()?,
+            italic: d.bool()?,
+        });
+    }
+    Ok(FontCatalog {
+        faces,
+        serif,
+        sans_serif,
+        monospace,
+    })
+}
+
+fn enc_list(e: &mut Enc, l: &DisplayList) {
+    e.f32(l.width);
+    e.f32(l.height);
+    e.rgba(l.background);
+    e.u32(l.items.len() as u32);
+    for it in &l.items {
+        match it {
+            Item::Rect { x, y, w, h, color } => {
+                e.u8(0);
+                for v in [x, y, w, h] {
+                    e.f32(*v);
+                }
+                e.rgba(*color);
+            }
+            Item::Glyphs {
+                x,
+                y,
+                size,
+                color,
+                glyphs,
+            } => {
+                e.u8(1);
+                e.f32(*x);
+                e.f32(*y);
+                e.f32(*size);
+                e.rgba(*color);
+                e.u32(glyphs.len() as u32);
+                for g in glyphs {
+                    e.u32(g.font);
+                    e.u16(g.id);
+                    e.f32(g.x);
+                    e.f32(g.y);
+                }
+            }
+        }
+    }
+}
+
+fn dec_list(d: &mut Dec) -> D<DisplayList> {
+    let (width, height, background) = (d.f32()?, d.f32()?, d.rgba()?);
+    let n = d.count(21, MAX_ITEMS)?;
+    let mut items = Vec::with_capacity(n);
+    let mut total = 0usize;
+    for _ in 0..n {
+        items.push(match d.u8()? {
+            0 => Item::Rect {
+                x: d.f32()?,
+                y: d.f32()?,
+                w: d.f32()?,
+                h: d.f32()?,
+                color: d.rgba()?,
+            },
+            1 => {
+                let (x, y, size, color) = (d.f32()?, d.f32()?, d.f32()?, d.rgba()?);
+                let k = d.count(14, MAX_GLYPHS)?;
+                total += k;
+                if total > MAX_GLYPHS {
+                    return Err(IpcError::Malformed("too many glyphs"));
+                }
+                let mut glyphs = Vec::with_capacity(k);
+                for _ in 0..k {
+                    glyphs.push(Glyph {
+                        font: d.u32()?,
+                        id: d.u16()?,
+                        x: d.f32()?,
+                        y: d.f32()?,
+                    });
+                }
+                Item::Glyphs {
+                    x,
+                    y,
+                    size,
+                    color,
+                    glyphs,
+                }
+            }
+            _ => return Err(IpcError::Malformed("item tag")),
+        });
+    }
+    Ok(DisplayList {
+        width,
+        height,
+        background,
+        items,
+    })
+}
+
+impl ToRenderer {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut e = Enc::default();
+        match self {
+            ToRenderer::Init { version, catalog } => {
+                e.u8(1);
+                e.u32(*version);
+                enc_catalog(&mut e, catalog);
+            }
+            ToRenderer::Load {
+                doc,
+                epoch,
+                width,
+                height,
+                html,
+            } => {
+                e.u8(2);
+                e.u64(doc.0);
+                e.u32(*epoch);
+                e.u32(*width);
+                e.u32(*height);
+                e.str(html);
+            }
+            ToRenderer::FontData {
+                face,
+                file_index,
+                data,
+            } => {
+                e.u8(3);
+                e.u32(*face);
+                e.u32(*file_index);
+                e.bytes(data);
+            }
+            ToRenderer::FontMissing { face } => {
+                e.u8(4);
+                e.u32(*face);
+            }
+            ToRenderer::FallbackReply { ch, face } => {
+                e.u8(5);
+                e.u32(*ch);
+                e.bool(face.is_some());
+                e.u32(face.unwrap_or(0));
+            }
+            ToRenderer::Probe => e.u8(6),
+            ToRenderer::CrashForTesting => e.u8(7),
+            ToRenderer::Shutdown => e.u8(8),
+        }
+        e.0
+    }
+    pub fn decode(b: &[u8]) -> D<Self> {
+        let mut d = Dec::new(b);
+        let m = match d.u8()? {
+            1 => ToRenderer::Init {
+                version: d.u32()?,
+                catalog: dec_catalog(&mut d)?,
+            },
+            2 => ToRenderer::Load {
+                doc: DocId(d.u64()?),
+                epoch: d.u32()?,
+                width: d.u32()?,
+                height: d.u32()?,
+                html: d.str()?,
+            },
+            3 => ToRenderer::FontData {
+                face: d.u32()?,
+                file_index: d.u32()?,
+                data: d.bytes()?,
+            },
+            4 => ToRenderer::FontMissing { face: d.u32()? },
+            5 => {
+                let ch = d.u32()?;
+                let some = d.bool()?;
+                let f = d.u32()?;
+                ToRenderer::FallbackReply {
+                    ch,
+                    face: some.then_some(f),
+                }
+            }
+            6 => ToRenderer::Probe,
+            7 => ToRenderer::CrashForTesting,
+            8 => ToRenderer::Shutdown,
+            _ => return Err(IpcError::Malformed("message tag")),
+        };
+        d.end()?;
+        Ok(m)
+    }
+}
+
+impl ToBrowser {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut e = Enc::default();
+        match self {
+            ToBrowser::Ready {
+                version,
+                pid,
+                seccomp,
+                namespaces,
+            } => {
+                e.u8(1);
+                e.u32(*version);
+                e.u32(*pid);
+                e.bool(*seccomp);
+                e.bool(*namespaces);
+            }
+            ToBrowser::NeedFont { face } => {
+                e.u8(2);
+                e.u32(*face);
+            }
+            ToBrowser::NeedFallback { ch } => {
+                e.u8(3);
+                e.u32(*ch);
+            }
+            ToBrowser::Frame {
+                doc,
+                epoch,
+                list,
+                unsupported,
+            } => {
+                e.u8(4);
+                e.u64(doc.0);
+                e.u32(*epoch);
+                enc_list(&mut e, list);
+                e.u32(unsupported.len() as u32);
+                for u in unsupported {
+                    e.str(u);
+                }
+            }
+            ToBrowser::LoadError {
+                doc,
+                epoch,
+                message,
+            } => {
+                e.u8(5);
+                e.u64(doc.0);
+                e.u32(*epoch);
+                e.str(message);
+            }
+            ToBrowser::ProbeResult { file_read_allowed } => {
+                e.u8(6);
+                e.bool(*file_read_allowed);
+            }
+        }
+        e.0
+    }
+    pub fn decode(b: &[u8]) -> D<Self> {
+        let mut d = Dec::new(b);
+        let m = match d.u8()? {
+            1 => ToBrowser::Ready {
+                version: d.u32()?,
+                pid: d.u32()?,
+                seccomp: d.bool()?,
+                namespaces: d.bool()?,
+            },
+            2 => ToBrowser::NeedFont { face: d.u32()? },
+            3 => ToBrowser::NeedFallback { ch: d.u32()? },
+            4 => {
+                let doc = DocId(d.u64()?);
+                let epoch = d.u32()?;
+                let list = dec_list(&mut d)?;
+                let n = d.count(4, 10_000)?;
+                let mut unsupported = Vec::with_capacity(n);
+                for _ in 0..n {
+                    unsupported.push(d.str()?);
+                }
+                ToBrowser::Frame {
+                    doc,
+                    epoch,
+                    list,
+                    unsupported,
+                }
+            }
+            5 => ToBrowser::LoadError {
+                doc: DocId(d.u64()?),
+                epoch: d.u32()?,
+                message: d.str()?,
+            },
+            6 => ToBrowser::ProbeResult {
+                file_read_allowed: d.bool()?,
+            },
+            _ => return Err(IpcError::Malformed("message tag")),
+        };
+        d.end()?;
+        Ok(m)
+    }
+}
+
+/// Semantic validation of a renderer-produced frame (the renderer is untrusted).
+pub fn validate_frame(list: &DisplayList, n_faces: usize, max_w: f32) -> Result<(), IpcError> {
+    let ok = |v: f32| v.is_finite() && v.abs() <= MAX_COORD;
+    if !ok(list.width)
+        || !ok(list.height)
+        || list.width < 0.0
+        || list.height < 0.0
+        || list.width > max_w
+    {
+        return Err(IpcError::Invalid("frame size".into()));
+    }
+    for it in &list.items {
+        match it {
+            Item::Rect { x, y, w, h, .. } => {
+                if ![*x, *y, *w, *h].iter().all(|v| ok(*v)) || *w < 0.0 || *h < 0.0 {
+                    return Err(IpcError::Invalid("rect".into()));
+                }
+            }
+            Item::Glyphs {
+                x, y, size, glyphs, ..
+            } => {
+                if !ok(*x) || !ok(*y) || !size.is_finite() || *size < 0.0 || *size > 10_000.0 {
+                    return Err(IpcError::Invalid("glyph run".into()));
+                }
+                for g in glyphs {
+                    if g.font as usize >= n_faces || !ok(g.x) || !ok(g.y) {
+                        return Err(IpcError::Invalid("glyph".into()));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+// ---------- framing ----------
+
+pub fn write_frame(w: &mut impl Write, payload: &[u8]) -> Result<(), IpcError> {
+    if payload.len() > MAX_MESSAGE {
+        return Err(IpcError::TooLarge(payload.len()));
+    }
+    w.write_all(&(payload.len() as u32).to_le_bytes())?;
+    w.write_all(payload)?;
+    w.flush()?;
+    Ok(())
+}
+
+pub fn read_frame(r: &mut impl Read) -> Result<Vec<u8>, IpcError> {
+    let mut len = [0u8; 4];
+    r.read_exact(&mut len)?;
+    let n = u32::from_le_bytes(len) as usize;
+    if n > MAX_MESSAGE {
+        return Err(IpcError::TooLarge(n));
+    }
+    let mut buf = vec![0u8; n];
+    r.read_exact(&mut buf)?;
+    Ok(buf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_list() -> DisplayList {
+        DisplayList {
+            width: 800.0,
+            height: 600.0,
+            background: Rgba(1, 2, 3, 4),
+            items: vec![
+                Item::Rect {
+                    x: 1.0,
+                    y: 2.0,
+                    w: 3.0,
+                    h: 4.0,
+                    color: Rgba(9, 9, 9, 255),
+                },
+                Item::Glyphs {
+                    x: 5.0,
+                    y: 6.0,
+                    size: 16.0,
+                    color: Rgba(0, 0, 0, 255),
+                    glyphs: vec![Glyph {
+                        font: 1,
+                        id: 42,
+                        x: 0.5,
+                        y: 0.0,
+                    }],
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn roundtrip_all_messages() {
+        let cat = FontCatalog {
+            faces: vec![FaceInfo {
+                families: vec!["A".into()],
+                weight: 400,
+                italic: false,
+            }],
+            serif: "A".into(),
+            sans_serif: "A".into(),
+            monospace: "A".into(),
+        };
+        let to_r = [
+            ToRenderer::Init {
+                version: 1,
+                catalog: cat,
+            },
+            ToRenderer::Load {
+                doc: DocId(7),
+                epoch: 3,
+                width: 800,
+                height: 600,
+                html: "<p>é</p>".into(),
+            },
+            ToRenderer::FontData {
+                face: 2,
+                file_index: 0,
+                data: vec![1, 2, 3],
+            },
+            ToRenderer::FontMissing { face: 9 },
+            ToRenderer::FallbackReply {
+                ch: 0x4e2d,
+                face: Some(4),
+            },
+            ToRenderer::FallbackReply { ch: 1, face: None },
+            ToRenderer::Probe,
+            ToRenderer::CrashForTesting,
+            ToRenderer::Shutdown,
+        ];
+        for m in to_r {
+            assert_eq!(ToRenderer::decode(&m.encode()).unwrap(), m);
+        }
+        let to_b = [
+            ToBrowser::Ready {
+                version: 1,
+                pid: 5,
+                seccomp: true,
+                namespaces: false,
+            },
+            ToBrowser::NeedFont { face: 3 },
+            ToBrowser::NeedFallback { ch: 65 },
+            ToBrowser::Frame {
+                doc: DocId(1),
+                epoch: 2,
+                list: sample_list(),
+                unsupported: vec!["x".into()],
+            },
+            ToBrowser::LoadError {
+                doc: DocId(1),
+                epoch: 2,
+                message: "m".into(),
+            },
+            ToBrowser::ProbeResult {
+                file_read_allowed: false,
+            },
+        ];
+        for m in to_b {
+            assert_eq!(ToBrowser::decode(&m.encode()).unwrap(), m);
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_input() {
+        assert_eq!(
+            ToBrowser::decode(&[]),
+            Err(IpcError::Malformed("truncated"))
+        );
+        assert_eq!(
+            ToBrowser::decode(&[99]),
+            Err(IpcError::Malformed("message tag"))
+        );
+        assert_eq!(
+            ToBrowser::decode(&[2, 1, 0, 0, 0, 0]),
+            Err(IpcError::Malformed("trailing bytes"))
+        );
+        assert_eq!(
+            ToBrowser::decode(&[1, 1, 0, 0, 0, 1, 0, 0, 0, 2, 0]),
+            Err(IpcError::Malformed("bool"))
+        );
+        // A huge claimed item count must not allocate or read past the end.
+        let mut b = vec![4u8];
+        b.extend_from_slice(&1u64.to_le_bytes());
+        b.extend_from_slice(&1u32.to_le_bytes());
+        b.extend_from_slice(&[0; 12]);
+        b.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(ToBrowser::decode(&b), Err(IpcError::Malformed("count")));
+        // Invalid UTF-8 string.
+        let mut b = vec![5u8];
+        b.extend_from_slice(&[0; 12]);
+        b.extend_from_slice(&2u32.to_le_bytes());
+        b.extend_from_slice(&[0xff, 0xfe]);
+        assert_eq!(ToBrowser::decode(&b), Err(IpcError::Malformed("utf-8")));
+        // Every prefix of a valid message is rejected without panicking.
+        let full = ToBrowser::Frame {
+            doc: DocId(1),
+            epoch: 2,
+            list: sample_list(),
+            unsupported: vec![],
+        }
+        .encode();
+        for n in 0..full.len() {
+            assert!(ToBrowser::decode(&full[..n]).is_err());
+        }
+    }
+
+    #[test]
+    fn decoder_never_panics_on_random_bytes() {
+        let mut x: u64 = 0x1234_5678;
+        for _ in 0..20_000 {
+            let len = (x % 64) as usize;
+            let mut b = vec![];
+            for _ in 0..len {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                b.push((x & 0xff) as u8);
+            }
+            let _ = ToBrowser::decode(&b);
+            let _ = ToRenderer::decode(&b);
+            x = x.wrapping_add(1);
+        }
+    }
+
+    #[test]
+    fn semantic_validation() {
+        assert!(validate_frame(&sample_list(), 2, 16384.0).is_ok());
+        assert!(validate_frame(&sample_list(), 1, 16384.0).is_err()); // font index out of range
+        let mut l = sample_list();
+        l.items.push(Item::Rect {
+            x: f32::NAN,
+            y: 0.0,
+            w: 1.0,
+            h: 1.0,
+            color: Rgba(0, 0, 0, 0),
+        });
+        assert!(validate_frame(&l, 2, 16384.0).is_err());
+        let mut l = sample_list();
+        l.width = 1e9;
+        assert!(validate_frame(&l, 2, 16384.0).is_err());
+    }
+
+    #[test]
+    fn framing_limits() {
+        let mut buf = vec![];
+        write_frame(&mut buf, b"abc").unwrap();
+        assert_eq!(read_frame(&mut &buf[..]).unwrap(), b"abc");
+        let mut big = (MAX_MESSAGE as u32 + 1).to_le_bytes().to_vec();
+        big.extend_from_slice(b"x");
+        assert_eq!(
+            read_frame(&mut &big[..]),
+            Err(IpcError::TooLarge(MAX_MESSAGE + 1))
+        );
+        assert_eq!(
+            read_frame(&mut &b"\x05\x00\x00\x00ab"[..]),
+            Err(IpcError::Closed)
+        );
+    }
+}

@@ -1,0 +1,9 @@
+[package]
+name = "aeris-ipc"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+aeris-layout = { path = "../layout" }
+aeris-text = { path = "../text" }

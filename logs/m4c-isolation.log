@@ -1,0 +1,30 @@
+   Compiling aeris-sandbox v0.0.1 (/home/shiva/Rustanium/crates/sandbox)
+   Compiling aeris-content v0.0.1 (/home/shiva/Rustanium/crates/content)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.11s
+     Running unittests src/lib.rs (target/debug/deps/aeris_content-064c22592b9da6bd)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/renderer.rs (target/debug/deps/aeris_renderer-c77585f5ae62b195)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/isolation.rs (target/debug/deps/isolation-6e8f5c4715bdbcc5)
+
+running 3 tests
+test unsupported_content_reports_load_error ... ok
+test sandboxed_renderer_renders_with_brokered_fonts ... ok
+test crash_is_contained_to_one_renderer ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.26s
+
+   Doc-tests aeris_content
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

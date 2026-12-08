@@ -19,10 +19,13 @@ This is a local, offline prototype. It is **not** a browser for real websites an
 | aeris-css | 7 | 7 pass |
 | aeris-style | 7 | 7 pass |
 | aeris-layout | 11 | 11 pass |
-| aeris-text | 2 | 2 pass (needs at least one system font; fails, not skips, without one) |
+| aeris-text | 3 | 3 pass (needs at least one system font; fails, not skips, without one) |
 | aeris-raster | 2 | 2 pass |
 | aeris-js | 23 | 23 pass (every VM test also re-run in GC stress mode: collection every 7 instructions, identical output required) |
-| **total** | **76** | **76 pass, 0 fail, 0 ignored** |
+| aeris-sandbox | 2 | 2 pass (adversarial probe + control run, Linux x86_64) |
+| aeris-ipc | 5 | 5 pass |
+| aeris-content | 3 | 3 pass (real sandboxed renderer processes) |
+| **total** | **87** | **87 pass, 0 fail, 0 ignored** |
 
 Upstream suites: html5lib 0/N, WPT 0/N, Test262 0/N (not run; network blocked). **No conformance or compatibility claim is made.**
 
@@ -52,6 +55,14 @@ Upstream suites: html5lib 0/N, WPT 0/N, Test262 0/N (not run; network blocked). 
 - Local micro-benchmarks (release, this machine only, not compared with other engines): fib(25) 0.10 s; 300k-object allocation loop 0.61 s (`logs/m3-bench-local.log`).
 - GC verification: stress mode plus mutation runs (removing closure-env marking or temp roots makes tests fail with stale-reference panics) in `logs/m3b-gc-mutation.log`.
 
+**M4 processes and sandbox (Linux x86_64 only)**
+- `aeris-sandbox` (ADR 0005): user+network namespaces (optional layer), RLIMIT_FSIZE/CORE=0, no_new_privs, seccomp-BPF allowlist (EPERM default, kill on wrong arch/x32, kill/tgkill only to self). Fail closed. Probe evidence: reading files, creating files, listing directories, TCP/UDP/Unix sockets, spawning processes and threads are denied; control run shows they succeed unsandboxed (`logs/m4a-sandbox.log`). Not probed: ptrace, setuid, executable mmap.
+- `aeris-ipc` (ADR 0006): framed, bounded, total decoder; browser-side frame validation.
+- `aeris-content`: renderer process main (sandbox before input; fonts brokered by face index) and `RendererHost` (spawn, handshake requiring seccomp, font service, stale-frame rejection, 20 s timeout, crash detection).
+- Desktop now runs page content in a sandboxed renderer (`aeris-desktop --type=renderer`), rasterizes in the browser process, shows a compiled-in crash/unsupported page, R reloads (respawning a dead renderer). Smoke: 480000/480000 pixels, status `seccomp=true namespaces=true` (`logs/m4-desktop-smoke.log`).
+- Bug found by the acceptance run and fixed: renderers inherited the browser's stderr; when stderr was a regular file, RLIMIT_FSIZE=0 killed the renderer with SIGXFSZ on its first diagnostic write (`logs/acceptance-20261208T155940Z/tests.log`). Renderer stderr is now a pipe drained by a bounded forwarder (200 lines x 300 bytes).
+- Gaps: Windows/macOS sandboxes not implemented (renderer refuses to run there), no GPU/utility/network processes, synchronous IPC on the UI thread, no site assignment, per-renderer font copies, no independent audit.
+
 **aeris-platform / aeris-desktop** (`crates/platform`, `apps/aeris-desktop`): minimal safe-Rust X11 client (no auth cookies, 24-bit TrueColor only), window with title, scrolling (wheel, arrows, PgUp/PgDn, Home/End, Space), re-layout on resize, Esc/q/close to quit. Smoke: `aeris-desktop --smoke` reads the window back with GetImage; result 480000/480000 pixels match (`logs/m0-desktop-smoke.log`). No HiDPI, IME, clipboard, accessibility, Wayland, Windows or macOS.
 
 **aeris-headless** CLI: `tokens`, `dom`, `layout`, `render <file> <out.png>`; local files only, 16 MB input cap, unsupported features printed to stderr. Evidence: `logs/m2-render.log`, `artifacts/m2-render.png` (visually checked).
@@ -61,7 +72,7 @@ Upstream suites: html5lib 0/N, WPT 0/N, Test262 0/N (not run; network blocked). 
 - CSS: at-rules (@media, @import, @font-face, ...), pseudo-elements, functional pseudo-classes, attribute operators other than `=`, namespaces, custom properties, `font` shorthand, background images, external stylesheets (`<link rel=stylesheet>`).
 - Layout: floats, positioning, flex, grid, tables, inline-block (laid out as block, reported), list markers, replaced elements (img, video, canvas, iframe, form controls), inline box margins/borders/padding, percentage heights, min/max sizes, overflow/scrolling, transforms, bidi reordering, UAX #14 line breaking (spaces only), justify, vertical writing modes, non-solid border styles (painted solid, reported).
 - Paint: tree-order painting equals CSS 2.2 Appendix E only for non-overlapping normal flow; underline offset/thickness approximated.
-- Not started: JavaScript in the browser (bindings, event loop: M5), IPC, processes, sandbox (M4), network (M6), storage, resource governor (M9), browser UI (tabs, address bar: M7).
+- Not started: JavaScript in the browser (bindings, event loop: M5), network (M6), storage, resource governor (M9), browser UI (tabs, address bar: M7), GPU process.
 
 ## Checks
 | Check | Result | Log |
@@ -75,7 +86,7 @@ Upstream suites: html5lib 0/N, WPT 0/N, Test262 0/N (not run; network blocked). 
 | cargo audit/deny, fuzzing, Miri, CI, sandbox tests | **not run** (tools not installed / network) | - |
 
 ## Security notes
-No network code exists. Inputs: local files only, size-capped; parser, tokenizer, tree depth and raster sizes bounded. Fonts read from system font directories only. All crates `#![forbid(unsafe_code)]`; third-party unsafe exists inside tiny-skia/fontdb deps (ADR 0003).
+No network code exists. Inputs: local files only, size-capped; parser, tokenizer, tree depth and raster sizes bounded. In the desktop app, page HTML is processed only inside the seccomp-sandboxed renderer; the browser process parses only IPC messages and compiled-in internal pages. Fonts read from system font directories only. All crates `#![forbid(unsafe_code)]` except `aeris-sandbox`, whose only unsafe code is `src/sys.rs` (prctl/seccomp/unshare/setrlimit FFI, ADR 0005); third-party unsafe exists inside tiny-skia/fontdb/libc (ADR 0003).
 
 ## Release blockers
 All section 8 gates. No license chosen (owner decision). No platform except Linux/WSL2 tested.

@@ -1,0 +1,4 @@
+renderer pid=37742 seccomp=true namespaces=true
+smoke: renderer pid=37742 seccomp=true namespaces=true
+smoke: window 800x600, pixels read 480000, matching 480000/480000, non-background pixels in frame 96458
+smoke: PASS

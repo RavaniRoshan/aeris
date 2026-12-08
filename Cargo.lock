@@ -9,6 +9,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "aeris-content"
+version = "0.0.1"
+dependencies = [
+ "aeris-dom",
+ "aeris-html",
+ "aeris-ipc",
+ "aeris-layout",
+ "aeris-sandbox",
+ "aeris-style",
+ "aeris-text",
+]
+
+[[package]]
 name = "aeris-css"
 version = "0.0.1"
 
@@ -16,8 +29,10 @@ version = "0.0.1"
 name = "aeris-desktop"
 version = "0.0.1"
 dependencies = [
+ "aeris-content",
  "aeris-dom",
  "aeris-html",
+ "aeris-ipc",
  "aeris-layout",
  "aeris-platform",
  "aeris-raster",
@@ -47,6 +62,14 @@ dependencies = [
 [[package]]
 name = "aeris-html"
 version = "0.0.1"
+
+[[package]]
+name = "aeris-ipc"
+version = "0.0.1"
+dependencies = [
+ "aeris-layout",
+ "aeris-text",
+]
 
 [[package]]
 name = "aeris-js"

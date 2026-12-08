@@ -363,6 +363,7 @@ impl Window {
                 0xff57 => Key::End,
                 0x20 => Key::Space,
                 0x71 | 0x51 => Key::Q,
+                0x72 | 0x52 => Key::R,
                 k => Key::Other(k),
             })),
             4 => match p[1] {

@@ -1,0 +1,18 @@
+[package]
+name = "aeris-content"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+aeris-html = { path = "../html" }
+aeris-dom = { path = "../dom" }
+aeris-style = { path = "../style" }
+aeris-layout = { path = "../layout" }
+aeris-text = { path = "../text" }
+aeris-ipc = { path = "../ipc" }
+aeris-sandbox = { path = "../sandbox" }
+
+[[bin]]
+name = "aeris-renderer"
+path = "src/bin/renderer.rs"
