@@ -217,7 +217,8 @@ pub enum Op {
 #[derive(Debug)]
 pub struct Code {
     pub ops: Vec<Op>,
-    pub consts: Vec<JsStr>,
+        /// String constants, shared (Rc) so loading one is a reference-count bump.
+    pub consts: Vec<Rc<[u16]>>,
     pub nums: Vec<f64>,
     pub functions: Vec<Rc<FuncCode>>,
     pub lines: Vec<u32>,
@@ -538,11 +539,11 @@ impl Compiler {
         self.konst16(s16(s))
     }
     fn konst16(&mut self, s: JsStr) -> u32 {
-        let consts = &mut self.f().code.consts;
-        if let Some(i) = consts.iter().position(|c| *c == s) {
+                let consts = &mut self.f().code.consts;
+        if let Some(i) = consts.iter().position(|c| **c == *s) {
             return i as u32;
         }
-        consts.push(s);
+                consts.push(s.into());
         (consts.len() - 1) as u32
     }
     fn num(&mut self, n: f64) -> u32 {
