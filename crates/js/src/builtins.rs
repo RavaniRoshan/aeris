@@ -518,7 +518,7 @@ fn object_ctor(vm: &mut Vm, _t: Value, a: &[Value]) -> Result<Value, Abrupt> {
     match arg(a, 0) {
         Value::Undefined | Value::Null => Ok(Value::Obj(vm.new_object())),
         Value::Obj(o) => Ok(Value::Obj(o)),
-        _ => throw!(vm, TypeError, "unsupported: primitive wrapper objects"),
+        v => Ok(Value::Obj(vm.to_object(&v)?)),
     }
 }
 
@@ -1551,6 +1551,23 @@ fn install_math(vm: &mut Vm) {
 }
 
 // ---------- JSON ----------
+
+/// JSON.parse's text parsing step (25.5.1 steps 1-8), without reviver handling.
+pub(crate) fn json_parse_text(vm: &mut Vm, s: &[u16]) -> Result<Value, Abrupt> {
+    let mut p = JsonP { s, i: 0 };
+    p.ws();
+    let v = json_value(vm, &mut p, 0)?;
+    p.ws();
+    if p.i != s.len() {
+        throw!(
+            vm,
+            SyntaxError,
+            "Unexpected token in JSON at position {}",
+            p.i
+        );
+    }
+    Ok(v)
+}
 
 fn install_json(vm: &mut Vm) {
     let j = vm.new_object();

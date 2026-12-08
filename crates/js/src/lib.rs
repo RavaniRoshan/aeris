@@ -5,8 +5,10 @@
 pub mod ast;
 mod builtins;
 pub mod builtins_array;
+pub mod builtins_collections;
 mod builtins_core;
 mod builtins_gen;
+mod builtins_json;
 pub mod builtins_promise;
 pub mod builtins_regexp;
 pub mod compiler;

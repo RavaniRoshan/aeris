@@ -522,3 +522,60 @@ SyntaxError"#
         "true true"
     );
 }
+
+#[test]
+fn keyed_collections_json_uri() {
+    let src = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/data/collections.js"
+    ))
+    .unwrap();
+    let expected = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/data/collections.out"
+    ))
+    .unwrap();
+    assert_eq!(run(&src), expected.trim_end());
+}
+
+#[test]
+fn weak_collections_are_ephemerons() {
+    let mut vm = crate::vm::Vm::new(Limits::default());
+    let o = crate::eval_in(
+        &mut vm,
+        "var wm = new WeakMap(); var keep = {}; wm.set(keep, {v: 1}); (function () { for (var i = 0; i < 100; i++) wm.set({}, {big: i}) })();
+         var log = []; var fr = new FinalizationRegistry(h => log.push(h)); (function () { fr.register({}, 'gone') })();
+         var wr = new WeakRef(keep); var dead = new WeakRef({});",
+    );
+    assert_eq!(o, Outcome::Normal);
+    vm.clear_kept_objects();
+    vm.collect_garbage();
+    let o = crate::eval_in(
+        &mut vm,
+        "if (!wm.has(keep) || wm.get(keep).v !== 1) throw 'kept entry lost';
+         if (wr.deref() !== keep) throw 'live WeakRef cleared';
+         if (dead.deref() !== undefined) throw 'dead WeakRef kept';
+",
+    );
+    assert_eq!(o, Outcome::Normal);
+    // The cleanup job queued by the collection ran during the previous script's job drain.
+    let o = crate::eval_in(
+        &mut vm,
+        "if (log.join() !== 'gone') throw 'cleanup not run: ' + log.join()",
+    );
+    assert_eq!(o, Outcome::Normal);
+    // Dead WeakMap entries are dropped: only the live key remains.
+    let live_entries: usize = (0..1)
+        .map(|_| {
+            let wm = vm.get_own_global("wm");
+            match wm {
+                crate::vm::Value::Obj(w) => match &vm.heap.get(w).kind {
+                    crate::vm::Kind::WeakColl(d, _) => d.objs.len(),
+                    _ => 99,
+                },
+                _ => 99,
+            }
+        })
+        .sum();
+    assert_eq!(live_entries, 1);
+}

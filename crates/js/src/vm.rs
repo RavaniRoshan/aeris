@@ -306,6 +306,20 @@ pub enum Kind {
     Promise(Box<PromiseState>),
     /// RegExp instance (22.2.3.1): [[OriginalSource]], [[OriginalFlags]], [[RegExpMatcher]].
     RegExp(Box<crate::builtins_regexp::RegExpState>),
+    /// Map (false) or Set (true) instance.
+    Coll(Box<crate::builtins_collections::MapData>, bool),
+    /// Map/Set iterator: collection, next entry index, mode (0 keys, 1 values, 2 entries).
+    CollIter {
+        coll: ObjRef,
+        pos: usize,
+        mode: u8,
+        done: bool,
+    },
+    /// WeakMap (false) / WeakSet (true): object keys are weak (ephemerons).
+    WeakColl(Box<crate::builtins_collections::WeakData>, bool),
+    /// WeakRef target (None once collected).
+    WeakRef(Option<crate::builtins_collections::WeakTarget>),
+    FinReg(Box<crate::builtins_collections::FinRegData>),
     /// %RegExpStringIteratorPrototype% instance (22.2.9).
     RegExpIter {
         rx: Value,
@@ -363,6 +377,8 @@ pub enum Job {
     },
     /// Host callback microtask (HTML queueMicrotask).
     Callback(Value),
+    /// FinalizationRegistry cleanup: callback(heldValue).
+    Cleanup(Value, Value),
 }
 
 /// How a resumed generator / async function stopped.
@@ -442,6 +458,13 @@ impl Heap {
             .as_ref()
             .expect("dangling object reference (GC invariant violated)")
     }
+    /// True if `r` still names a live object.
+    pub fn is_live(&self, r: ObjRef) -> bool {
+        self.slots
+            .get(r.idx as usize)
+            .is_some_and(|s| s.gen == r.gen && s.obj.is_some())
+    }
+
     pub fn get_mut(&mut self, r: ObjRef) -> &mut Obj {
         let s = &mut self.slots[r.idx as usize];
         assert_eq!(
@@ -566,6 +589,12 @@ pub struct Vm {
     pub regexp_proto: Option<ObjRef>,
     pub regexp_iter_proto: Option<ObjRef>,
     pub regexp_cache: HashMap<(Vec<u16>, Vec<u16>), Rc<crate::regexp::Program>>,
+    pub map_proto: Option<ObjRef>,
+    pub set_proto: Option<ObjRef>,
+    pub map_iter_proto: Option<ObjRef>,
+    pub set_iter_proto: Option<ObjRef>,
+    /// [[KeptAlive]] (9.10): WeakRef targets observed during the current job.
+    pub kept_alive: Vec<ObjRef>,
 }
 
 #[derive(Clone, Copy)]
@@ -739,6 +768,11 @@ impl Vm {
             regexp_proto: None,
             regexp_iter_proto: None,
             regexp_cache: HashMap::new(),
+            map_proto: None,
+            set_proto: None,
+            map_iter_proto: None,
+            set_iter_proto: None,
+            kept_alive: vec![],
         };
         crate::builtins::install(&mut vm);
         crate::builtins_core::install(&mut vm);
@@ -746,6 +780,8 @@ impl Vm {
         crate::builtins_gen::install(&mut vm);
         crate::builtins_promise::install(&mut vm);
         crate::builtins_regexp::install(&mut vm);
+        crate::builtins_json::install(&mut vm);
+        crate::builtins_collections::install(&mut vm);
         vm
     }
 
@@ -904,6 +940,7 @@ impl Vm {
         };
         work.extend(self.host_roots.iter().copied());
         work.extend(self.gen_stack.iter().copied());
+        work.extend(self.kept_alive.iter().copied());
         fn push_reaction(r: &Reaction, w: &mut Vec<ObjRef>) {
             for v in [&r.handler].into_iter().chain(
                 r.capability
@@ -931,6 +968,10 @@ impl Vm {
                     push_val(then, &mut work);
                 }
                 Job::Callback(f) => push_val(f, &mut work),
+                Job::Cleanup(f, h) => {
+                    push_val(f, &mut work);
+                    push_val(h, &mut work);
+                }
             }
         }
         for v in self.stack.iter().chain(self.temp_roots.iter()) {
@@ -945,89 +986,162 @@ impl Vm {
             work.extend(f.construct);
             work.extend(f.handlers.iter().map(|h| h.env));
         }
-        while let Some(r) = work.pop() {
-            let s = &mut self.heap.slots[r.idx as usize];
-            if s.mark || s.gen != r.gen {
-                continue;
+        // Ephemeron tracing: after the first pass, values of weak entries whose key is not yet
+        // marked wait in `pending` and are released when the key gets marked (linear time).
+        let mut pending: HashMap<ObjRef, Vec<ObjRef>> = HashMap::new();
+        let mut phase2 = false;
+        loop {
+            while let Some(r) = work.pop() {
+                let s = &mut self.heap.slots[r.idx as usize];
+                if s.mark || s.gen != r.gen {
+                    continue;
+                }
+                s.mark = true;
+                if phase2 {
+                    if let Some(vs) = pending.remove(&r) {
+                        work.extend(vs);
+                    }
+                    if let Some(Obj {
+                        kind: Kind::WeakColl(d, _),
+                        ..
+                    }) = &s.obj
+                    {
+                        let entries: Vec<(ObjRef, ObjRef)> = d
+                            .objs
+                            .iter()
+                            .filter_map(|(k, v)| match v {
+                                Value::Obj(vo) => Some((*k, *vo)),
+                                _ => None,
+                            })
+                            .collect();
+                        for (k, vo) in entries {
+                            let ks = &self.heap.slots[k.idx as usize];
+                            if ks.mark && ks.gen == k.gen {
+                                work.push(vo);
+                            } else {
+                                pending.entry(k).or_default().push(vo);
+                            }
+                        }
+                    }
+                }
+                let s = &self.heap.slots[r.idx as usize];
+                let o = s.obj.as_ref().unwrap();
+                work.extend(o.proto);
+                for v in o.props.values() {
+                    push_val(v, &mut work);
+                }
+                match &o.kind {
+                    Kind::Array(items) => items.iter().for_each(|v| push_val(v, &mut work)),
+                    Kind::Closure(c) => {
+                        work.push(c.env);
+                        if let Some(t) = &c.this_val {
+                            push_val(t, &mut work);
+                        }
+                        work.extend(c.home);
+                        work.extend(c.fields);
+                        if let Some(t) = &c.new_target {
+                            push_val(t, &mut work);
+                        }
+                    }
+                    Kind::Bound { target, this, args } => {
+                        work.push(*target);
+                        push_val(this, &mut work);
+                        args.iter().for_each(|v| push_val(v, &mut work));
+                    }
+                    Kind::Accessor { get, set } => {
+                        push_val(get, &mut work);
+                        push_val(set, &mut work);
+                    }
+                    Kind::Host { slots, .. } => slots.iter().for_each(|v| push_val(v, &mut work)),
+                    Kind::Iter { target, .. } => push_val(target, &mut work),
+                    Kind::IterRec {
+                        iter, next, value, ..
+                    } => {
+                        push_val(iter, &mut work);
+                        push_val(next, &mut work);
+                        push_val(value, &mut work);
+                    }
+                    Kind::ForIn { obj, .. } => push_val(obj, &mut work),
+                    Kind::Arguments { env, .. } => work.push(*env),
+                    Kind::RegExpIter { rx, .. } => push_val(rx, &mut work),
+                    Kind::Coll(d, _) => {
+                        for (k, v) in d.entries.iter().flatten() {
+                            push_val(k, &mut work);
+                            push_val(v, &mut work);
+                        }
+                    }
+                    Kind::CollIter { coll, .. } => work.push(*coll),
+                    Kind::WeakColl(d, _) => d.syms.iter().for_each(|(_, v)| push_val(v, &mut work)),
+                    Kind::FinReg(d) => {
+                        push_val(&d.cleanup, &mut work);
+                        d.cells.iter().for_each(|(_, h, _)| push_val(h, &mut work));
+                    }
+                    Kind::NativeClosure { slots, .. } => {
+                        slots.iter().for_each(|v| push_val(v, &mut work))
+                    }
+                    Kind::Promise(p) => {
+                        push_val(&p.result, &mut work);
+                        for r in p.fulfill_reactions.iter().chain(p.reject_reactions.iter()) {
+                            push_reaction(r, &mut work);
+                        }
+                    }
+                    Kind::Generator {
+                        saved: None,
+                        async_slots,
+                        ..
+                    } => async_slots.iter().for_each(|v| push_val(v, &mut work)),
+                    Kind::Generator {
+                        saved: Some(g),
+                        async_slots,
+                        ..
+                    } => {
+                        async_slots.iter().for_each(|v| push_val(v, &mut work));
+                        let f = &g.frame;
+                        work.push(f.env);
+                        push_val(&f.this, &mut work);
+                        push_val(&f.new_target, &mut work);
+                        work.extend(f.home);
+                        work.extend(f.callee);
+                        work.extend(f.construct);
+                        work.extend(f.handlers.iter().map(|h| h.env));
+                        g.stack.iter().for_each(|v| push_val(v, &mut work));
+                    }
+                    Kind::PatSrc { src, .. } => push_val(src, &mut work),
+                    Kind::Env { slots, parent } => {
+                        slots.iter().for_each(|v| push_val(v, &mut work));
+                        work.extend(*parent);
+                    }
+                    _ => {}
+                }
             }
-            s.mark = true;
-            let o = s.obj.as_ref().unwrap();
-            work.extend(o.proto);
-            for v in o.props.values() {
-                push_val(v, &mut work);
+            if phase2 {
+                break;
             }
-            match &o.kind {
-                Kind::Array(items) => items.iter().for_each(|v| push_val(v, &mut work)),
-                Kind::Closure(c) => {
-                    work.push(c.env);
-                    if let Some(t) = &c.this_val {
-                        push_val(t, &mut work);
-                    }
-                    work.extend(c.home);
-                    work.extend(c.fields);
-                    if let Some(t) = &c.new_target {
-                        push_val(t, &mut work);
-                    }
+            phase2 = true;
+            // Ephemerons: a weak collection's value is live when its key is live.
+            for idx in 0..self.heap.slots.len() {
+                let s = &self.heap.slots[idx];
+                if !s.mark {
+                    continue;
                 }
-                Kind::Bound { target, this, args } => {
-                    work.push(*target);
-                    push_val(this, &mut work);
-                    args.iter().for_each(|v| push_val(v, &mut work));
-                }
-                Kind::Accessor { get, set } => {
-                    push_val(get, &mut work);
-                    push_val(set, &mut work);
-                }
-                Kind::Host { slots, .. } => slots.iter().for_each(|v| push_val(v, &mut work)),
-                Kind::Iter { target, .. } => push_val(target, &mut work),
-                Kind::IterRec {
-                    iter, next, value, ..
-                } => {
-                    push_val(iter, &mut work);
-                    push_val(next, &mut work);
-                    push_val(value, &mut work);
-                }
-                Kind::ForIn { obj, .. } => push_val(obj, &mut work),
-                Kind::Arguments { env, .. } => work.push(*env),
-                Kind::RegExpIter { rx, .. } => push_val(rx, &mut work),
-                Kind::NativeClosure { slots, .. } => {
-                    slots.iter().for_each(|v| push_val(v, &mut work))
-                }
-                Kind::Promise(p) => {
-                    push_val(&p.result, &mut work);
-                    for r in p.fulfill_reactions.iter().chain(p.reject_reactions.iter()) {
-                        push_reaction(r, &mut work);
-                    }
-                }
-                Kind::Generator {
-                    saved: None,
-                    async_slots,
+                if let Some(Obj {
+                    kind: Kind::WeakColl(d, _),
                     ..
-                } => async_slots.iter().for_each(|v| push_val(v, &mut work)),
-                Kind::Generator {
-                    saved: Some(g),
-                    async_slots,
-                    ..
-                } => {
-                    async_slots.iter().for_each(|v| push_val(v, &mut work));
-                    let f = &g.frame;
-                    work.push(f.env);
-                    push_val(&f.this, &mut work);
-                    push_val(&f.new_target, &mut work);
-                    work.extend(f.home);
-                    work.extend(f.callee);
-                    work.extend(f.construct);
-                    work.extend(f.handlers.iter().map(|h| h.env));
-                    g.stack.iter().for_each(|v| push_val(v, &mut work));
+                }) = &s.obj
+                {
+                    for (k, v) in &d.objs {
+                        let Value::Obj(vo) = v else { continue };
+                        let ks = &self.heap.slots[k.idx as usize];
+                        if ks.mark && ks.gen == k.gen {
+                            work.push(*vo);
+                        } else {
+                            pending.entry(*k).or_default().push(*vo);
+                        }
+                    }
                 }
-                Kind::PatSrc { src, .. } => push_val(src, &mut work),
-                Kind::Env { slots, parent } => {
-                    slots.iter().for_each(|v| push_val(v, &mut work));
-                    work.extend(*parent);
-                }
-                _ => {}
             }
         }
+        self.clear_dead_weak_refs();
         let mut live = 0;
         for (i, s) in self.heap.slots.iter_mut().enumerate() {
             if s.obj.is_none() {
@@ -3736,6 +3850,66 @@ impl Vm {
         }
         self.heap.get_mut(*ob).props.define(k, v, flags);
         Ok(())
+    }
+
+    /// After marking: drop dead weak-collection entries, clear dead WeakRef targets and queue
+    /// FinalizationRegistry cleanup jobs for collected targets.
+    fn clear_dead_weak_refs(&mut self) {
+        let alive = |slots: &Vec<Slot>, r: &ObjRef| {
+            let s = &slots[r.idx as usize];
+            s.gen == r.gen && s.mark
+        };
+        let mut cleanups = vec![];
+        for idx in 0..self.heap.slots.len() {
+            if !self.heap.slots[idx].mark {
+                continue;
+            }
+            let Some(obj) = self.heap.slots[idx].obj.take() else {
+                continue;
+            };
+            let mut obj = obj;
+            match &mut obj.kind {
+                Kind::WeakColl(d, _) => d.objs.retain(|k, _| alive(&self.heap.slots, k)),
+                Kind::WeakRef(w) => {
+                    if let Some(crate::builtins_collections::WeakTarget::Obj(o)) = w {
+                        if !alive(&self.heap.slots, o) {
+                            *w = None;
+                        }
+                    }
+                }
+                Kind::FinReg(d) => {
+                    let mut keep = vec![];
+                    for (t, h, tok) in std::mem::take(&mut d.cells) {
+                        let dead = matches!(&t, crate::builtins_collections::WeakTarget::Obj(o) if !alive(&self.heap.slots, o));
+                        if dead {
+                            cleanups.push((d.cleanup.clone(), h));
+                            continue;
+                        }
+                        let tok = match tok {
+                            Some(crate::builtins_collections::WeakTarget::Obj(o))
+                                if !alive(&self.heap.slots, &o) =>
+                            {
+                                None
+                            }
+                            t => t,
+                        };
+                        keep.push((t, h, tok));
+                    }
+                    d.cells = keep;
+                }
+                _ => {}
+            }
+            self.heap.slots[idx].obj = Some(obj);
+        }
+        for (cb, h) in cleanups {
+            // The callback and held value were marked (strongly held by the registry).
+            self.jobs.push_back(Job::Cleanup(cb, h));
+        }
+    }
+
+    /// ClearKeptObjects (9.10.3).
+    pub fn clear_kept_objects(&mut self) {
+        self.kept_alive.clear();
     }
 
     /// Value of a global property installed by the realm (no getters involved).

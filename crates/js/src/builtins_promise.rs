@@ -317,7 +317,15 @@ pub fn promise_resolve(vm: &mut Vm, c: &Value, x: Value) -> Result<Value, Abrupt
 /// from a host callback job is returned; the remaining jobs stay queued for the next call.
 pub fn run_jobs(vm: &mut Vm) -> Result<(), Abrupt> {
     while let Some(job) = vm.jobs.pop_front() {
+        vm.clear_kept_objects();
         match job {
+            Job::Cleanup(f, held) => {
+                vm.temp_roots.push(f.clone());
+                vm.temp_roots.push(held.clone());
+                let r = vm.call(&f, Value::Undefined, &[held]);
+                vm.temp_roots.truncate(vm.temp_roots.len() - 2);
+                r?;
+            }
             Job::Callback(f) => {
                 vm.temp_roots.push(f.clone());
                 let r = vm.call(&f, Value::Undefined, &[]);
