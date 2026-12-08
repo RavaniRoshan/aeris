@@ -1,7 +1,7 @@
 //! Arena DOM (ADR 0002) and a tree-construction subset. See docs/implementation-status.md.
 #![forbid(unsafe_code)]
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NodeId {
     pub index: u32,
     pub generation: u32,

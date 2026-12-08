@@ -24,3 +24,12 @@ dependencies = [
 [[package]]
 name = "aeris-html"
 version = "0.0.1"
+
+[[package]]
+name = "aeris-style"
+version = "0.0.1"
+dependencies = [
+ "aeris-css",
+ "aeris-dom",
+ "aeris-html",
+]

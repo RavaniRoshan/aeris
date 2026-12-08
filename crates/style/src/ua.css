@@ -1,0 +1,28 @@
+/* Aeris UA stylesheet: subset of WHATWG HTML section 15 (Rendering). */
+[hidden], area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, script, style, template, title { display: none }
+html, address, blockquote, body, center, dialog, div, figure, figcaption, footer, form, header, hr, legend, listing, main, p, plaintext, pre, search, xmp,
+article, aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section, dir, dd, dl, dt, menu, ol, ul, details, summary, fieldset, optgroup { display: block }
+li { display: list-item }
+body { margin: 8px }
+p, blockquote, figure, listing, plaintext, pre, xmp, dl, dir, menu, ol, ul { margin-top: 1em; margin-bottom: 1em }
+blockquote, figure { margin-left: 40px; margin-right: 40px }
+dd { margin-left: 40px }
+dir, menu, ol, ul { padding-left: 40px }
+ol ul, ul ol, ul ul, ol ol { margin-top: 0; margin-bottom: 0 }
+h1 { margin-top: 0.67em; margin-bottom: 0.67em; font-size: 2em }
+h2 { margin-top: 0.83em; margin-bottom: 0.83em; font-size: 1.5em }
+h3 { margin-top: 1em; margin-bottom: 1em; font-size: 1.17em }
+h4 { margin-top: 1.33em; margin-bottom: 1.33em }
+h5 { margin-top: 1.67em; margin-bottom: 1.67em; font-size: 0.83em }
+h6 { margin-top: 2.33em; margin-bottom: 2.33em; font-size: 0.67em }
+h1, h2, h3, h4, h5, h6, b, strong, th, dt { font-weight: bold }
+i, em, cite, dfn, var, address { font-style: italic }
+pre, listing, plaintext, xmp, code, kbd, samp, tt { font-family: monospace }
+pre, listing, plaintext, xmp, textarea { white-space: pre }
+small { font-size: smaller }
+big { font-size: larger }
+a:link { color: #0000ee; text-decoration: underline }
+u, ins { text-decoration: underline }
+center { text-align: center }
+hr { color: gray; border-style: inset; border-width: 1px; margin-top: 0.5em; margin-bottom: 0.5em; margin-left: auto; margin-right: auto }
+mark { background-color: yellow; color: black }
