@@ -221,7 +221,6 @@ fn resource_limits_terminate() {
 
 #[test]
 fn unsupported_reports() {
-    assert_eq!(run("class A {}"), "UNSUPPORTED class declarations");
     assert_eq!(
         run("let x = 1 +"),
         "SYNTAX unexpected end of input (line 1)"
@@ -472,5 +471,21 @@ fn async_functions_await() {
     assert_eq!(
         run("var \\u{1d4b3} = 3, a\\u0301 = 4; console.log(\\u{1d4b3} + a\\u0301)"),
         "7"
+    );
+}
+
+#[test]
+fn classes_fields_private_super() {
+    assert_eq!(
+        run("class A {\n  #secret = 42; x = 1; static count = 0; static #inst = 'si';\n  constructor(v) { this.v = v; A.count++; }\n  get secret() { return this.#secret } set secret(s) { this.#secret = s }\n  #priv() { return 'p' + this.v } callPriv() { return this.#priv() }\n  static make() { return new this(9) } static get inst() { return A.#inst }\n  static { this.block = 'ran ' + this.count }\n  has(o) { return #secret in o }\n  ['comp' + 'uted']() { return 'c' }\n  *gen() { yield this.v }\n}\nclass B extends A {\n  y = this.x + 1;\n  constructor() { super(5); this.z = super.callPriv() }\n  callPriv() { return 'B:' + super.callPriv() }\n  static make() { return 'B' + super.make().v }\n}\nvar a = new A(3), b = new B();\nconsole.log(a.secret, (a.secret = 7, a.secret), a.callPriv(), A.make().v, A.inst, A.block, a.has(a), a.has({}), a.computed(), [...a.gen()].join());\nconsole.log(b.v, b.x, b.y, b.z, b.callPriv(), B.make(), A.count, b instanceof A, Object.getPrototypeOf(B) === A, typeof A, A.name, B.name);\ntry { A() } catch (e) { console.log(e.name, e.message) }\nclass C extends B { constructor() { var f = () => super(); f(); } } console.log(new C().y);\nclass D extends A { constructor() { } } try { new D() } catch (e) { console.log(e.name) }\nvar E = class Q { static n = Q.name }, E2 = class {}; console.log(E.n, E2.name, (class {}).name, Object.keys(a).join());\nclass F extends Array {} var f = new F(); f.push(1, 2); console.log(f.length, f instanceof F, Array.isArray(f));\nclass G { static #x = 1; static check(o) { try { return o.#x } catch (e) { return e.name } } } console.log(G.check(G), G.check({}));\nvar o = { __proto__: { hi() { return 'proto hi' } }, hi() { return 'own ' + super.hi() } }; console.log(o.hi());\nclass H { constructor() { return {custom: 1} } } console.log(new H().custom);\nclass I extends Object { m() { return new.target } constructor() { super(); this.nt = new.target === I } } console.log(new I().nt);\n"),
+        "42 7 p3 9 si ran 0 true false c 3\n5 1 2 p5 B:p5 B5 4 true true function A B\nTypeError Class constructor A cannot be invoked without 'new'\n2\nReferenceError\nQ E2  x,v\n2 true true\n1 TypeError\nown proto hi\n1\ntrue"
+    );
+    assert_eq!(
+        run("class A { m() { this.#nope } }"),
+        "SYNTAX reference to undeclared private name #nope (line 1)"
+    );
+    assert_eq!(
+        run("class A { constructor() { super() } }"),
+        "SYNTAX 'super' call is only valid in derived class constructors (line 1)"
     );
 }

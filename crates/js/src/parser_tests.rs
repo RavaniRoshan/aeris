@@ -102,7 +102,10 @@ fn early_errors() {
 
 #[test]
 fn unsupported_is_explicit() {
-    assert_eq!(p("class A {}"), "ERR Unsupported(\"class declarations\")");
+    assert_eq!(
+        p("class A extends B { #x = 1; static m() {} }"),
+        "(class A (extends B) (field #x 1) (static method m (function m ())))"
+    );
     assert_eq!(
         p("x = /re/g"),
         "ERR Unsupported(\"regular expression literals\")"

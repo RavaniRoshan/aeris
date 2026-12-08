@@ -102,7 +102,14 @@ pub fn install(vm: &mut Vm) {
         oc,
         "setPrototypeOf",
         |vm, _, a| {
-            let o = vm.to_object(&arg(a, 0))?;
+            let o = arg(a, 0);
+            if matches!(o, Value::Undefined | Value::Null) {
+                throw!(
+                    vm,
+                    TypeError,
+                    "Object.setPrototypeOf called on null or undefined"
+                );
+            }
             let p = match arg(a, 1) {
                 Value::Obj(p) => Some(p),
                 Value::Null => None,
@@ -112,15 +119,15 @@ pub fn install(vm: &mut Vm) {
                     "Object prototype may only be an Object or null"
                 ),
             };
-            let mut cur = p;
-            while let Some(c) = cur {
-                if c == o {
-                    throw!(vm, TypeError, "Cyclic __proto__ value");
-                }
-                cur = vm.heap.get(c).proto;
+            let Value::Obj(ob) = o else { return Ok(o) };
+            if !crate::builtins_core::set_prototype(vm, ob, p) {
+                throw!(
+                    vm,
+                    TypeError,
+                    "Cyclic __proto__ value, non-extensible object or immutable prototype"
+                );
             }
-            vm.heap.get_mut(o).proto = p;
-            Ok(Value::Obj(o))
+            Ok(o)
         },
         2,
     );

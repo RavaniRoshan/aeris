@@ -71,6 +71,49 @@ impl Pattern {
     }
 }
 
+/// Class element key (15.7).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ClassKey {
+    Named(JsStr),
+    Computed(Expr),
+    /// `#name` (stored without the `#`).
+    Private(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ClassElement {
+    Method {
+        key: ClassKey,
+        func: Rc<Function>,
+        kind: PropKind,
+        is_static: bool,
+    },
+    Field {
+        key: ClassKey,
+        value: Option<Expr>,
+        is_static: bool,
+    },
+    StaticBlock(Rc<Function>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Class {
+    pub name: Option<String>,
+    pub heritage: Option<Box<Expr>>,
+    /// Explicit `constructor(...) {}` if present.
+    pub ctor: Option<Rc<Function>>,
+    pub elements: Vec<ClassElement>,
+}
+
+/// Field key after class definition evaluation (compiler-synthesized initializers).
+#[derive(Debug, Clone, PartialEq)]
+pub enum FieldKey {
+    Named(JsStr),
+    /// Computed key stored in a hidden class-scope binding.
+    Binding(String),
+    Private(String),
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ForLeft {
     Decl(VarKind, Pattern),
@@ -141,6 +184,20 @@ pub enum Expr {
     Yield(Option<Box<Expr>>, bool),
     /// `await expr` (async function bodies).
     Await(Box<Expr>),
+    Class(Rc<Class>),
+    /// `obj.#name`
+    PrivateMember(Box<Expr>, String),
+    /// `#name in obj`
+    PrivateIn(String, Box<Expr>),
+    /// `super.name`, `super[expr]`, `super(args)`
+    SuperMember(String),
+    SuperIndex(Box<Expr>),
+    SuperCall(Vec<Expr>),
+    NewTarget,
+    /// Compiler-synthesized: DefineField(this, key, initializer) (7.3.33).
+    FieldDefine(FieldKey, Option<Box<Expr>>),
+    /// Compiler-synthesized: PrivateMethodOrAccessorAdd(this, #name) for all private methods.
+    PrivateMethodsInstall,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -175,6 +232,7 @@ pub enum Stmt {
         finalizer: Option<Vec<Stmt>>,
     },
     Switch(Expr, Vec<(Option<Expr>, Vec<Stmt>)>),
+    Class(Rc<Class>),
     Block(Vec<Stmt>),
     Empty,
 }
@@ -286,6 +344,17 @@ fn e(x: &Expr) -> String {
         Expr::AssignPattern(p, v) => format!("(= {} {})", pat(p), e(v)),
         Expr::CoverInit(n, d) => format!("(cover {n} {})", e(d)),
         Expr::Await(a) => format!("(await {})", e(a)),
+        Expr::Class(c) => class(c),
+        Expr::PrivateMember(o, n) => format!("(. {} #{n})", e(o)),
+        Expr::PrivateIn(n, o) => format!("(in #{n} {})", e(o)),
+        Expr::SuperMember(n) => format!("(. super {n})"),
+        Expr::SuperIndex(k) => format!("(index super {})", e(k)),
+        Expr::SuperCall(a) => format!(
+            "(call super{})",
+            a.iter().map(|x| format!(" {}", e(x))).collect::<String>()
+        ),
+        Expr::NewTarget => "new.target".into(),
+        Expr::FieldDefine(..) | Expr::PrivateMethodsInstall => "(internal)".into(),
         Expr::Yield(a, d) => {
             let kw = if *d { "yield*" } else { "yield" };
             match a {
@@ -294,6 +363,56 @@ fn e(x: &Expr) -> String {
             }
         }
     }
+}
+
+fn class(c: &Class) -> String {
+    let key = |k: &ClassKey| match k {
+        ClassKey::Named(n) => String::from_utf16_lossy(n),
+        ClassKey::Computed(x) => format!("[{}]", e(x)),
+        ClassKey::Private(n) => format!("#{n}"),
+    };
+    let mut parts = vec![c.name.clone().unwrap_or_else(|| "-".into())];
+    if let Some(h) = &c.heritage {
+        parts.push(format!("(extends {})", e(h)));
+    }
+    if let Some(f) = &c.ctor {
+        parts.push(format!("(constructor {})", func(f)));
+    }
+    for el in &c.elements {
+        parts.push(match el {
+            ClassElement::Method {
+                key: k,
+                func: f,
+                kind,
+                is_static,
+            } => format!(
+                "({}{}method {} {})",
+                if *is_static { "static " } else { "" },
+                match kind {
+                    PropKind::Get => "get ",
+                    PropKind::Set => "set ",
+                    _ => "",
+                },
+                key(k),
+                func(f)
+            ),
+            ClassElement::Field {
+                key: k,
+                value,
+                is_static,
+            } => format!(
+                "({}field {}{})",
+                if *is_static { "static " } else { "" },
+                key(k),
+                value
+                    .as_ref()
+                    .map(|v| format!(" {}", e(v)))
+                    .unwrap_or_default()
+            ),
+            ClassElement::StaticBlock(f) => format!("(static{})", body(&f.body)),
+        });
+    }
+    format!("(class {})", parts.join(" "))
 }
 
 fn pat(p: &Pattern) -> String {
@@ -464,6 +583,7 @@ fn s(x: &Stmt) -> String {
             format!("(switch {} {})", e(d), c.join(" "))
         }
         Stmt::Block(b) => format!("(block{})", body(b)),
+        Stmt::Class(c) => class(c),
         Stmt::Empty => "(empty)".into(),
     }
 }

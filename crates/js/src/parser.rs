@@ -1,7 +1,7 @@
 //! Recursive-descent parser for the supported ECMAScript script subset (ECMA-262 sections 13-15).
 use crate::ast::*;
 use crate::lexer::{Lexer, Tok, Token};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -89,9 +89,23 @@ pub struct Parser {
     in_method: bool,
     /// Primary expression already parsed by lookahead (`async` that was not an arrow).
     injected_primary: Option<Expr>,
+    /// `super(...)` allowed (derived class constructors and arrows inside them).
+    allow_super_call: bool,
+    /// `new.target` allowed (inside non-arrow functions, field initializers, static blocks).
+    new_target_ok: bool,
+    /// Inside a class field initializer or static block (`arguments` is an early error).
+    in_field_init: bool,
+    /// Inside a class static block (`await` is reserved).
+    in_static_block: bool,
+    /// One-shot: the next function_rest parses a derived class constructor.
+    ctor_super: bool,
+    /// Private names declared by each enclosing class body, and unresolved references.
+    private_scopes: Vec<PrivateScope>,
 }
 
 type PResult<T> = Result<T, ParseError>;
+/// Private names declared by a class body and the (name, line) references seen inside it.
+type PrivateScope = (HashSet<String>, Vec<(String, u32)>);
 type Params = (Vec<(Pattern, Option<Expr>)>, Option<Pattern>);
 
 fn describe(t: &Tok) -> String {
@@ -101,6 +115,7 @@ fn describe(t: &Tok) -> String {
         Tok::Str(_) => "string".into(),
         Tok::Template(..) => "template".into(),
         Tok::Punct(p) => p.to_string(),
+        Tok::Private(n) => format!("#{n}"),
         Tok::Eof => "end of input".into(),
     }
 }
@@ -124,7 +139,7 @@ fn ends_expr(t: &Tok) -> bool {
                 | "yield"
                 | "await"
         ),
-        Tok::Num(_) | Tok::Str(_) => true,
+        Tok::Num(_) | Tok::Str(_) | Tok::Private(_) => true,
         Tok::Template(_, tail) => *tail,
         Tok::Punct(p) => matches!(*p, ")" | "]" | "}" | "++" | "--"),
         Tok::Eof => false,
@@ -151,6 +166,12 @@ pub fn parse_script(src: &str) -> PResult<Program> {
         in_async: false,
         in_method: false,
         injected_primary: None,
+        allow_super_call: false,
+        new_target_ok: false,
+        in_field_init: false,
+        in_static_block: false,
+        private_scopes: vec![],
+        ctor_super: false,
         scopes: vec![Scope {
             lexical: HashSet::new(),
             vars: HashSet::new(),
@@ -249,7 +270,7 @@ impl Parser {
         if s.starts_with(crate::lexer::ESCAPED_RESERVED) {
             return self.err("keywords cannot contain escape sequences");
         }
-        if self.in_async && s == "await" {
+        if (self.in_async || self.in_static_block) && s == "await" {
             return self.err("'await' is not a valid identifier in async functions");
         }
         if self.in_generator && s == "yield" {
@@ -378,7 +399,11 @@ impl Parser {
     fn reinterpret_pattern(&mut self, e: Expr) -> PResult<Pattern> {
         match e {
             Expr::Ident(n) => Ok(Pattern::Ident(n)),
-            Expr::Member(..) | Expr::Index(..) => Ok(Pattern::Target(Box::new(e))),
+            Expr::Member(..)
+            | Expr::Index(..)
+            | Expr::PrivateMember(..)
+            | Expr::SuperMember(_)
+            | Expr::SuperIndex(_) => Ok(Pattern::Target(Box::new(e))),
             Expr::Array(xs, spread_comma) => {
                 if spread_comma {
                     return self.err("rest element may not have a trailing comma");
@@ -430,7 +455,12 @@ impl Parser {
                             }
                             if !matches!(
                                 p.value,
-                                Expr::Ident(_) | Expr::Member(..) | Expr::Index(..)
+                                Expr::Ident(_)
+                                    | Expr::Member(..)
+                                    | Expr::Index(..)
+                                    | Expr::PrivateMember(..)
+                                    | Expr::SuperMember(_)
+                                    | Expr::SuperIndex(_)
                             ) {
                                 return self.err("invalid rest element");
                             }
@@ -609,7 +639,12 @@ impl Parser {
                 }
                 Ok(Stmt::Function(f))
             }
-            "class" => Err(ParseError::Unsupported("class declarations")),
+            "class" => {
+                let c = self.class(false)?;
+                let name = c.name.clone().unwrap();
+                self.declare_lexical(&name)?;
+                Ok(Stmt::Class(c))
+            }
             "import" | "export" => Err(ParseError::Unsupported("modules (import/export)")),
             "with" => Err(ParseError::Unsupported("with statement")),
             "debugger" => {
@@ -1067,6 +1102,349 @@ impl Parser {
         Ok((out, strict))
     }
 
+    /// Record a reference to a private name (validated when the outermost class ends).
+    fn use_private(&mut self, n: &str) -> PResult<()> {
+        let line = self.cur.line;
+        match self.private_scopes.last_mut() {
+            Some((_, refs)) => {
+                refs.push((n.to_string(), line));
+                Ok(())
+            }
+            None => self.err(format!("reference to undeclared private name #{n}")),
+        }
+    }
+
+    /// `super` is current: super.x, super[x] or super(args).
+    fn super_expr(&mut self) -> PResult<Expr> {
+        self.advance()?;
+        if self.is("(") {
+            if !self.allow_super_call {
+                return self.err("'super' call is only valid in derived class constructors");
+            }
+            let a = self.args()?;
+            return Ok(Expr::SuperCall(a));
+        }
+        if !self.in_method {
+            return self.err("'super' keyword unexpected here");
+        }
+        if self.eat(".")? {
+            if matches!(self.cur.tok, Tok::Private(_)) {
+                return self.err("unexpected private name after super");
+            }
+            let n = self.property_name_after_dot()?;
+            return Ok(Expr::SuperMember(n));
+        }
+        if self.eat("[")? {
+            let saved = std::mem::replace(&mut self.no_in, false);
+            let k = self.expression()?;
+            self.no_in = saved;
+            self.expect("]")?;
+            return Ok(Expr::SuperIndex(Box::new(k)));
+        }
+        self.err("'super' keyword unexpected here")
+    }
+
+    /// ClassDeclaration / ClassExpression (15.7); `class` is current.
+    fn class(&mut self, expr: bool) -> PResult<Rc<Class>> {
+        self.advance()?;
+        let saved_strict = self.strict;
+        self.strict = true;
+        let r = self.class_inner(expr);
+        self.strict = saved_strict;
+        r
+    }
+
+    fn class_inner(&mut self, expr: bool) -> PResult<Rc<Class>> {
+        let name = if matches!(self.cur.tok, Tok::Ident(_)) && !self.is_kw("extends") {
+            Some(self.binding_ident()?)
+        } else if expr {
+            None
+        } else {
+            return self.err("class declaration requires a name");
+        };
+        let heritage = if self.is_kw("extends") {
+            self.advance()?;
+            Some(Box::new(self.call_expr()?))
+        } else {
+            None
+        };
+        self.expect("{")?;
+        self.private_scopes.push((HashSet::new(), vec![]));
+        let r = self.class_body(heritage.is_some());
+        let (declared, refs) = self.private_scopes.pop().unwrap();
+        let (ctor, elements) = r?;
+        for (n, line) in refs {
+            if declared.contains(&n) {
+                continue;
+            }
+            match self.private_scopes.last_mut() {
+                Some((_, outer)) => outer.push((n, line)),
+                None => {
+                    return Err(ParseError::SyntaxError(
+                        format!("reference to undeclared private name #{n}"),
+                        line,
+                    ))
+                }
+            }
+        }
+        Ok(Rc::new(Class {
+            name,
+            heritage,
+            ctor,
+            elements,
+        }))
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn class_body(&mut self, derived: bool) -> PResult<(Option<Rc<Function>>, Vec<ClassElement>)> {
+        let mut ctor = None;
+        let mut elements = vec![];
+        // Private names: kind per name ("field", "method", "get", "set", "accessor") + static.
+        let mut privates: HashMap<String, (String, bool)> = HashMap::new();
+        loop {
+            if self.eat(";")? {
+                continue;
+            }
+            if self.eat("}")? {
+                break;
+            }
+            if self.cur.tok == Tok::Eof {
+                return self.err("unexpected end of input in class body");
+            }
+            let modifier_follows = |t: &Token| {
+                !matches!(t.tok, Tok::Punct("(" | "=" | ";" | "}")) && t.tok != Tok::Eof
+            };
+            let mut is_static = false;
+            if self.is_kw("static") {
+                let n = self.peek_token()?;
+                if modifier_follows(&n) {
+                    self.advance()?;
+                    is_static = true;
+                }
+            }
+            if is_static && self.is("{") {
+                elements.push(ClassElement::StaticBlock(self.static_block()?));
+                continue;
+            }
+            let mut is_async = false;
+            let mut generator = false;
+            let mut kind = PropKind::Init;
+            if self.is_kw("async") {
+                let n = self.peek_token()?;
+                if modifier_follows(&n) && !n.nl_before {
+                    self.advance()?;
+                    is_async = true;
+                }
+            }
+            if self.eat("*")? {
+                generator = true;
+            }
+            if !is_async && !generator && (self.is_kw("get") || self.is_kw("set")) {
+                let n = self.peek_token()?;
+                if modifier_follows(&n) {
+                    kind = if self.is_kw("get") {
+                        PropKind::Get
+                    } else {
+                        PropKind::Set
+                    };
+                    self.advance()?;
+                }
+            }
+            let t = self.advance()?;
+            let key = match t.tok {
+                Tok::Private(n) => {
+                    if n == "constructor" {
+                        return self.err("#constructor is not a valid private name");
+                    }
+                    ClassKey::Private(n)
+                }
+                tok => {
+                    let t = Token { tok, ..t };
+                    match self.property_key(t)?.0 {
+                        PropKey::Named(n) => ClassKey::Named(n),
+                        PropKey::Computed(e) => ClassKey::Computed(e),
+                    }
+                }
+            };
+            let named = |k: &ClassKey, s: &str| matches!(k, ClassKey::Named(n) if *n == s.encode_utf16().collect::<Vec<_>>());
+            if self.is("(") {
+                let is_ctor = !is_static && named(&key, "constructor");
+                if is_ctor && (kind != PropKind::Init || generator || is_async) {
+                    return self
+                        .err("class constructor may not be an accessor, generator or async");
+                }
+                if is_static && named(&key, "prototype") {
+                    return self.err("classes may not have a static property named 'prototype'");
+                }
+                let fname = match &key {
+                    ClassKey::Named(n) => Some(String::from_utf16_lossy(n)),
+                    ClassKey::Private(n) => Some(format!("#{n}")),
+                    ClassKey::Computed(_) => None,
+                };
+                let fname = fname.map(|n| match kind {
+                    PropKind::Get => format!("get {n}"),
+                    PropKind::Set => format!("set {n}"),
+                    _ => n,
+                });
+                self.ctor_super = is_ctor && derived;
+                let f = self.function_rest(fname, false, generator, true, is_async)?;
+                let n = f.params.len() + f.rest.is_some() as usize * 2;
+                if kind == PropKind::Get && n != 0 {
+                    return self.err("getter must have no parameters");
+                }
+                if kind == PropKind::Set && n != 1 {
+                    return self.err("setter must have exactly one parameter");
+                }
+                if is_ctor {
+                    if ctor.is_some() {
+                        return self.err("a class may only have one constructor");
+                    }
+                    ctor = Some(f);
+                    continue;
+                }
+                if let ClassKey::Private(n) = &key {
+                    let k = match kind {
+                        PropKind::Get => "get",
+                        PropKind::Set => "set",
+                        _ => "method",
+                    };
+                    self.declare_private(&mut privates, n, k, is_static)?;
+                }
+                elements.push(ClassElement::Method {
+                    key,
+                    func: f,
+                    kind,
+                    is_static,
+                });
+                continue;
+            }
+            if kind != PropKind::Init || generator || is_async {
+                return self.err("expected ( after class method name");
+            }
+            if named(&key, "constructor") || (is_static && named(&key, "prototype")) {
+                return self.err("invalid class field name");
+            }
+            if let ClassKey::Private(n) = &key {
+                self.declare_private(&mut privates, n, "field", is_static)?;
+            }
+            let value = if self.eat("=")? {
+                Some(self.field_initializer()?)
+            } else {
+                None
+            };
+            if !self.eat(";")? && !self.is("}") && !self.cur.nl_before {
+                return self.err(format!(
+                    "expected ; after class field but found {}",
+                    describe(&self.cur.tok)
+                ));
+            }
+            elements.push(ClassElement::Field {
+                key,
+                value,
+                is_static,
+            });
+        }
+        let declared: HashSet<String> = privates.into_keys().collect();
+        self.private_scopes.last_mut().unwrap().0 = declared;
+        Ok((ctor, elements))
+    }
+
+    fn declare_private(
+        &self,
+        privates: &mut HashMap<String, (String, bool)>,
+        n: &str,
+        kind: &str,
+        is_static: bool,
+    ) -> PResult<()> {
+        match privates.get(n) {
+            None => {
+                privates.insert(n.to_string(), (kind.to_string(), is_static));
+                Ok(())
+            }
+            Some((k, st))
+                if *st == is_static
+                    && ((k == "get" && kind == "set") || (k == "set" && kind == "get")) =>
+            {
+                privates.insert(n.to_string(), ("accessor".into(), is_static));
+                Ok(())
+            }
+            _ => self.err(format!("duplicate private name #{n}")),
+        }
+    }
+
+    /// A field initializer: an AssignmentExpression evaluated like a method body.
+    fn field_initializer(&mut self) -> PResult<Expr> {
+        let saved = (
+            self.in_method,
+            self.allow_super_call,
+            self.new_target_ok,
+            self.in_field_init,
+            self.in_generator,
+            self.in_async,
+            self.in_function,
+            self.in_static_block,
+        );
+        self.in_method = true;
+        self.allow_super_call = false;
+        self.new_target_ok = true;
+        self.in_field_init = true;
+        self.in_generator = false;
+        self.in_async = false;
+        self.in_function = true;
+        self.in_static_block = false;
+        let saved_labels = std::mem::take(&mut self.labels);
+        let e = self.assign();
+        self.labels = saved_labels;
+        (
+            self.in_method,
+            self.allow_super_call,
+            self.new_target_ok,
+            self.in_field_init,
+            self.in_generator,
+            self.in_async,
+            self.in_function,
+            self.in_static_block,
+        ) = saved;
+        e
+    }
+
+    /// `static { ... }` (15.7.13): a method-like body without parameters.
+    fn static_block(&mut self) -> PResult<Rc<Function>> {
+        let saved = (
+            self.in_method,
+            self.allow_super_call,
+            self.new_target_ok,
+            self.in_field_init,
+            self.in_static_block,
+        );
+        self.in_method = true;
+        self.allow_super_call = false;
+        self.new_target_ok = true;
+        self.in_field_init = true;
+        self.in_static_block = true;
+        let body = self.function_body(&(vec![], None), false, false);
+        (
+            self.in_method,
+            self.allow_super_call,
+            self.new_target_ok,
+            self.in_field_init,
+            self.in_static_block,
+        ) = saved;
+        let (body, _) = body?;
+        Ok(Rc::new(Function {
+            name: Some("static".into()),
+            params: vec![],
+            rest: None,
+            body,
+            arrow: false,
+            strict: true,
+            binds_self: false,
+            generator: false,
+            is_async: false,
+            method: true,
+        }))
+    }
+
     /// `function` keyword is current. `expr` allows an anonymous function.
     fn function(&mut self, expr: bool) -> PResult<Rc<Function>> {
         self.function_kind(expr, false)
@@ -1111,12 +1489,30 @@ impl Parser {
         is_async: bool,
     ) -> PResult<Rc<Function>> {
         let saved = (self.in_generator, self.in_async, self.in_method);
+        let saved_ctx = (
+            self.allow_super_call,
+            self.new_target_ok,
+            self.in_field_init,
+            self.in_static_block,
+        );
+        self.allow_super_call = std::mem::take(&mut self.ctor_super);
+        self.new_target_ok = true;
+        self.in_field_init = false;
+        self.in_static_block = false;
         self.in_generator = generator;
         self.in_async = is_async;
         self.in_method = method;
         let params = self.params();
         (self.in_generator, self.in_async) = (saved.0, saved.1);
-        let params = params.inspect_err(|_| self.in_method = saved.2)?;
+        let params = params.inspect_err(|_| {
+            self.in_method = saved.2;
+            (
+                self.allow_super_call,
+                self.new_target_ok,
+                self.in_field_init,
+                self.in_static_block,
+            ) = saved_ctx;
+        })?;
         if generator && params_contain_yield(&params) {
             return self.err("yield expression not allowed in formal parameters");
         }
@@ -1125,6 +1521,12 @@ impl Parser {
         }
         let body = self.function_body(&params, generator, is_async);
         self.in_method = saved.2;
+        (
+            self.allow_super_call,
+            self.new_target_ok,
+            self.in_field_init,
+            self.in_static_block,
+        ) = saved_ctx;
         let (body, strict) = body?;
         let simple = params.1.is_none()
             && params
@@ -1359,7 +1761,12 @@ impl Parser {
             _ => return Ok(lhs),
         };
         match &lhs {
-            Expr::Ident(_) | Expr::Member(..) | Expr::Index(..) => {}
+            Expr::Ident(_)
+            | Expr::Member(..)
+            | Expr::Index(..)
+            | Expr::PrivateMember(..)
+            | Expr::SuperMember(_)
+            | Expr::SuperIndex(_) => {}
             Expr::Object(_) | Expr::Array(..) if op == "=" => {
                 let p = self.reinterpret_pattern(lhs)?;
                 self.advance()?;
@@ -1443,7 +1850,19 @@ impl Parser {
             || self.is_kw("typeof")
             || self.is_kw("void")
             || self.is_kw("delete");
-        let mut left = self.unary()?;
+        let mut left = match self.cur.tok.clone() {
+            // `#x in obj` (13.10.1): only valid as the left operand of `in`.
+            Tok::Private(n)
+                if min <= 8 && matches!(self.peek_next()?, Tok::Ident(ref k) if k == "in") =>
+            {
+                self.advance()?;
+                self.advance()?;
+                self.use_private(&n)?;
+                let (r, _) = self.binary(9)?;
+                Expr::PrivateIn(n, Box::new(r))
+            }
+            _ => self.unary()?,
+        };
         let mut tag: Option<&'static str> = None;
         while let Some((op, prec)) = self.binop() {
             if prec < min {
@@ -1500,13 +1919,29 @@ impl Parser {
         if let Some(op) = op {
             self.advance()?;
             let a = self.unary()?;
+            if op == "delete" {
+                if matches!(a, Expr::PrivateMember(..)) {
+                    return self.err("private fields cannot be deleted");
+                }
+                if self.strict && matches!(a, Expr::Ident(_)) {
+                    return self.err("delete of an unqualified identifier in strict mode");
+                }
+            }
             return Ok(Expr::Unary(op, Box::new(a)));
         }
         if self.is("++") || self.is("--") {
             let op = if self.is("++") { "++" } else { "--" };
             self.advance()?;
             let t = self.unary()?;
-            if !matches!(t, Expr::Ident(_) | Expr::Member(..) | Expr::Index(..)) {
+            if !matches!(
+                t,
+                Expr::Ident(_)
+                    | Expr::Member(..)
+                    | Expr::Index(..)
+                    | Expr::PrivateMember(..)
+                    | Expr::SuperMember(_)
+                    | Expr::SuperIndex(_)
+            ) {
                 return self.err("invalid update target");
             }
             return Ok(Expr::Update {
@@ -1518,7 +1953,15 @@ impl Parser {
         let e = self.call_expr()?;
         if (self.is("++") || self.is("--")) && !self.cur.nl_before {
             let op = if self.is("++") { "++" } else { "--" };
-            if !matches!(e, Expr::Ident(_) | Expr::Member(..) | Expr::Index(..)) {
+            if !matches!(
+                e,
+                Expr::Ident(_)
+                    | Expr::Member(..)
+                    | Expr::Index(..)
+                    | Expr::PrivateMember(..)
+                    | Expr::SuperMember(_)
+                    | Expr::SuperIndex(_)
+            ) {
                 return self.err("invalid update target");
             }
             self.advance()?;
@@ -1563,6 +2006,12 @@ impl Parser {
         loop {
             if self.is(".") {
                 self.advance()?;
+                if let Tok::Private(n) = self.cur.tok.clone() {
+                    self.advance()?;
+                    self.use_private(&n)?;
+                    e = Expr::PrivateMember(Box::new(e), n);
+                    continue;
+                }
                 let n = self.property_name_after_dot()?;
                 e = Expr::Member(Box::new(e), n);
             } else if self.is("[") {
@@ -1590,8 +2039,16 @@ impl Parser {
         if self.is_kw("new") {
             self.enter()?;
             self.advance()?;
-            if self.is(".") {
-                return Err(ParseError::Unsupported("new.target"));
+            if self.eat(".")? {
+                if !self.is_kw("target") {
+                    return self.err("expected new.target");
+                }
+                if !self.new_target_ok {
+                    return self.err("new.target expression is not allowed here");
+                }
+                self.advance()?;
+                self.leave();
+                return self.member_tail(Expr::NewTarget, false);
             }
             let callee = self.new_expr()?;
             let args = if self.is("(") { self.args()? } else { vec![] };
@@ -1687,16 +2144,21 @@ impl Parser {
                     self.advance()?;
                     Ok(Expr::Function(self.function_kind(true, true)?))
                 }
-                "class" => Err(ParseError::Unsupported("class expressions")),
-                "super" if !self.in_method => self.err("'super' keyword unexpected here"),
-                "super" => Err(ParseError::Unsupported("super")),
+                "class" => Ok(Expr::Class(self.class(true)?)),
+                "super" => self.super_expr(),
                 "import" => Err(ParseError::Unsupported("modules (import/export)")),
                 _ if RESERVED.contains(&k.as_str()) => self.err(format!("unexpected keyword {k}")),
                 _ => {
                     if k.starts_with(crate::lexer::ESCAPED_RESERVED) {
                         return self.err("keywords cannot contain escape sequences");
                     }
-                    if (self.in_async && k == "await") || (self.in_generator && k == "yield") {
+                    if self.in_field_init && k == "arguments" {
+                        return self.err("'arguments' is not allowed in class field initializers or static blocks");
+                    }
+                    if (self.in_async && k == "await")
+                        || (self.in_generator && k == "yield")
+                        || (self.in_static_block && k == "await")
+                    {
                         return self.err(format!("unexpected '{k}'"));
                     }
                     if self.strict && k == "yield" {

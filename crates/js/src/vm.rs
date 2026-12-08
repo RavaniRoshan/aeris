@@ -19,6 +19,8 @@ pub struct SymData {
     pub description: Option<Key>,
     /// Registered via Symbol.for (global symbol registry).
     pub registered: bool,
+    /// Private Name (class `#x`): never exposed as a value, skipped by reflection.
+    pub private: bool,
 }
 #[derive(Debug, Clone)]
 pub struct Sym(pub Rc<SymData>);
@@ -221,6 +223,12 @@ pub struct Closure {
     pub code: Rc<FuncCode>,
     pub env: ObjRef,
     pub this_val: Option<Value>,
+    /// [[HomeObject]] for methods (and captured by arrows).
+    pub home: Option<ObjRef>,
+    /// Class constructors: the instance field initializer ([[Fields]] + private methods).
+    pub fields: Option<ObjRef>,
+    /// Arrows: new.target captured from the enclosing function.
+    pub new_target: Option<Value>,
 }
 
 pub enum Kind {
@@ -475,6 +483,8 @@ struct Frame {
     construct: Option<ObjRef>,
     handlers: Vec<Handler>,
     stack_base: usize,
+    new_target: Value,
+    home: Option<ObjRef>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -570,6 +580,7 @@ pub fn new_symbol(desc: Option<Key>) -> Sym {
     Sym(Rc::new(SymData {
         description: desc,
         registered: false,
+        private: false,
     }))
 }
 
@@ -910,6 +921,8 @@ impl Vm {
         for f in &self.frames {
             work.push(f.env);
             push_val(&f.this, &mut work);
+            push_val(&f.new_target, &mut work);
+            work.extend(f.home);
             work.extend(f.callee);
             work.extend(f.construct);
             work.extend(f.handlers.iter().map(|h| h.env));
@@ -930,6 +943,11 @@ impl Vm {
                 Kind::Closure(c) => {
                     work.push(c.env);
                     if let Some(t) = &c.this_val {
+                        push_val(t, &mut work);
+                    }
+                    work.extend(c.home);
+                    work.extend(c.fields);
+                    if let Some(t) = &c.new_target {
                         push_val(t, &mut work);
                     }
                 }
@@ -976,6 +994,8 @@ impl Vm {
                     let f = &g.frame;
                     work.push(f.env);
                     push_val(&f.this, &mut work);
+                    push_val(&f.new_target, &mut work);
+                    work.extend(f.home);
                     work.extend(f.callee);
                     work.extend(f.construct);
                     work.extend(f.handlers.iter().map(|h| h.env));
@@ -1865,7 +1885,8 @@ impl Vm {
             }
             Kind::Closure(_) => {
                 let depth = self.frames.len();
-                self.push_frame(fo, this, args, construct)?;
+                let nt = construct.map(|_| f.clone()).unwrap_or(Value::Undefined);
+                self.push_frame(fo, this, args, construct, nt)?;
                 self.native_depth += 1;
                 let r = if self.native_depth > 200 {
                     Err(self.error("RangeError", "Maximum call stack size exceeded".into()))
@@ -1893,23 +1914,97 @@ impl Vm {
     }
 
     pub fn construct(&mut self, f: &Value, args: &[Value], desc: &str) -> Result<Value, Abrupt> {
+        self.construct_with(f, args, f.clone(), desc)
+    }
+
+    /// GetPrototypeFromConstructor (10.1.14).
+    pub fn proto_from_ctor(&mut self, nt: &Value, default: ObjRef) -> Result<ObjRef, Abrupt> {
+        Ok(match self.get(nt, &key("prototype"))? {
+            Value::Obj(p) => p,
+            _ => default,
+        })
+    }
+
+    /// [[Construct]](args, newTarget) (10.2.2, 10.3.2, 10.4.1.2).
+    pub fn construct_with(
+        &mut self,
+        f: &Value,
+        args: &[Value],
+        nt: Value,
+        desc: &str,
+    ) -> Result<Value, Abrupt> {
         if !self.is_constructor(f) {
             throw!(self, TypeError, "{desc} is not a constructor");
         }
-        let proto = match self.get(f, &key("prototype"))? {
-            Value::Obj(p) => p,
-            _ => self.intr.object_proto,
-        };
-        let obj = self.alloc(Some(proto), Kind::Ordinary);
-        self.temp_roots.push(Value::Obj(obj));
-        let r = self.call_inner(f, Value::Obj(obj), args, Some(obj), desc);
-        self.temp_roots.pop();
-        let r = r?;
-        Ok(if matches!(r, Value::Obj(_)) {
-            r
-        } else {
-            Value::Obj(obj)
-        })
+        let Value::Obj(fo) = f else { unreachable!() };
+        let fo = *fo;
+        let base = self.temp_roots.len();
+        self.temp_roots.push(f.clone());
+        self.temp_roots.push(nt.clone());
+        let r = (|| match &self.heap.get(fo).kind {
+            Kind::Bound {
+                target, args: ba, ..
+            } => {
+                let target = *target;
+                let mut all = ba.clone();
+                all.extend_from_slice(args);
+                let nt = if nt == *f {
+                    Value::Obj(target)
+                } else {
+                    nt.clone()
+                };
+                self.construct_with(&Value::Obj(target), &all, nt, desc)
+            }
+            Kind::Closure(c) => {
+                let derived = c.code.derived;
+                let (this, obj) = if derived {
+                    (Value::Undefined, None)
+                } else {
+                    let op = self.intr.object_proto;
+                    let proto = self.proto_from_ctor(&nt, op)?;
+                    let obj = self.alloc(Some(proto), Kind::Ordinary);
+                    self.temp_roots.push(Value::Obj(obj));
+                    (Value::Obj(obj), Some(obj))
+                };
+                let depth = self.frames.len();
+                self.push_frame(fo, this, args, obj, nt.clone())?;
+                self.native_depth += 1;
+                let r = if self.native_depth > 200 {
+                    Err(self.error("RangeError", "Maximum call stack size exceeded".into()))
+                } else {
+                    self.run(depth)
+                };
+                self.native_depth -= 1;
+                r
+            }
+            _ => {
+                let op = self.intr.object_proto;
+                let default = match self.get(f, &key("prototype"))? {
+                    Value::Obj(p) => p,
+                    _ => op,
+                };
+                // Built-ins validate their arguments before OrdinaryCreateFromConstructor, so the
+                // newTarget prototype lookup happens after the built-in ran (observable only
+                // through a throwing `prototype` getter).
+                let obj = self.alloc(Some(default), Kind::Ordinary);
+                self.temp_roots.push(Value::Obj(obj));
+                let r = self.call_inner(f, Value::Obj(obj), args, Some(obj), desc)?;
+                let r = match r {
+                    Value::Obj(_) => r,
+                    _ => Value::Obj(obj),
+                };
+                if nt != *f {
+                    self.temp_roots.push(r.clone());
+                    let proto = self.proto_from_ctor(&nt, default)?;
+                    if let Value::Obj(ro) = r {
+                        self.heap.get_mut(ro).proto = Some(proto);
+                    }
+                }
+                Ok(r)
+            }
+        })();
+        self.temp_roots.truncate(base);
+        r
     }
 
     fn push_frame(
@@ -1918,14 +2013,30 @@ impl Vm {
         this: Value,
         args: &[Value],
         construct: Option<ObjRef>,
+        new_target: Value,
     ) -> Result<(), Abrupt> {
         if self.frames.len() >= self.limits.max_frames {
             throw!(self, RangeError, "Maximum call stack size exceeded");
         }
-        let (code, env, this_val) = match &self.heap.get(fo).kind {
-            Kind::Closure(c) => (c.code.clone(), c.env, c.this_val.clone()),
+        let (code, env, this_val, home, captured_nt) = match &self.heap.get(fo).kind {
+            Kind::Closure(c) => (
+                c.code.clone(),
+                c.env,
+                c.this_val.clone(),
+                c.home,
+                c.new_target.clone(),
+            ),
             _ => unreachable!(),
         };
+        if code.class_ctor && matches!(new_target, Value::Undefined) {
+            let n = code.name.clone();
+            throw!(
+                self,
+                TypeError,
+                "Class constructor {n} cannot be invoked without 'new'"
+            );
+        }
+        let new_target = captured_nt.unwrap_or(new_target);
         let mut slots = vec![Value::Undefined; code.nslots];
         for (i, a) in args.iter().take(code.nparams).enumerate() {
             slots[i] = a.clone();
@@ -1971,6 +2082,8 @@ impl Vm {
             construct,
             handlers: vec![],
             stack_base,
+            new_target,
+            home,
         });
         Ok(())
     }
@@ -1996,6 +2109,8 @@ impl Vm {
             construct: None,
             handlers: vec![],
             stack_base,
+            new_target: Value::Undefined,
+            home: None,
         });
         self.run(base)
     }
@@ -2012,7 +2127,14 @@ impl Vm {
         env
     }
 
-    fn make_closure(&mut self, code: Rc<FuncCode>, env: ObjRef, this: &Value) -> ObjRef {
+    fn make_closure(
+        &mut self,
+        code: Rc<FuncCode>,
+        env: ObjRef,
+        this: &Value,
+        nt: &Value,
+        home: Option<ObjRef>,
+    ) -> ObjRef {
         let arrow = code.arrow;
         let name = js(&code.name);
         let nparams = code.length as f64;
@@ -2029,6 +2151,9 @@ impl Vm {
                 code,
                 env,
                 this_val: if arrow { Some(this.clone()) } else { None },
+                home: if arrow { home } else { None },
+                fields: None,
+                new_target: if arrow { Some(nt.clone()) } else { None },
             }),
         );
         self.heap
@@ -2566,7 +2691,7 @@ impl Vm {
                     let is_closure = matches!(&f, Value::Obj(o) if matches!(self.heap.get(*o).kind, Kind::Closure(_)));
                     if is_closure {
                         let Value::Obj(fo) = f else { unreachable!() };
-                        self.push_frame(fo, this, &args, None)?;
+                        self.push_frame(fo, this, &args, None, Value::Undefined)?;
                     } else {
                         let base = self.temp_roots.len();
                         self.temp_roots.extend(args.iter().cloned());
@@ -2641,7 +2766,9 @@ impl Vm {
                 let code = frame!().code.code.functions[i as usize].clone();
                 let env = frame!().env;
                 let this = frame!().this.clone();
-                let f = self.make_closure(code, env, &this);
+                let nt = frame!().new_target.clone();
+                let home = frame!().home;
+                let f = self.make_closure(code, env, &this, &nt, home);
                 self.stack.push(Value::Obj(f));
             }
             Op::Array(n) => {
@@ -3064,6 +3191,333 @@ impl Vm {
                     self.stack.push(inner);
                 }
             }
+            Op::Roll(n) => {
+                let i = self.stack.len() - 1 - n as usize;
+                let v = self.stack.remove(i);
+                self.stack.push(v);
+            }
+            Op::MakeClass => {
+                let Value::Obj(ctor) = self.pop() else {
+                    unreachable!()
+                };
+                let h = self.pop();
+                self.temp_roots.push(Value::Obj(ctor));
+                self.temp_roots.push(h.clone());
+                let r = self.make_class(ctor, h);
+                self.temp_roots.truncate(self.temp_roots.len() - 2);
+                let proto = r?;
+                self.stack.push(Value::Obj(ctor));
+                self.stack.push(Value::Obj(proto));
+            }
+            Op::DefineMethod(kind, enumerable) => {
+                let n = self.stack.len();
+                let Value::Obj(f) = self.stack[n - 1].clone() else {
+                    unreachable!()
+                };
+                let k = key_of_value(self.stack[n - 2].clone());
+                let Value::Obj(target) = self.stack[n - 3].clone() else {
+                    unreachable!()
+                };
+                self.set_home(f, target);
+                let prefix = match kind {
+                    1 => "get ",
+                    2 => "set ",
+                    _ => "",
+                };
+                self.set_function_name(f, &k, prefix);
+                let base = if enumerable { ENUMERABLE } else { 0 };
+                let d = match kind {
+                    0 => {
+                        crate::props::PropDesc::data(Value::Obj(f), base | WRITABLE | CONFIGURABLE)
+                    }
+                    _ => crate::props::PropDesc {
+                        get: (kind == 1).then_some(Value::Obj(f)),
+                        set: (kind == 2).then_some(Value::Obj(f)),
+                        enumerable: Some(enumerable),
+                        configurable: Some(true),
+                        ..Default::default()
+                    },
+                };
+                if !self.define_own_property(target, k.clone(), d)? {
+                    throw!(self, TypeError, "Cannot redefine property: {}", k.display());
+                }
+                self.stack.truncate(n - 2);
+            }
+            Op::SetHome => {
+                let Value::Obj(f) = self.pop() else {
+                    unreachable!()
+                };
+                let Value::Obj(h) = self.pop() else {
+                    unreachable!()
+                };
+                self.set_home(f, h);
+                self.stack.push(Value::Obj(f));
+            }
+            Op::AttachFields => {
+                let Value::Obj(init) = self.pop() else {
+                    unreachable!()
+                };
+                let n = self.stack.len();
+                let Value::Obj(proto) = self.stack[n - 1].clone() else {
+                    unreachable!()
+                };
+                let Value::Obj(ctor) = self.stack[n - 2].clone() else {
+                    unreachable!()
+                };
+                self.set_home(init, proto);
+                if let Kind::Closure(c) = &mut self.heap.get_mut(ctor).kind {
+                    c.fields = Some(init);
+                }
+            }
+            Op::RunStaticInit => {
+                let init = self.stack.last().unwrap().clone();
+                let n = self.stack.len();
+                let ctor = self.stack[n - 2].clone();
+                let (Value::Obj(i), Value::Obj(c)) = (&init, &ctor) else {
+                    unreachable!()
+                };
+                self.set_home(*i, *c);
+                self.call(&init, ctor, &[])?;
+                self.stack.pop();
+            }
+            Op::NewPrivateName(k) => {
+                let d = frame!().code.code.consts[k as usize].clone();
+                let s = Sym(Rc::new(SymData {
+                    description: Some(d.into()),
+                    registered: false,
+                    private: true,
+                }));
+                self.stack.push(Value::Sym(s));
+            }
+            Op::GetPrivate => {
+                let Value::Sym(s) = self.pop() else {
+                    unreachable!()
+                };
+                let o = self.pop();
+                let v = self.private_get(&o, s)?;
+                self.stack.push(v);
+            }
+            Op::SetPrivate => {
+                let v = self.pop();
+                let Value::Sym(s) = self.pop() else {
+                    unreachable!()
+                };
+                let o = self.pop();
+                self.stack.push(v.clone());
+                self.private_set(&o, s, v)?;
+            }
+            Op::PrivateIn => {
+                let o = self.pop();
+                let Value::Sym(s) = self.pop() else {
+                    unreachable!()
+                };
+                let Value::Obj(o) = o else {
+                    throw!(
+                        self,
+                        TypeError,
+                        "Cannot use 'in' operator to search for a private field in a non-object"
+                    );
+                };
+                let has = self.heap.get(o).props.flags(&PKey::Y(s)).is_some();
+                self.stack.push(Value::Bool(has));
+            }
+            Op::PrivateDefineField | Op::PrivateAddMethod => {
+                let v = self.pop();
+                let Value::Sym(s) = self.pop() else {
+                    unreachable!()
+                };
+                let o = self.pop();
+                let flags = if let Op::PrivateDefineField = op {
+                    WRITABLE
+                } else {
+                    0
+                };
+                self.private_add(&o, s, v, flags)?;
+            }
+            Op::PrivateAddAccessor => {
+                let set = self.pop();
+                let get = self.pop();
+                let Value::Sym(s) = self.pop() else {
+                    unreachable!()
+                };
+                let o = self.pop();
+                let pair = self.alloc(None, Kind::Accessor { get, set });
+                self.private_add(&o, s, Value::Obj(pair), ACCESSOR)?;
+            }
+            Op::DefineFieldIndexed => {
+                let v = self.pop();
+                let k = key_of_value(self.pop());
+                let Value::Obj(o) = self.pop() else {
+                    unreachable!()
+                };
+                self.stack.push(Value::Obj(o));
+                let ok = self.define_own_property(
+                    o,
+                    k.clone(),
+                    crate::props::PropDesc::data(v, DEFAULT_FLAGS),
+                )?;
+                self.stack.pop();
+                if !ok {
+                    throw!(
+                        self,
+                        TypeError,
+                        "Cannot define property {}, object is not extensible",
+                        k.display()
+                    );
+                }
+            }
+            Op::SuperBase => {
+                let home = frame!().home;
+                let v = match home.and_then(|h| self.heap.get(h).proto) {
+                    Some(p) => Value::Obj(p),
+                    None if home.is_some() => Value::Null,
+                    None => Value::Undefined,
+                };
+                self.stack.push(v);
+            }
+            Op::SuperGet => {
+                let base = self.pop();
+                let k = key_of_value(self.pop());
+                let this = self.pop();
+                let Value::Obj(b) = base else {
+                    throw!(
+                        self,
+                        TypeError,
+                        "Cannot read properties of null (reading '{}') via super",
+                        k.display()
+                    );
+                };
+                self.stack.push(this.clone());
+                let v = self.get_with_receiver(b, &k, &this);
+                self.stack.pop();
+                self.stack.push(v?);
+            }
+            Op::SuperSet => {
+                let v = self.pop();
+                let base = self.pop();
+                let k = key_of_value(self.pop());
+                let this = self.pop();
+                self.stack.push(v.clone());
+                let Value::Obj(b) = base else {
+                    throw!(
+                        self,
+                        TypeError,
+                        "Cannot set properties of null (setting '{}') via super",
+                        k.display()
+                    );
+                };
+                self.temp_roots.push(this.clone());
+                let r = self.set_with_receiver(b, k.clone(), v, &this);
+                self.temp_roots.pop();
+                if !r? && frame!().code.strict {
+                    throw!(
+                        self,
+                        TypeError,
+                        "Cannot assign to read only property '{}' of object",
+                        k.display()
+                    );
+                }
+            }
+            Op::GetSuperCtor => {
+                let Value::Obj(f) = self.pop() else {
+                    unreachable!()
+                };
+                let p = self
+                    .heap
+                    .get(f)
+                    .proto
+                    .map(Value::Obj)
+                    .unwrap_or(Value::Null);
+                self.stack.push(p);
+            }
+            Op::SuperCall => {
+                let n = self.stack.len();
+                let nt = self.stack[n - 1].clone();
+                let Value::Obj(arr) = self.stack[n - 2].clone() else {
+                    unreachable!()
+                };
+                let parent = self.stack[n - 3].clone();
+                if !self.is_constructor(&parent) {
+                    throw!(self, TypeError, "Super constructor is not a constructor");
+                }
+                let args: Vec<Value> = match &self.heap.get(arr).kind {
+                    Kind::Array(items) => items
+                        .iter()
+                        .map(|v| {
+                            if matches!(v, Value::Empty) {
+                                Value::Undefined
+                            } else {
+                                v.clone()
+                            }
+                        })
+                        .collect(),
+                    _ => unreachable!(),
+                };
+                let r = self.construct_with(&parent, &args, nt, "super constructor")?;
+                self.stack.truncate(n - 3);
+                self.stack.push(r);
+            }
+            Op::InitFields => {
+                let o = self.pop();
+                let f = self.pop();
+                self.stack.push(o.clone());
+                self.init_fields(&f, &o)?;
+            }
+            Op::InitFieldsSelf => {
+                let f = frame!().callee.map(Value::Obj).unwrap_or(Value::Undefined);
+                let this = frame!().this.clone();
+                self.init_fields(&f, &this)?;
+            }
+            Op::NewTarget => {
+                let v = frame!().new_target.clone();
+                self.stack.push(v);
+            }
+            Op::InitThis(d, s) => {
+                let v = self.pop();
+                let env = self.env_at(frame!().env, d);
+                if let Kind::Env { slots, .. } = &mut self.heap.get_mut(env).kind {
+                    if !matches!(slots[s as usize], Value::Empty) {
+                        throw!(
+                            self,
+                            ReferenceError,
+                            "Super constructor may only be called once"
+                        );
+                    }
+                    slots[s as usize] = v;
+                }
+            }
+            Op::CheckObject => {
+                if !matches!(self.stack.last(), Some(Value::Obj(_))) {
+                    throw!(
+                        self,
+                        TypeError,
+                        "Derived constructors may only return object or undefined"
+                    );
+                }
+            }
+            Op::ThrowRef(k) => {
+                let m = rust_string(&frame!().code.code.consts[k as usize]);
+                throw!(self, ReferenceError, "{m}");
+            }
+            Op::SetProtoLiteral => {
+                let v = self.pop();
+                let Some(Value::Obj(o)) = self.stack.last().cloned() else {
+                    unreachable!()
+                };
+                match v {
+                    Value::Obj(p) => self.heap.get_mut(o).proto = Some(p),
+                    Value::Null => self.heap.get_mut(o).proto = None,
+                    _ => {}
+                }
+            }
+            Op::SetFunctionNameFromKey => {
+                let f = self.pop();
+                let k = key_of_value(self.pop());
+                if let Value::Obj(fo) = f {
+                    self.set_function_name(fo, &k, "");
+                }
+                self.stack.push(f);
+            }
             Op::SetIndexRev => {
                 let n = self.stack.len();
                 let k = key_of_value(self.stack[n - 1].clone());
@@ -3078,6 +3532,185 @@ impl Vm {
             }
         }
         Ok(None)
+    }
+
+    fn set_home(&mut self, f: ObjRef, home: ObjRef) {
+        if let Kind::Closure(c) = &mut self.heap.get_mut(f).kind {
+            c.home = Some(home);
+        }
+    }
+
+    /// SetFunctionName (10.2.9) on a freshly created function.
+    pub fn set_function_name(&mut self, f: ObjRef, k: &PKey, prefix: &str) {
+        let mut name: Vec<u16> = prefix.encode_utf16().collect();
+        match k {
+            PKey::S(s) => name.extend_from_slice(s),
+            PKey::Y(y) => {
+                if let Some(d) = &y.0.description {
+                    if !y.0.private {
+                        name.push(b'[' as u16);
+                    }
+                    name.extend_from_slice(d);
+                    if !y.0.private {
+                        name.push(b']' as u16);
+                    }
+                }
+            }
+        }
+        self.heap
+            .get_mut(f)
+            .props
+            .define(key("name"), Value::Str(name.into()), CONFIGURABLE);
+    }
+
+    /// ClassDefinitionEvaluation steps 8-16: link constructor and prototype to the heritage.
+    fn make_class(&mut self, ctor: ObjRef, heritage: Value) -> Result<ObjRef, Abrupt> {
+        let (proto_parent, ctor_parent) = match heritage {
+            Value::Empty => (Some(self.intr.object_proto), self.intr.function_proto),
+            Value::Null => (None, self.intr.function_proto),
+            h => {
+                if !self.is_constructor(&h) {
+                    let d = crate::inspect(self, &h);
+                    throw!(
+                        self,
+                        TypeError,
+                        "Class extends value {d} is not a constructor or null"
+                    );
+                }
+                let pp = match self.get(&h, &key("prototype"))? {
+                    Value::Obj(p) => Some(p),
+                    Value::Null => None,
+                    _ => throw!(
+                        self,
+                        TypeError,
+                        "Class extends value does not have valid prototype property"
+                    ),
+                };
+                let Value::Obj(hc) = h else { unreachable!() };
+                (pp, hc)
+            }
+        };
+        let proto = self.alloc(proto_parent, Kind::Ordinary);
+        self.heap.get_mut(ctor).proto = Some(ctor_parent);
+        self.set_home(ctor, proto);
+        self.heap
+            .get_mut(ctor)
+            .props
+            .define(key("prototype"), Value::Obj(proto), 0);
+        self.heap
+            .get_mut(proto)
+            .props
+            .define(key("constructor"), Value::Obj(ctor), HIDDEN);
+        Ok(proto)
+    }
+
+    /// InitializeInstanceElements (7.3.34): run the constructor's field initializer.
+    fn init_fields(&mut self, f: &Value, o: &Value) -> Result<(), Abrupt> {
+        let init = match f {
+            Value::Obj(fo) => match &self.heap.get(*fo).kind {
+                Kind::Closure(c) => c.fields,
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(i) = init {
+            self.call(&Value::Obj(i), o.clone(), &[])?;
+        }
+        Ok(())
+    }
+
+    fn private_desc(
+        &mut self,
+        o: &Value,
+        s: &Sym,
+        what: &str,
+    ) -> Result<(ObjRef, u8, Value), Abrupt> {
+        let k = PKey::Y(s.clone());
+        let name =
+            s.0.description
+                .as_deref()
+                .map(rust_string)
+                .unwrap_or_default();
+        let Value::Obj(ob) = o else {
+            throw!(
+                self,
+                TypeError,
+                "Cannot {what} private member {name} from a non-object"
+            );
+        };
+        match self.heap.get(*ob).props.flags(&k) {
+            Some(f) => {
+                let v = self.heap.get(*ob).props.get(&k).cloned().unwrap();
+                Ok((*ob, f, v))
+            }
+            None => throw!(
+                self,
+                TypeError,
+                "Cannot {what} private member {name} from an object whose class did not declare it"
+            ),
+        }
+    }
+
+    /// PrivateGet (7.3.31).
+    fn private_get(&mut self, o: &Value, s: Sym) -> Result<Value, Abrupt> {
+        let (ob, f, v) = self.private_desc(o, &s, "read")?;
+        if f & ACCESSOR != 0 {
+            let g = self.accessor_part(ob, &PKey::Y(s.clone()), true);
+            if matches!(g, Value::Undefined) {
+                let name =
+                    s.0.description
+                        .as_deref()
+                        .map(rust_string)
+                        .unwrap_or_default();
+                throw!(self, TypeError, "'{name}' was defined without a getter");
+            }
+            return self.call(&g, o.clone(), &[]);
+        }
+        Ok(v)
+    }
+
+    /// PrivateSet (7.3.32).
+    fn private_set(&mut self, o: &Value, s: Sym, v: Value) -> Result<(), Abrupt> {
+        let (ob, f, _) = self.private_desc(o, &s, "write")?;
+        let k = PKey::Y(s.clone());
+        let name =
+            s.0.description
+                .as_deref()
+                .map(rust_string)
+                .unwrap_or_default();
+        if f & ACCESSOR != 0 {
+            let st = self.accessor_part(ob, &k, false);
+            if matches!(st, Value::Undefined) {
+                throw!(self, TypeError, "'{name}' was defined without a setter");
+            }
+            self.call(&st, o.clone(), &[v])?;
+            return Ok(());
+        }
+        if f & WRITABLE == 0 {
+            throw!(self, TypeError, "Private method {name} is not writable");
+        }
+        self.heap.get_mut(ob).props.set(k, v, f);
+        Ok(())
+    }
+
+    /// PrivateFieldAdd / PrivateMethodOrAccessorAdd (7.3.28-29).
+    fn private_add(&mut self, o: &Value, s: Sym, v: Value, flags: u8) -> Result<(), Abrupt> {
+        let Value::Obj(ob) = o else { unreachable!() };
+        let k = PKey::Y(s.clone());
+        if self.heap.get(*ob).props.flags(&k).is_some() {
+            let name =
+                s.0.description
+                    .as_deref()
+                    .map(rust_string)
+                    .unwrap_or_default();
+            throw!(
+                self,
+                TypeError,
+                "Cannot initialize {name} twice on the same object"
+            );
+        }
+        self.heap.get_mut(*ob).props.define(k, v, flags);
+        Ok(())
     }
 
     /// IteratorStepValue on an IterRec: Some(value), or None when done. Any abrupt completion

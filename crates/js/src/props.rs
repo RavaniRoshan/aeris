@@ -515,6 +515,80 @@ impl Vm {
         false
     }
 
+    /// [[Get]](P, Receiver) for ordinary objects (10.1.8.1).
+    pub fn get_with_receiver(
+        &mut self,
+        o: ObjRef,
+        k: &PKey,
+        receiver: &Value,
+    ) -> Result<Value, Abrupt> {
+        let mut cur = Some(o);
+        while let Some(c) = cur {
+            if let Some(d) = self.get_own_property(c, k) {
+                if d.is_accessor() {
+                    let g = d.get.unwrap_or(Value::Undefined);
+                    if matches!(g, Value::Undefined) {
+                        return Ok(Value::Undefined);
+                    }
+                    return self.call(&g, receiver.clone(), &[]);
+                }
+                return Ok(d.value.unwrap_or(Value::Undefined));
+            }
+            cur = self.heap.get(c).proto;
+        }
+        Ok(Value::Undefined)
+    }
+
+    /// [[Set]](P, V, Receiver) for ordinary objects (10.1.9.2 OrdinarySetWithOwnDescriptor).
+    pub fn set_with_receiver(
+        &mut self,
+        o: ObjRef,
+        k: PKey,
+        v: Value,
+        receiver: &Value,
+    ) -> Result<bool, Abrupt> {
+        let mut cur = Some(o);
+        let mut found = None;
+        while let Some(c) = cur {
+            if let Some(d) = self.get_own_property(c, &k) {
+                found = Some(d);
+                break;
+            }
+            cur = self.heap.get(c).proto;
+        }
+        let d = found.unwrap_or_else(|| PropDesc::data(Value::Undefined, DEFAULT_FLAGS));
+        if d.is_accessor() {
+            let s = d.set.unwrap_or(Value::Undefined);
+            if matches!(s, Value::Undefined) {
+                return Ok(false);
+            }
+            self.call(&s, receiver.clone(), &[v])?;
+            return Ok(true);
+        }
+        if d.writable == Some(false) {
+            return Ok(false);
+        }
+        let Value::Obj(r) = receiver else {
+            return Ok(false);
+        };
+        match self.get_own_property(*r, &k) {
+            Some(e) => {
+                if e.is_accessor() || e.writable == Some(false) {
+                    return Ok(false);
+                }
+                self.define_own_property(
+                    *r,
+                    k,
+                    PropDesc {
+                        value: Some(v),
+                        ..Default::default()
+                    },
+                )
+            }
+            None => self.define_own_property(*r, k, PropDesc::data(v, DEFAULT_FLAGS)),
+        }
+    }
+
     /// SetIntegrityLevel (7.3.15).
     pub fn set_integrity_level(&mut self, o: ObjRef, frozen: bool) -> Result<bool, Abrupt> {
         self.heap.get_mut(o).extensible = false;

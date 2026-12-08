@@ -259,6 +259,7 @@ pub fn install(vm: &mut Vm) {
             let s = Sym(std::rc::Rc::new(SymData {
                 description: Some(k.clone()),
                 registered: true,
+                private: false,
             }));
             vm.sym_registry.insert(k, s.clone());
             Ok(Value::Sym(s))
@@ -649,6 +650,10 @@ pub fn set_prototype(vm: &mut Vm, o: ObjRef, p: Option<ObjRef>) -> bool {
     if vm.heap.get(o).proto == p {
         return true;
     }
+    // %Object.prototype% is an immutable prototype exotic object (10.4.7).
+    if o == vm.intr.object_proto {
+        return false;
+    }
     if !vm.heap.get(o).extensible {
         return false;
     }
@@ -733,13 +738,14 @@ fn install_reflect(vm: &mut Vm) {
         "construct",
         |vm, _, a| {
             let args = list_from_array_like(vm, &arg(a, 1))?;
-            if a.len() > 2 && !strict_equals(&a[2], &a[0]) {
+            let nt = if a.len() > 2 { a[2].clone() } else { arg(a, 0) };
+            if !vm.is_constructor(&arg(a, 0)) || !vm.is_constructor(&nt) {
                 return Err(vm.error(
                     "TypeError",
-                    "unsupported: Reflect.construct with a different newTarget".into(),
+                    "Reflect.construct target or newTarget is not a constructor".into(),
                 ));
             }
-            vm.construct(&arg(a, 0), &args, "target")
+            vm.construct_with(&arg(a, 0), &args, nt, "target")
         },
         2,
     );
@@ -771,7 +777,7 @@ fn install_reflect(vm: &mut Vm) {
             let o = target(vm, a)?;
             let k = vm.to_key(&arg(a, 1))?;
             if a.len() > 2 && !strict_equals(&a[2], &Value::Obj(o)) {
-                return get_with_receiver(vm, o, &k, &a[2]);
+                return vm.get_with_receiver(o, &k, &a[2]);
             }
             vm.get(&Value::Obj(o), &k)
         },
@@ -874,40 +880,12 @@ fn install_reflect(vm: &mut Vm) {
             let o = target(vm, a)?;
             let k = vm.to_key(&arg(a, 1))?;
             if a.len() > 3 && !strict_equals(&a[3], &Value::Obj(o)) {
-                return Err(vm.error(
-                    "TypeError",
-                    "unsupported: Reflect.set with a different receiver".into(),
-                ));
+                return Ok(Value::Bool(vm.set_with_receiver(o, k, arg(a, 2), &a[3])?));
             }
             Ok(Value::Bool(vm.set_ret(&Value::Obj(o), k, arg(a, 2))?))
         },
         3,
     );
-}
-
-fn get_with_receiver(vm: &mut Vm, o: ObjRef, k: &PKey, receiver: &Value) -> Result<Value, Abrupt> {
-    let mut cur = Some(o);
-    while let Some(c) = cur {
-        if vm
-            .heap
-            .get(c)
-            .props
-            .flags(k)
-            .is_some_and(|f| f & ACCESSOR != 0)
-        {
-            let getter = vm.accessor_part(c, k, true);
-            return if matches!(getter, Value::Undefined) {
-                Ok(Value::Undefined)
-            } else {
-                vm.call(&getter, receiver.clone(), &[])
-            };
-        }
-        if vm.has_own(c, k) {
-            return vm.get(&Value::Obj(c), k);
-        }
-        cur = vm.heap.get(c).proto;
-    }
-    Ok(Value::Undefined)
 }
 
 /// CreateListFromArrayLike (7.3.18).

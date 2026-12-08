@@ -11,6 +11,8 @@ pub enum Tok {
     /// Template chunk: cooked value and whether it ends the template (`` ` ``) or opens `${`.
     Template(JsStr, bool),
     Punct(&'static str),
+    /// PrivateIdentifier `#name` (name without `#`).
+    Private(String),
     Eof,
 }
 
@@ -82,6 +84,12 @@ impl Lexer {
                     self.i += 1;
                 }
                 Some(c) if c.is_whitespace() || c == '\u{feff}' => self.i += 1,
+                // Hashbang comment (12.5) at the very start of the source.
+                Some('#') if self.i == 0 && self.peek(1) == Some('!') => {
+                    while self.peek(0).is_some_and(|c| !is_line_term(c)) {
+                        self.i += 1;
+                    }
+                }
                 Some('/') if self.peek(1) == Some('/') => {
                     while self.peek(0).is_some_and(|c| !is_line_term(c)) {
                         self.i += 1;
@@ -128,34 +136,13 @@ impl Lexer {
         let Some(c) = self.peek(0) else {
             return mk(Tok::Eof);
         };
+        if c == '#' && self.peek(1).is_some_and(|d| is_id_start(d) || d == '\\') {
+            self.i += 1;
+            let (s, _) = self.ident_name()?;
+            return mk(Tok::Private(s));
+        }
         if is_id_start(c) || c == '\\' {
-            let mut s = String::new();
-            let mut escaped = false;
-            while let Some(mut c) = self.peek(0) {
-                if c == '\\' {
-                    if self.peek(1) != Some('u') {
-                        return Err(self.err("invalid escape in identifier"));
-                    }
-                    self.i += 2;
-                    c = self.ident_escape()?;
-                    let ok = if s.is_empty() {
-                        is_id_start(c)
-                    } else {
-                        is_id_part(c)
-                    };
-                    if !ok {
-                        return Err(self.err("invalid identifier character escape"));
-                    }
-                    escaped = true;
-                    s.push(c);
-                    continue;
-                }
-                if !is_id_part(c) {
-                    break;
-                }
-                s.push(c);
-                self.i += 1;
-            }
+            let (mut s, escaped) = self.ident_name()?;
             if escaped && crate::parser::is_reserved_word(&s) {
                 s.insert(0, ESCAPED_RESERVED);
             }
@@ -166,6 +153,7 @@ impl Lexer {
                 escaped,
             });
         }
+
         if c.is_ascii_digit() || (c == '.' && self.peek(1).is_some_and(|d| d.is_ascii_digit())) {
             return mk(Tok::Num(self.number()?));
         }
@@ -303,6 +291,38 @@ impl Lexer {
             return Err(self.err("identifier starts immediately after numeric literal"));
         }
         Ok(v)
+    }
+
+    /// IdentifierName (with `\\u` escapes): (decoded name, had escapes).
+    fn ident_name(&mut self) -> Result<(String, bool), ParseError> {
+        let mut s = String::new();
+        let mut escaped = false;
+        while let Some(mut c) = self.peek(0) {
+            if c == '\\' {
+                if self.peek(1) != Some('u') {
+                    return Err(self.err("invalid escape in identifier"));
+                }
+                self.i += 2;
+                c = self.ident_escape()?;
+                let ok = if s.is_empty() {
+                    is_id_start(c)
+                } else {
+                    is_id_part(c)
+                };
+                if !ok {
+                    return Err(self.err("invalid identifier character escape"));
+                }
+                escaped = true;
+                s.push(c);
+                continue;
+            }
+            if !is_id_part(c) {
+                break;
+            }
+            s.push(c);
+            self.i += 1;
+        }
+        Ok((s, escaped))
     }
 
     /// `\\u` already consumed: `XXXX` or `{X...}` as a code point.
