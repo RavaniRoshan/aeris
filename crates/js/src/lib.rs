@@ -85,6 +85,43 @@ pub fn run_script(src: &str, limits: Limits) -> RunResult {
     }
 }
 
+/// Compile a classic script. Errors are reported as an `Outcome`.
+pub fn compile(src: &str) -> Result<std::rc::Rc<compiler::FuncCode>, Outcome> {
+    let prog = match parser::parse_script(src) {
+        Ok(p) => p,
+        Err(parser::ParseError::SyntaxError(m, line)) => {
+            return Err(Outcome::SyntaxError(format!("{m} (line {line})")))
+        }
+        Err(parser::ParseError::Unsupported(u)) => return Err(Outcome::Unsupported(u.into())),
+        Err(parser::ParseError::LimitExceeded(l)) => {
+            return Err(Outcome::Terminated(format!("parser limit: {l}")))
+        }
+    };
+    compiler::compile_script(&prog)
+        .map_err(|compiler::CompileError::Unsupported(u)| Outcome::Unsupported(u.into()))
+}
+
+/// Run a classic script in an existing realm (embedders: one realm, many scripts).
+/// Deviation: each script gets its own top-level lexical environment, so top-level `let`/`const`
+/// are not shared between scripts (`var` and functions are, via the global object).
+pub fn eval_in(vm: &mut vm::Vm, src: &str) -> Outcome {
+    let code = match compile(src) {
+        Ok(c) => c,
+        Err(o) => return o,
+    };
+    match vm.run_script(code) {
+        Ok(_) => Outcome::Normal,
+        Err(vm::Abrupt::Throw(v)) => Outcome::Threw(inspect(vm, &v)),
+        Err(vm::Abrupt::Terminate(m)) => Outcome::Terminated(m),
+    }
+}
+
+/// Render a value the way console.log does (Errors as "Name: message").
+pub fn inspect(vm: &mut vm::Vm, v: &vm::Value) -> String {
+    let mut seen = vec![];
+    builtins::inspect(vm, v, 0, true, &mut seen)
+}
+
 #[cfg(test)]
 mod parser_tests;
 #[cfg(test)]

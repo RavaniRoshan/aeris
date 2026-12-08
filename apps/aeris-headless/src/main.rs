@@ -37,6 +37,9 @@ fn read_local(path: &str) -> Result<String, ExitCode> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--type=renderer") {
+        aeris_content::renderer_main();
+    }
     let mut pos = vec![];
     let (mut width, mut height) = (800.0f32, 600.0f32);
     let mut i = 0;
@@ -96,11 +99,6 @@ fn main() -> ExitCode {
                 print!("{}", doc.snapshot());
                 return ExitCode::SUCCESS;
             }
-            let ctx = aeris_style::Context {
-                viewport_w: width,
-                viewport_h: height,
-            };
-            let styles = aeris_style::compute(&doc, ctx);
             let fonts = match aeris_text::SystemFonts::load() {
                 Ok(f) => f,
                 Err(e) => {
@@ -108,18 +106,67 @@ fn main() -> ExitCode {
                     return ExitCode::from(4);
                 }
             };
-            let lay = aeris_layout::layout(&doc, &styles, &fonts, ctx);
-            for u in styles.unsupported.iter().chain(lay.unsupported.iter()) {
-                eprintln!("unsupported: {u}");
-            }
             if cmd == "layout" {
+                // In-process layout dump of the static document (scripts are not run here).
+                let ctx = aeris_style::Context {
+                    viewport_w: width,
+                    viewport_h: height,
+                    scripting: false,
+                };
+                let styles = aeris_style::compute(&doc, ctx);
+                let lay = aeris_layout::layout(&doc, &styles, &fonts, ctx);
+                for u in styles.unsupported.iter().chain(lay.unsupported.iter()) {
+                    eprintln!("unsupported: {u}");
+                }
                 print!("{}", lay.dump());
                 return ExitCode::SUCCESS;
             }
             let Some(out) = pos.get(2) else {
                 return usage();
             };
-            let dl = aeris_layout::display_list(&lay);
+            // Rendering (with scripts) happens in a sandboxed renderer process, as in the
+            // desktop browser; this process only rasterizes the validated display list.
+            let exe = match std::env::current_exe() {
+                Ok(e) => e,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(1);
+                }
+            };
+            let mut host = match aeris_content::RendererHost::spawn(
+                &exe,
+                &["--type=renderer"],
+                aeris_text::FontSource::catalog(&fonts.source),
+            ) {
+                Ok(h) => h,
+                Err(e) => {
+                    eprintln!("error: renderer: {e:?}");
+                    return ExitCode::from(3);
+                }
+            };
+            let frame = match host.render(
+                &fonts.source,
+                aeris_ipc::DocId(1),
+                1,
+                &src,
+                width as u32,
+                height as u32,
+            ) {
+                Ok(f) => f,
+                Err(e) => {
+                    eprintln!("error: {e:?}");
+                    return ExitCode::from(3);
+                }
+            };
+            for u in &frame.unsupported {
+                eprintln!("unsupported: {u}");
+            }
+            if std::env::var_os("AERIS_DEVTOOLS_CONSOLE").is_some() {
+                for c in &frame.console {
+                    eprintln!("[console] {c}");
+                }
+            }
+            let dl = frame.list;
             let r = match aeris_raster::rasterize(&dl, &fonts, None) {
                 Ok(r) => r,
                 Err(e) => {

@@ -1,0 +1,12 @@
+[package]
+name = "aeris-webapi"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+aeris-js = { path = "../js" }
+aeris-dom = { path = "../dom" }
+aeris-html = { path = "../html" }
+aeris-css = { path = "../css" }
+aeris-style = { path = "../style" }

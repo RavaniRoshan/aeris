@@ -15,17 +15,18 @@ This is a local, offline prototype. It is **not** a browser for real websites an
 | Crate | Tests | Result |
 |---|---|---|
 | aeris-html | 12 | 12 pass |
-| aeris-dom | 12 | 12 pass |
+| aeris-dom | 14 | 14 pass |
 | aeris-css | 7 | 7 pass |
 | aeris-style | 7 | 7 pass |
 | aeris-layout | 11 | 11 pass |
 | aeris-text | 3 | 3 pass (needs at least one system font; fails, not skips, without one) |
 | aeris-raster | 2 | 2 pass |
-| aeris-js | 23 | 23 pass (every VM test also re-run in GC stress mode: collection every 7 instructions, identical output required) |
+| aeris-js | 26 | 26 pass (every VM test also re-run in GC stress mode: collection every 7 instructions, identical output required) |
 | aeris-sandbox | 2 | 2 pass (adversarial probe + control run, Linux x86_64) |
 | aeris-ipc | 5 | 5 pass |
-| aeris-content | 3 | 3 pass (real sandboxed renderer processes) |
-| **total** | **87** | **87 pass, 0 fail, 0 ignored** |
+| aeris-content | 5 | 5 pass (real sandboxed renderer processes) |
+| aeris-webapi | 8 | 8 pass (each page test also re-run under GC stress; results must match) |
+| **total** | **101** | **101 pass, 0 fail, 0 ignored** (`tools/acceptance.sh`) |
 
 Upstream suites: html5lib 0/N, WPT 0/N, Test262 0/N (not run; network blocked). **No conformance or compatibility claim is made.**
 
@@ -63,16 +64,28 @@ Upstream suites: html5lib 0/N, WPT 0/N, Test262 0/N (not run; network blocked). 
 - Bug found by the acceptance run and fixed: renderers inherited the browser's stderr; when stderr was a regular file, RLIMIT_FSIZE=0 killed the renderer with SIGXFSZ on its first diagnostic write (`logs/acceptance-20261208T155940Z/tests.log`). Renderer stderr is now a pipe drained by a bounded forwarder (200 lines x 300 bytes).
 - Gaps: Windows/macOS sandboxes not implemented (renderer refuses to run there), no GPU/utility/network processes, synchronous IPC on the UI thread, no site assignment, per-renderer font copies, no independent audit.
 
+**M5 web bindings (subset)** (`crates/webapi`): runs in the sandboxed renderer.
+- Scripts: inline classic `<script>` in tree order after parsing; `src` scripts and modules reported unsupported (no network); unknown types treated as data blocks; errors reported as "Uncaught ..." and later scripts still run; per-realm wall-clock budget 5 s plus heap cap.
+- DOM: Node (nodeType, nodeName, parent/child/sibling accessors, childNodes, textContent, data/nodeValue, appendChild, insertBefore, removeChild, remove, contains, hasChildNodes, cloneNode), Element (tagName, localName, id, className, get/set/has/removeAttribute, matches, innerHTML get/set, outerHTML, children, first/lastElementChild, querySelector(All), getElementsByTagName/ClassName, style, classList), Document (documentElement, head, body, title, getElementById, createElement/TextNode/Comment, queries), DOMException names (HierarchyRequestError, NotFoundError, InvalidCharacterError, SyntaxError), interface objects for instanceof.
+- CSSStyleDeclaration over the style attribute (29 camelCase properties, cssText, get/set/removeProperty); DOMTokenList (add/remove/toggle/contains/length/value).
+- Events: EventTarget on nodes and window; capture/target/bubble, stopPropagation, stopImmediatePropagation, preventDefault, once, handleEvent objects, `new Event(type, {bubbles, cancelable})`; DOMContentLoaded and load fired.
+- Timers/microtasks: setTimeout/setInterval/clear*, queueMicrotask; microtask checkpoint after each script.
+- Deviations: childNodes/children/querySelectorAll return static arrays; HTMLElement aliases Element; innerHTML parses as body content regardless of context; scripts are not parser-blocking, document.write and dynamically inserted scripts are unsupported; timers run to completion in **virtual time** (bounded: 10k tasks / 60 s) before the frame is produced; top-level let/const not shared between scripts; detached DOM nodes and all wrappers live until the document is discarded (no cross-heap DOM collection yet).
+- Not yet: input events (click/keyboard routing and hit testing), fetch/XHR, storage, history/location, forms, MutationObserver, getComputedStyle, layout queries (getBoundingClientRect).
+- Privacy: console output travels in the frame but is printed only with `AERIS_DEVTOOLS_CONSOLE=1`.
+- Evidence: `logs/m5a-webapi.log`, `artifacts/m5-script.png` (visually checked), content tests `scripts_run_inside_the_sandboxed_renderer`, `runaway_script_does_not_hang_the_browser`.
+- Design fix found by tests: a step budget alone let a runaway script exceed the browser's 20 s IPC timeout in debug builds; a wall-clock budget was added to the VM.
+
 **aeris-platform / aeris-desktop** (`crates/platform`, `apps/aeris-desktop`): minimal safe-Rust X11 client (no auth cookies, 24-bit TrueColor only), window with title, scrolling (wheel, arrows, PgUp/PgDn, Home/End, Space), re-layout on resize, Esc/q/close to quit. Smoke: `aeris-desktop --smoke` reads the window back with GetImage; result 480000/480000 pixels match (`logs/m0-desktop-smoke.log`). No HiDPI, IME, clipboard, accessibility, Wayland, Windows or macOS.
 
-**aeris-headless** CLI: `tokens`, `dom`, `layout`, `render <file> <out.png>`; local files only, 16 MB input cap, unsupported features printed to stderr. Evidence: `logs/m2-render.log`, `artifacts/m2-render.png` (visually checked).
+**aeris-headless** CLI: `tokens`, `dom`, `layout` (in-process, no scripts), `render <file> <out.png>` (sandboxed renderer process with scripts, same path as desktop); local files only, 16 MB input cap, unsupported features printed to stderr. Evidence: `logs/m2-render.log`, `artifacts/m2-render.png` (visually checked).
 
 ## Explicitly unsupported (reported, never silently accepted)
 - HTML: tables, template, select, frameset, form pointer, foreign content (SVG/MathML), applet/marquee/object, nobr, ruby, CDATA, DOCTYPE public/system ids, quirks mode, noscript in head, adoption agency with furthest block, encoding sniffing (non-UTF-8 rejected), streaming parsing.
 - CSS: at-rules (@media, @import, @font-face, ...), pseudo-elements, functional pseudo-classes, attribute operators other than `=`, namespaces, custom properties, `font` shorthand, background images, external stylesheets (`<link rel=stylesheet>`).
 - Layout: floats, positioning, flex, grid, tables, inline-block (laid out as block, reported), list markers, replaced elements (img, video, canvas, iframe, form controls), inline box margins/borders/padding, percentage heights, min/max sizes, overflow/scrolling, transforms, bidi reordering, UAX #14 line breaking (spaces only), justify, vertical writing modes, non-solid border styles (painted solid, reported).
 - Paint: tree-order painting equals CSS 2.2 Appendix E only for non-overlapping normal flow; underline offset/thickness approximated.
-- Not started: JavaScript in the browser (bindings, event loop: M5), network (M6), storage, resource governor (M9), browser UI (tabs, address bar: M7), GPU process.
+- Not started: network (M6), storage, resource governor (M9), browser UI (tabs, address bar: M7), GPU process.
 
 ## Checks
 | Check | Result | Log |

@@ -6,6 +6,7 @@ fn lay(html: &str) -> Layout {
     let ctx = aeris_style::Context {
         viewport_w: 800.0,
         viewport_h: 600.0,
+        scripting: false,
     };
     let s = aeris_style::compute(&d, ctx);
     layout(&d, &s, &AhemShaper, ctx)

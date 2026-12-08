@@ -35,6 +35,14 @@ pub struct Document {
     slots: Vec<Slot>,
     free: Vec<u32>,
     pub root: NodeId,
+    /// Incremented by every mutation (style/layout invalidation, stale-reference checks).
+    pub epoch: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DomError {
+    HierarchyRequest,
+    NotFound,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +66,7 @@ impl Document {
                 index: 0,
                 generation: 0,
             },
+            epoch: 0,
         };
         d.root = d.new_node(NodeData::Document);
         d
@@ -150,6 +159,245 @@ impl Document {
             }
         }
     }
+    pub fn find_first(&self, name: &str) -> Option<NodeId> {
+        self.descendants(self.root)
+            .into_iter()
+            .find(|n| self.name(*n) == Some(name))
+    }
+
+    /// Descendants of `id` in tree order (excluding `id`).
+    pub fn descendants(&self, id: NodeId) -> Vec<NodeId> {
+        let mut out = vec![];
+        let mut stack: Vec<NodeId> = self
+            .node(id)
+            .map(|n| n.children.iter().rev().copied().collect())
+            .unwrap_or_default();
+        while let Some(n) = stack.pop() {
+            out.push(n);
+            if let Some(node) = self.node(n) {
+                stack.extend(node.children.iter().rev());
+            }
+        }
+        out
+    }
+
+    pub fn is_inclusive_ancestor(&self, a: NodeId, mut b: NodeId) -> bool {
+        loop {
+            if a == b {
+                return true;
+            }
+            match self.node(b).and_then(|n| n.parent) {
+                Some(p) => b = p,
+                None => return false,
+            }
+        }
+    }
+
+    /// DOM "pre-insert" subset: hierarchy and reference checks, then insertion.
+    pub fn insert_before(
+        &mut self,
+        parent: NodeId,
+        child: NodeId,
+        reference: Option<NodeId>,
+    ) -> Result<(), DomError> {
+        let ok_parent = matches!(
+            self.node(parent).map(|n| &n.data),
+            Some(NodeData::Element { .. } | NodeData::Document)
+        );
+        if !ok_parent || self.node(child).is_none() || self.is_inclusive_ancestor(child, parent) {
+            return Err(DomError::HierarchyRequest);
+        }
+        if matches!(self.node(child).unwrap().data, NodeData::Document) {
+            return Err(DomError::HierarchyRequest);
+        }
+        if let Some(r) = reference {
+            if self.node(r).and_then(|n| n.parent) != Some(parent) {
+                return Err(DomError::NotFound);
+            }
+        }
+        if reference == Some(child) {
+            return Ok(());
+        }
+        self.detach(child);
+        let pos = match reference {
+            Some(r) => self
+                .node(parent)
+                .unwrap()
+                .children
+                .iter()
+                .position(|c| *c == r)
+                .unwrap(),
+            None => self.node(parent).unwrap().children.len(),
+        };
+        self.node_mut(child).unwrap().parent = Some(parent);
+        self.node_mut(parent).unwrap().children.insert(pos, child);
+        self.epoch += 1;
+        Ok(())
+    }
+
+    pub fn remove_child(&mut self, parent: NodeId, child: NodeId) -> Result<(), DomError> {
+        if self.node(child).and_then(|n| n.parent) != Some(parent) {
+            return Err(DomError::NotFound);
+        }
+        self.detach(child);
+        self.epoch += 1;
+        Ok(())
+    }
+
+    pub fn attr(&self, id: NodeId, k: &str) -> Option<&str> {
+        match &self.node(id)?.data {
+            NodeData::Element { attrs, .. } => {
+                attrs.iter().find(|(a, _)| a == k).map(|(_, v)| v.as_str())
+            }
+            _ => None,
+        }
+    }
+
+    pub fn set_attr(&mut self, id: NodeId, k: &str, v: &str) {
+        if let Some(Node {
+            data: NodeData::Element { attrs, .. },
+            ..
+        }) = self.node_mut(id)
+        {
+            match attrs.iter_mut().find(|(a, _)| a == k) {
+                Some(e) => e.1 = v.to_string(),
+                None => attrs.push((k.to_string(), v.to_string())),
+            }
+            self.epoch += 1;
+        }
+    }
+
+    pub fn remove_attr(&mut self, id: NodeId, k: &str) {
+        if let Some(Node {
+            data: NodeData::Element { attrs, .. },
+            ..
+        }) = self.node_mut(id)
+        {
+            attrs.retain(|(a, _)| a != k);
+            self.epoch += 1;
+        }
+    }
+
+    /// Set character data of a Text/Comment node.
+    pub fn set_data(&mut self, id: NodeId, v: &str) {
+        if let Some(n) = self.node_mut(id) {
+            match &mut n.data {
+                NodeData::Text(t) | NodeData::Comment(t) => *t = v.to_string(),
+                _ => return,
+            }
+            self.epoch += 1;
+        }
+    }
+
+    pub fn text_content(&self, id: NodeId) -> String {
+        match self.node(id).map(|n| &n.data) {
+            Some(NodeData::Text(t)) | Some(NodeData::Comment(t)) => t.clone(),
+            Some(NodeData::Document) | Some(NodeData::Doctype(_)) | None => String::new(),
+            Some(NodeData::Element { .. }) => self
+                .descendants(id)
+                .into_iter()
+                .filter_map(|n| match &self.node(n).unwrap().data {
+                    NodeData::Text(t) => Some(t.as_str()),
+                    _ => None,
+                })
+                .collect(),
+        }
+    }
+
+    /// Replace all children with a single text node (or nothing for "").
+    pub fn set_text_content(&mut self, id: NodeId, v: &str) {
+        match self.node(id).map(|n| &n.data) {
+            Some(NodeData::Text(_)) | Some(NodeData::Comment(_)) => self.set_data(id, v),
+            Some(NodeData::Element { .. }) => {
+                for c in self.node(id).unwrap().children.clone() {
+                    self.detach(c);
+                }
+                if !v.is_empty() {
+                    let t = self.new_node(NodeData::Text(v.to_string()));
+                    self.append(id, t);
+                }
+                self.epoch += 1;
+            }
+            _ => {}
+        }
+    }
+
+    /// HTML fragment serialization (WHATWG 13.3) of `id`'s children, HTML namespace only.
+    pub fn inner_html(&self, id: NodeId) -> String {
+        let mut out = String::new();
+        let raw = matches!(
+            self.name(id),
+            Some("style" | "script" | "xmp" | "iframe" | "noembed" | "noframes" | "plaintext")
+        );
+        for c in self
+            .node(id)
+            .map(|n| n.children.clone())
+            .unwrap_or_default()
+        {
+            self.serialize(c, raw, &mut out);
+        }
+        out
+    }
+
+    fn serialize(&self, id: NodeId, raw_parent: bool, out: &mut String) {
+        const VOID: &[&str] = &[
+            "area", "base", "basefont", "bgsound", "br", "col", "embed", "frame", "hr", "img",
+            "input", "keygen", "link", "meta", "param", "source", "track", "wbr",
+        ];
+        let Some(n) = self.node(id) else { return };
+        match &n.data {
+            NodeData::Text(t) if raw_parent => out.push_str(t),
+            NodeData::Text(t) => {
+                for ch in t.chars() {
+                    match ch {
+                        '&' => out.push_str("&amp;"),
+                        '\u{a0}' => out.push_str("&nbsp;"),
+                        '<' => out.push_str("&lt;"),
+                        '>' => out.push_str("&gt;"),
+                        c => out.push(c),
+                    }
+                }
+            }
+            NodeData::Comment(c) => {
+                out.push_str("<!--");
+                out.push_str(c);
+                out.push_str("-->");
+            }
+            NodeData::Doctype(d) => {
+                out.push_str("<!DOCTYPE ");
+                out.push_str(d);
+                out.push('>');
+            }
+            NodeData::Document => out.push_str(&self.inner_html(id)),
+            NodeData::Element { name, attrs } => {
+                out.push('<');
+                out.push_str(name);
+                for (k, v) in attrs {
+                    out.push(' ');
+                    out.push_str(k);
+                    out.push_str("=\"");
+                    for ch in v.chars() {
+                        match ch {
+                            '&' => out.push_str("&amp;"),
+                            '\u{a0}' => out.push_str("&nbsp;"),
+                            '"' => out.push_str("&quot;"),
+                            c => out.push(c),
+                        }
+                    }
+                    out.push('"');
+                }
+                out.push('>');
+                if VOID.contains(&name.as_str()) {
+                    return;
+                }
+                out.push_str(&self.inner_html(id));
+                out.push_str("</");
+                out.push_str(name);
+                out.push('>');
+            }
+        }
+    }
+
     pub fn live_nodes(&self) -> usize {
         self.slots.iter().filter(|s| s.node.is_some()).count()
     }

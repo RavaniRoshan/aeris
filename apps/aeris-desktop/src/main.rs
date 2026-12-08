@@ -71,6 +71,7 @@ impl Page {
         let ctx = aeris_style::Context {
             viewport_w: width as f32,
             viewport_h: height as f32,
+            scripting: false,
         };
         let styles = aeris_style::compute(&doc, ctx);
         let lay = aeris_layout::layout(&doc, &styles, &self.fonts, ctx);
@@ -114,6 +115,12 @@ impl Page {
             Ok(frame) => {
                 for u in &frame.unsupported {
                     eprintln!("unsupported: {u}");
+                }
+                // Console output is page content: printed only when the user opts in.
+                if std::env::var_os("AERIS_DEVTOOLS_CONSOLE").is_some() {
+                    for c in &frame.console {
+                        eprintln!("[console] {c}");
+                    }
                 }
                 self.raster(&frame.list)
             }

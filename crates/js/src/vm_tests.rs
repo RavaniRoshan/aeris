@@ -282,3 +282,17 @@ fn accessors_and_define_property() {
         "TypeError"
     );
 }
+
+#[test]
+fn wall_clock_budget_terminates() {
+    let l = Limits {
+        max_duration: Some(std::time::Duration::from_millis(50)),
+        ..Limits::default()
+    };
+    let t = std::time::Instant::now();
+    assert_eq!(
+        run_script("for (;;) {}", l).outcome,
+        Outcome::Terminated("execution budget exhausted (time limit)".into())
+    );
+    assert!(t.elapsed().as_millis() < 2000);
+}

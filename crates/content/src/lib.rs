@@ -79,23 +79,56 @@ impl FontSource for BrokeredFonts<'_> {
     }
 }
 
+struct Rendered {
+    list: DisplayList,
+    unsupported: Vec<String>,
+    console: Vec<String>,
+}
+
+const MAX_CONSOLE_LINES: usize = 1000;
+const MAX_CONSOLE_LINE: usize = 2000;
+
 fn render_document(
     fonts: &Fonts<BrokeredFonts>,
     html: &str,
     w: u32,
     h: u32,
-) -> Result<(DisplayList, Vec<String>), String> {
+) -> Result<Rendered, String> {
     let doc =
         aeris_dom::parse(html, aeris_html::Limits::default()).map_err(|e| format!("{e:?}"))?;
+    // Scripts run inside the sandboxed renderer with step and heap budgets.
+    let js_limits = aeris_js::Limits {
+        max_duration: Some(std::time::Duration::from_secs(5)),
+        max_heap_objects: 4_000_000,
+        ..aeris_js::Limits::default()
+    };
+    let (doc, run) = aeris_webapi::run_page_scripts(doc, js_limits);
+    let mut console: Vec<String> = run
+        .console
+        .iter()
+        .cloned()
+        .chain(run.errors.iter().cloned())
+        .take(MAX_CONSOLE_LINES)
+        .map(|l| l.chars().take(MAX_CONSOLE_LINE).collect())
+        .collect();
+    if run.console.len() + run.errors.len() > MAX_CONSOLE_LINES {
+        console.push("(console output truncated)".into());
+    }
     let ctx = aeris_style::Context {
         viewport_w: w as f32,
         viewport_h: h as f32,
+        scripting: true,
     };
     let styles = aeris_style::compute(&doc, ctx);
     let lay = aeris_layout::layout(&doc, &styles, fonts, ctx);
-    let mut unsupported = styles.unsupported.clone();
+    let mut unsupported = run.unsupported.clone();
+    unsupported.extend(styles.unsupported.iter().cloned());
     unsupported.extend(lay.unsupported.iter().cloned());
-    Ok((aeris_layout::display_list(&lay), unsupported))
+    Ok(Rendered {
+        list: aeris_layout::display_list(&lay),
+        unsupported,
+        console,
+    })
 }
 
 /// Entry point of a renderer process. The IPC channel is the process's stdin (a Unix socket).
@@ -144,13 +177,14 @@ pub fn renderer_main() -> ! {
                 height,
                 html,
             } => match render_document(&fonts, &html, width, height) {
-                Ok((list, unsupported)) => send(
+                Ok(r) => send(
                     &chan,
                     &ToBrowser::Frame {
                         doc,
                         epoch,
-                        list,
-                        unsupported,
+                        list: r.list,
+                        unsupported: r.unsupported,
+                        console: r.console,
                     },
                 ),
                 Err(message) => send(
@@ -195,6 +229,8 @@ pub enum HostError {
 pub struct Frame {
     pub list: DisplayList,
     pub unsupported: Vec<String>,
+    /// Page console output (page content: do not log unless the user enabled it).
+    pub console: Vec<String>,
 }
 
 pub struct RendererHost {
@@ -392,6 +428,7 @@ impl RendererHost {
                     epoch: e,
                     list,
                     unsupported,
+                    console,
                 } => {
                     if d != doc || e != epoch {
                         self.kill();
@@ -403,7 +440,11 @@ impl RendererHost {
                         self.kill();
                         return Err(HostError::Protocol(err));
                     }
-                    return Ok(Frame { list, unsupported });
+                    return Ok(Frame {
+                        list,
+                        unsupported,
+                        console,
+                    });
                 }
                 ToBrowser::LoadError {
                     doc: d,

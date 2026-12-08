@@ -87,5 +87,20 @@ mod syntax;
 pub use selector::SUPPORTED_PSEUDO;
 pub use syntax::{parse_declarations, parse_stylesheet, tokenize};
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SelectorError {
+    Invalid,
+    Unsupported(String),
+}
+
+/// Parse a selector list (e.g. for `querySelector`).
+pub fn parse_selector_list(s: &str) -> Result<Vec<Selector>, SelectorError> {
+    let toks = tokenize(s);
+    selector::parse_list(&toks).map_err(|e| match e {
+        selector::SelErr::Invalid => SelectorError::Invalid,
+        selector::SelErr::Unsupported(u) => SelectorError::Unsupported(u),
+    })
+}
+
 #[cfg(test)]
 mod tests;

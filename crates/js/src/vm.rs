@@ -283,6 +283,8 @@ pub struct Limits {
     pub max_string_len: usize,
     /// Testing aid: force a full collection every N instructions (GC stress mode).
     pub gc_interval: Option<u64>,
+    /// Wall-clock budget for one realm, checked every 65536 instructions.
+    pub max_duration: Option<std::time::Duration>,
 }
 
 impl Default for Limits {
@@ -293,6 +295,7 @@ impl Default for Limits {
             max_frames: 2000,
             max_string_len: 1 << 28,
             gc_interval: None,
+            max_duration: None,
         }
     }
 }
@@ -316,6 +319,10 @@ pub struct Vm {
     pub rng: u64,
     /// True while a native function is invoked via `new` (read it before any nested call).
     pub constructing: bool,
+    /// `name` of the native function currently being invoked (lets one native serve many
+    /// accessors). Read it before any nested call.
+    pub native_name: &'static str,
+    started: std::time::Instant,
 }
 
 macro_rules! throw {
@@ -396,6 +403,8 @@ impl Vm {
             output: vec![],
             rng: seed,
             constructing: false,
+            native_name: "",
+            started: std::time::Instant::now(),
         };
         crate::builtins::install(&mut vm);
         vm
@@ -560,6 +569,15 @@ impl Vm {
         self.steps += 1;
         if self.steps > self.limits.max_steps {
             return Err(Abrupt::Terminate("execution budget exhausted".into()));
+        }
+        if self.steps & 0xffff == 0 {
+            if let Some(d) = self.limits.max_duration {
+                if self.started.elapsed() > d {
+                    return Err(Abrupt::Terminate(
+                        "execution budget exhausted (time limit)".into(),
+                    ));
+                }
+            }
         }
         let stress = self
             .limits
@@ -1101,8 +1119,9 @@ impl Vm {
         };
         let fo = *fo;
         match &self.heap.get(fo).kind {
-            Kind::Native { f: nf, .. } => {
+            Kind::Native { f: nf, name, .. } => {
                 let nf = *nf;
+                self.native_name = name;
                 self.native_depth += 1;
                 if self.native_depth > 200 {
                     self.native_depth -= 1;

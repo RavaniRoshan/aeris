@@ -22,6 +22,7 @@ fn ctx() -> Context {
     Context {
         viewport_w: 800.0,
         viewport_h: 600.0,
+        scripting: false,
     }
 }
 

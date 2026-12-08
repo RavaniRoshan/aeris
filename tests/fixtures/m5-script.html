@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>Aeris M5 script fixture</title>
+<style>
+  body { font-family: sans-serif; margin: 24px; background: #F7F8FA; color: #17212B }
+  .row { padding: 6px 10px; margin: 4px 0; border-left: 4px solid #176C65; background: #fff }
+  .even { background: #e8f3f1 }
+  #status { color: #176C65; font-weight: bold }
+</style>
+</head>
+<body>
+<h1>Script-generated content</h1>
+<p id="status">scripts did not run</p>
+<div id="list"></div>
+<noscript><p>This text is hidden because scripting is enabled.</p></noscript>
+<script>
+  const list = document.getElementById('list');
+  const fib = n => n < 2 ? n : fib(n - 1) + fib(n - 2);
+  for (let i = 1; i <= 6; i++) {
+    const row = document.createElement('div');
+    row.className = 'row';
+    if (i % 2 === 0) row.classList.add('even');
+    row.textContent = `fib(${i * 3}) = ${fib(i * 3)}`;
+    list.appendChild(row);
+  }
+  document.addEventListener('DOMContentLoaded', () => {
+    document.getElementById('status').textContent = 'DOMContentLoaded fired; ' + list.children.length + ' rows built by JavaScript';
+  });
+  setTimeout(() => {
+    const p = document.createElement('p');
+    p.innerHTML = 'A <b>timer</b> added this paragraph (virtual time).';
+    p.style.color = 'rebeccapurple';
+    document.body.appendChild(p);
+  }, 100);
+</script>
+</body>
+</html>

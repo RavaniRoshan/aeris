@@ -16,6 +16,8 @@ use std::collections::HashMap;
 pub struct Context {
     pub viewport_w: f32,
     pub viewport_h: f32,
+    /// Scripting enabled: `<noscript>` content is not rendered (HTML 15.3.1).
+    pub scripting: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -758,7 +760,11 @@ pub fn compute(doc: &Document, ctx: Context) -> Styles {
         }
     };
     let mut rules = vec![];
-    let ua = parse_stylesheet(include_str!("ua.css"));
+    let mut ua_src = include_str!("ua.css").to_string();
+    if ctx.scripting {
+        ua_src.push_str("\nnoscript { display: none }\n");
+    }
+    let ua = parse_stylesheet(&ua_src);
     for r in ua.rules {
         let order = rules.len();
         rules.push(FlatRule {

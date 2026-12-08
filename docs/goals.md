@@ -25,7 +25,8 @@ Status values: DONE (evidence in logs), IN-PROGRESS, TODO, BLOCKED(reason). "Lau
 | G-M4b | Brokered fonts | M4 | DONE |
 | G-M4c | Typed IPC, renderer process, crash isolation, desktop integration | M4 | DONE (Linux) |
 | G-M4d | Windows/macOS sandboxes, GPU/utility processes, async IPC | M4 | TODO (no Windows/macOS machine here) |
-| G-M5 | Web bindings, event loop | M5 | TODO |
+| G-M5a | DOM bindings, events, timers, scripts in sandboxed renderer | M5 | DONE (subset) |
+| G-M5b | Input events + hit testing, layout queries, getComputedStyle, cross-heap DOM GC | M5 | TODO |
 | G-M6 | Network, TLS, security policy, online gate | M6 | TODO (online stays disabled) |
 | G-M7..M11 | Desktop alpha ... beta | | TODO |
 | G-M12 | Stable candidate: independent audit, signed releases | M12 | BLOCKED: needs external auditors, signing certs, maintainers |

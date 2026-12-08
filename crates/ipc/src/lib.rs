@@ -83,11 +83,14 @@ pub enum ToBrowser {
     NeedFallback {
         ch: u32,
     },
+    /// `console`: page console output and uncaught errors (page content; the browser must not log it
+    /// unless the user enabled developer output).
     Frame {
         doc: DocId,
         epoch: u32,
         list: DisplayList,
         unsupported: Vec<String>,
+        console: Vec<String>,
     },
     LoadError {
         doc: DocId,
@@ -443,14 +446,17 @@ impl ToBrowser {
                 epoch,
                 list,
                 unsupported,
+                console,
             } => {
                 e.u8(4);
                 e.u64(doc.0);
                 e.u32(*epoch);
                 enc_list(&mut e, list);
-                e.u32(unsupported.len() as u32);
-                for u in unsupported {
-                    e.str(u);
+                for v in [unsupported, console] {
+                    e.u32(v.len() as u32);
+                    for u in v {
+                        e.str(u);
+                    }
                 }
             }
             ToBrowser::LoadError {
@@ -485,16 +491,20 @@ impl ToBrowser {
                 let doc = DocId(d.u64()?);
                 let epoch = d.u32()?;
                 let list = dec_list(&mut d)?;
-                let n = d.count(4, 10_000)?;
-                let mut unsupported = Vec::with_capacity(n);
-                for _ in 0..n {
-                    unsupported.push(d.str()?);
+                let mut lists = [vec![], vec![]];
+                for l in lists.iter_mut() {
+                    let n = d.count(4, 10_000)?;
+                    for _ in 0..n {
+                        l.push(d.str()?);
+                    }
                 }
+                let [unsupported, console] = lists;
                 ToBrowser::Frame {
                     doc,
                     epoch,
                     list,
                     unsupported,
+                    console,
                 }
             }
             5 => ToBrowser::LoadError {
@@ -660,6 +670,7 @@ mod tests {
                 epoch: 2,
                 list: sample_list(),
                 unsupported: vec!["x".into()],
+                console: vec!["c".into()],
             },
             ToBrowser::LoadError {
                 doc: DocId(1),
@@ -712,6 +723,7 @@ mod tests {
             epoch: 2,
             list: sample_list(),
             unsupported: vec![],
+            console: vec![],
         }
         .encode();
         for n in 0..full.len() {

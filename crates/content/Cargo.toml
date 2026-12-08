@@ -12,6 +12,8 @@ aeris-layout = { path = "../layout" }
 aeris-text = { path = "../text" }
 aeris-ipc = { path = "../ipc" }
 aeris-sandbox = { path = "../sandbox" }
+aeris-webapi = { path = "../webapi" }
+aeris-js = { path = "../js" }
 
 [[bin]]
 name = "aeris-renderer"

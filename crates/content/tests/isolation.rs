@@ -77,3 +77,67 @@ fn unsupported_content_reports_load_error() {
     // The renderer survives a load error and keeps serving.
     assert!(h.render(&fonts, DocId(4), 8, "<p>ok</p>", 100, 100).is_ok());
 }
+
+#[test]
+fn scripts_run_inside_the_sandboxed_renderer() {
+    let fonts = LocalFonts::load().unwrap();
+    let mut h = RendererHost::spawn(exe(), &[], fonts.catalog()).unwrap();
+    let html = "<body><p id=p>static</p><script>
+        document.body.style.backgroundColor = 'rgb(10, 20, 30)';
+        document.getElementById('p').textContent = 'changed by script';
+        console.log('hello from page', 1 + 1);
+        let fsOk = typeof require === 'undefined' && typeof fetch === 'undefined';
+        console.log('no fs/network APIs:', fsOk);
+        null.boom;
+    </script><noscript>hidden when scripting</noscript>";
+    let f = h
+        .render(&fonts, DocId(5), 1, html, 400, 300)
+        .expect("frame");
+    assert_eq!(f.list.background, aeris_layout::Rgba(10, 20, 30, 255));
+    assert_eq!(f.console[0], "hello from page 2");
+    assert_eq!(f.console[1], "no fs/network APIs: true");
+    assert!(
+        f.console[2].starts_with("Uncaught TypeError: Cannot read properties of null"),
+        "{:?}",
+        f.console
+    );
+    // "changed by script" is 17 characters; the static text was 6 and noscript is not rendered.
+    let glyphs: usize = f
+        .list
+        .items
+        .iter()
+        .map(|i| {
+            if let Item::Glyphs { glyphs, .. } = i {
+                glyphs.len()
+            } else {
+                0
+            }
+        })
+        .sum();
+    assert_eq!(glyphs, 17, "{glyphs}");
+}
+
+#[test]
+fn runaway_script_does_not_hang_the_browser() {
+    let fonts = LocalFonts::load().unwrap();
+    let mut h = RendererHost::spawn(exe(), &[], fonts.catalog()).unwrap();
+    let t = std::time::Instant::now();
+    let f = h
+        .render(
+            &fonts,
+            DocId(6),
+            1,
+            "<script>for (;;) {}</script><p>x</p>",
+            200,
+            100,
+        )
+        .expect("frame after budget");
+    assert!(
+        f.console
+            .iter()
+            .any(|c| c.contains("execution budget exhausted")),
+        "{:?}",
+        f.console
+    );
+    assert!(t.elapsed().as_secs() < 20, "took {:?}", t.elapsed());
+}

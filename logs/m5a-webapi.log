@@ -1,0 +1,22 @@
+   Compiling aeris-webapi v0.0.1 (/home/shiva/Rustanium/crates/webapi)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.61s
+     Running unittests src/lib.rs (target/debug/deps/aeris_webapi-14ae5d84301dc2e9)
+
+running 8 tests
+test tests::errors_are_reported_and_later_scripts_still_run ... ok
+test tests::inner_html_and_style ... ok
+test tests::hierarchy_errors_throw_dom_exceptions ... ok
+test tests::events_capture_bubble_and_default_prevented ... ok
+test tests::dom_reads_and_mutations ... ok
+test tests::lifecycle_events_and_timers ... ok
+test tests::runaway_scripts_are_terminated ... ok
+test tests::wrapper_identity_and_expandos_survive_gc ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s
+
+   Doc-tests aeris_webapi
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

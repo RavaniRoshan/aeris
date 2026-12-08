@@ -109,3 +109,48 @@ fn noscript_in_head_unsupported() {
         Some(ParseError::Unsupported("noscript in head"))
     );
 }
+
+#[test]
+fn mutation_primitives_and_errors() {
+    let mut d = parse("<div id=a><p>x</p></div>", aeris_html::Limits::default()).unwrap();
+    let body = d.find_first("body").unwrap();
+    let div = d.find_first("div").unwrap();
+    let p = d.find_first("p").unwrap();
+    let e0 = d.epoch;
+    let s = d.create_element("span");
+    d.insert_before(div, s, Some(p)).unwrap();
+    assert!(d.epoch > e0);
+    assert_eq!(d.node(div).unwrap().children, vec![s, p]);
+    assert_eq!(
+        d.insert_before(p, div, None),
+        Err(DomError::HierarchyRequest)
+    );
+    assert_eq!(d.insert_before(div, s, Some(body)), Err(DomError::NotFound));
+    assert_eq!(d.remove_child(body, p), Err(DomError::NotFound));
+    d.remove_child(div, p).unwrap();
+    assert_eq!(d.node(p).unwrap().parent, None);
+    d.set_attr(s, "class", "c1");
+    assert_eq!(d.attr(s, "class"), Some("c1"));
+    d.set_attr(s, "class", "c2");
+    d.remove_attr(s, "id");
+    assert_eq!(d.attr(s, "class"), Some("c2"));
+    d.set_text_content(s, "a<b&c");
+    assert_eq!(d.text_content(div), "a<b&c");
+    assert_eq!(d.inner_html(div), "<span class=\"c2\">a&lt;b&amp;c</span>");
+}
+
+#[test]
+fn serialization_rules() {
+    let d = parse(
+        "<style>a>b</style><p title='a\"b&amp;'>x<br>y<!--c--></p>",
+        aeris_html::Limits::default(),
+    )
+    .unwrap();
+    let body = d.find_first("body").unwrap();
+    assert_eq!(
+        d.inner_html(body),
+        "<p title=\"a&quot;b&amp;\">x<br>y<!--c--></p>"
+    );
+    let head = d.find_first("head").unwrap();
+    assert_eq!(d.inner_html(head), "<style>a>b</style>");
+}

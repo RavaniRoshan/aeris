@@ -15,10 +15,12 @@ dependencies = [
  "aeris-dom",
  "aeris-html",
  "aeris-ipc",
+ "aeris-js",
  "aeris-layout",
  "aeris-sandbox",
  "aeris-style",
  "aeris-text",
+ "aeris-webapi",
 ]
 
 [[package]]
@@ -51,8 +53,10 @@ dependencies = [
 name = "aeris-headless"
 version = "0.0.1"
 dependencies = [
+ "aeris-content",
  "aeris-dom",
  "aeris-html",
+ "aeris-ipc",
  "aeris-layout",
  "aeris-raster",
  "aeris-style",
@@ -127,6 +131,17 @@ dependencies = [
  "fontdb",
  "rustybuzz",
  "ttf-parser",
+]
+
+[[package]]
+name = "aeris-webapi"
+version = "0.0.1"
+dependencies = [
+ "aeris-css",
+ "aeris-dom",
+ "aeris-html",
+ "aeris-js",
+ "aeris-style",
 ]
 
 [[package]]
