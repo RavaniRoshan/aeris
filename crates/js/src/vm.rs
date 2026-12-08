@@ -317,6 +317,8 @@ pub enum Kind {
     },
     /// WeakMap (false) / WeakSet (true): object keys are weak (ephemerons).
     WeakColl(Box<crate::builtins_collections::WeakData>, bool),
+    /// Date instance: [[DateValue]] (time value, NaN when invalid).
+    Date(f64),
     /// WeakRef target (None once collected).
     WeakRef(Option<crate::builtins_collections::WeakTarget>),
     FinReg(Box<crate::builtins_collections::FinRegData>),
@@ -595,6 +597,8 @@ pub struct Vm {
     pub set_iter_proto: Option<ObjRef>,
     /// [[KeptAlive]] (9.10): WeakRef targets observed during the current job.
     pub kept_alive: Vec<ObjRef>,
+    /// Local time zone: offset in ms east of UTC for a UTC time value (None = UTC).
+    pub local_tz_offset: Option<Box<dyn Fn(f64) -> f64>>,
 }
 
 #[derive(Clone, Copy)]
@@ -773,6 +777,7 @@ impl Vm {
             map_iter_proto: None,
             set_iter_proto: None,
             kept_alive: vec![],
+            local_tz_offset: None,
         };
         crate::builtins::install(&mut vm);
         crate::builtins_core::install(&mut vm);
@@ -782,6 +787,7 @@ impl Vm {
         crate::builtins_regexp::install(&mut vm);
         crate::builtins_json::install(&mut vm);
         crate::builtins_collections::install(&mut vm);
+        crate::builtins_date::install(&mut vm);
         vm
     }
 

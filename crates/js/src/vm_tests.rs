@@ -579,3 +579,15 @@ fn weak_collections_are_ephemerons() {
         .sum();
     assert_eq!(live_entries, 1);
 }
+
+#[test]
+fn date_arithmetic_parse_format() {
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/date.js"))
+        .unwrap();
+    let out = run(&src);
+    // Only the time-zone-independent, clock-independent lines are compared (UTC realm).
+    let expected =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/date.out"))
+            .unwrap();
+    assert_eq!(out, expected.trim_end());
+}

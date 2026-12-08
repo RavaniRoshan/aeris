@@ -7,6 +7,7 @@ mod builtins;
 pub mod builtins_array;
 pub mod builtins_collections;
 mod builtins_core;
+pub mod builtins_date;
 mod builtins_gen;
 mod builtins_json;
 pub mod builtins_promise;

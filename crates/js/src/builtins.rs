@@ -598,6 +598,7 @@ fn object_to_string(vm: &mut Vm, t: Value, _a: &[Value]) -> Result<Value, Abrupt
     let builtin = match &vm.heap.get(o).kind {
         Kind::Array(_) => "Array",
         Kind::Arguments { .. } => "Arguments",
+        Kind::Date(_) => "Date",
         Kind::Closure(_)
         | Kind::Native { .. }
         | Kind::NativeClosure { .. }
