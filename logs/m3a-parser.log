@@ -1,0 +1,23 @@
+   Compiling aeris-js v0.0.1 (/home/shiva/Rustanium/crates/js)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.88s
+     Running unittests src/lib.rs (target/debug/deps/aeris_js-65375212e84f34a1)
+
+running 9 tests
+test parser_tests::asi ... ok
+test parser_tests::control_flow ... ok
+test parser_tests::declarations_functions_and_closures ... ok
+test parser_tests::literals_and_precedence ... ok
+test parser_tests::unsupported_is_explicit ... ok
+test parser_tests::early_errors ... ok
+test value::tests::number_to_string_cases ... ok
+test parser_tests::objects_arrays_templates ... ok
+test parser_tests::limits_and_garbage ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.53s
+
+   Doc-tests aeris_js
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
