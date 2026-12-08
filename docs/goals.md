@@ -5,7 +5,7 @@ Status values: DONE (evidence in logs), IN-PROGRESS, TODO, BLOCKED(reason). "Lau
 | ID | Goal | Plan ref | Status |
 |---|---|---|---|
 | G-M0a | Workspace, tests, clippy, headless fixture CLI | M0 | DONE (Linux only) |
-| G-M0b | Compile supplied prototype + desktop smoke | M0 | BLOCKED: prototype not provided |
+| G-M0b | Compile supplied prototype + desktop smoke | M0 | Prototype: N/A (not provided). Desktop smoke: DONE on Linux X11 only |
 | G-M0c | ADRs, research ledger, risk register | M0 | IN-PROGRESS (ADR 0001-0003, ledger, register exist; suite pins blocked by network) |
 | G-M1a | Tokenizer subset | M1 | DONE (subset) |
 | G-M1b | Arena DOM + tree builder subset + snapshot | M1 | DONE (subset) |
@@ -14,7 +14,7 @@ Status values: DONE (evidence in logs), IN-PROGRESS, TODO, BLOCKED(reason). "Lau
 | G-M2b | Cascade + computed style | M2 | DONE (subset) |
 | G-M2c | Block/inline layout + display list | M2 | DONE (subset) |
 | G-M2d | System fonts, shaping, CPU raster, PNG CLI | M2 | DONE (Linux) |
-| G-M2e | Native desktop window showing a fixture | M0/M2 | TODO |
+| G-M2e | Native desktop window showing a fixture | M0/M2 | DONE (Linux X11 only, ADR 0004) |
 | G-M2f | WPT reftests with denominator | M2 | BLOCKED (network) |
 | G-M3 | JS lexer/parser/bytecode/VM/GC + Test262 | M3 | TODO |
 | G-M4 | Processes, IPC, sandbox per OS | M4 | TODO |

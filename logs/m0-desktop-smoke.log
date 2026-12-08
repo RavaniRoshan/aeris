@@ -1,0 +1,3 @@
+smoke: window 800x600, pixels read 480000, matching 480000/480000, non-background pixels in frame 96458
+smoke: PASS
+exit=0

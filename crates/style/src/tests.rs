@@ -19,7 +19,10 @@ fn find(d: &Document, name: &str, nth: usize) -> NodeId {
     out[nth]
 }
 fn ctx() -> Context {
-    Context { viewport_w: 800.0, viewport_h: 600.0 }
+    Context {
+        viewport_w: 800.0,
+        viewport_h: 600.0,
+    }
 }
 
 #[test]
@@ -57,9 +60,15 @@ fn selectors_match() {
     let s = compute(&d, ctx());
     assert_eq!(s.get(find(&d, "p", 0)).unwrap().color, Rgba(0, 0, 0, 255));
     assert_eq!(s.get(find(&d, "p", 1)).unwrap().color, Rgba(255, 0, 0, 255));
-    assert_eq!(s.get(find(&d, "li", 0)).unwrap().color, Rgba(0, 255, 0, 255));
+    assert_eq!(
+        s.get(find(&d, "li", 0)).unwrap().color,
+        Rgba(0, 255, 0, 255)
+    );
     assert_eq!(s.get(find(&d, "li", 1)).unwrap().color, Rgba(0, 0, 0, 255));
-    assert_eq!(s.get(find(&d, "b", 0)).unwrap().color, Rgba(0xaa, 0xbb, 0xcc, 255));
+    assert_eq!(
+        s.get(find(&d, "b", 0)).unwrap().color,
+        Rgba(0xaa, 0xbb, 0xcc, 255)
+    );
 }
 
 #[test]
@@ -68,8 +77,14 @@ fn units_and_shorthands() {
     let s = compute(&d, ctx());
     let div = s.get(find(&d, "div", 0)).unwrap();
     assert_eq!(div.font_size, 30.0);
-    assert_eq!(div.margin, [Lpa::Px(20.0), Lpa::Auto, Lpa::Px(20.0), Lpa::Auto]);
-    assert_eq!(div.padding, [Lpa::Px(30.0), Lpa::Px(2.0), Lpa::Percent(3.0), Lpa::Px(2.0)]);
+    assert_eq!(
+        div.margin,
+        [Lpa::Px(20.0), Lpa::Auto, Lpa::Px(20.0), Lpa::Auto]
+    );
+    assert_eq!(
+        div.padding,
+        [Lpa::Px(30.0), Lpa::Px(2.0), Lpa::Percent(3.0), Lpa::Px(2.0)]
+    );
     assert_eq!(div.border_width, [2.0; 4]);
     assert_eq!(div.border_style, [BorderStyle::Solid; 4]);
     assert_eq!(div.border_color, [Rgba(255, 0, 0, 255); 4]);
@@ -102,5 +117,8 @@ fn unsupported_is_reported() {
     assert!(s.unsupported.iter().any(|u| u == "@media"));
     assert!(s.unsupported.iter().any(|u| u == "property float"));
     assert!(s.unsupported.iter().any(|u| u == "::after"));
-    assert!(s.unsupported.iter().any(|u| u == "<link rel=stylesheet> loading"));
+    assert!(s
+        .unsupported
+        .iter()
+        .any(|u| u == "<link rel=stylesheet> loading"));
 }

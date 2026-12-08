@@ -5,7 +5,10 @@
 
 mod colors;
 
-use aeris_css::{parse_declarations, parse_stylesheet, Combinator, ComponentValue as Cv, Declaration, Selector, Simple};
+use aeris_css::{
+    parse_declarations, parse_stylesheet, Combinator, ComponentValue as Cv, Declaration, Selector,
+    Simple,
+};
 use aeris_dom::{Document, NodeData, NodeId};
 use std::collections::HashMap;
 
@@ -204,8 +207,17 @@ enum Sv {
     Bool(bool),
 }
 
-const INHERITED: &[&str] =
-    &["color", "font-size", "font-weight", "font-style", "font-family", "line-height", "text-align", "white-space", "visibility"];
+const INHERITED: &[&str] = &[
+    "color",
+    "font-size",
+    "font-weight",
+    "font-style",
+    "font-family",
+    "line-height",
+    "text-align",
+    "white-space",
+    "visibility",
+];
 const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
 
 fn ident(v: &[Cv]) -> Option<String> {
@@ -260,9 +272,16 @@ fn parse_color(v: &Cv) -> Option<Col> {
             if s == "transparent" {
                 return Some(Col::Rgba(Rgba(0, 0, 0, 0)));
             }
-            let k = colors::NAMED.binary_search_by(|(n, _)| (*n).cmp(s.as_str())).ok()?;
+            let k = colors::NAMED
+                .binary_search_by(|(n, _)| (*n).cmp(s.as_str()))
+                .ok()?;
             let c = colors::NAMED[k].1;
-            Some(Col::Rgba(Rgba((c >> 16) as u8, (c >> 8) as u8, c as u8, 255)))
+            Some(Col::Rgba(Rgba(
+                (c >> 16) as u8,
+                (c >> 8) as u8,
+                c as u8,
+                255,
+            )))
         }
         Cv::Hash(h) => {
             if !h.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -273,7 +292,12 @@ fn parse_color(v: &Cv) -> Option<Col> {
                 3 => (d[0] * 17, d[1] * 17, d[2] * 17, 255),
                 4 => (d[0] * 17, d[1] * 17, d[2] * 17, d[3] * 17),
                 6 => (d[0] * 16 + d[1], d[2] * 16 + d[3], d[4] * 16 + d[5], 255),
-                8 => (d[0] * 16 + d[1], d[2] * 16 + d[3], d[4] * 16 + d[5], d[6] * 16 + d[7]),
+                8 => (
+                    d[0] * 16 + d[1],
+                    d[2] * 16 + d[3],
+                    d[4] * 16 + d[5],
+                    d[6] * 16 + d[7],
+                ),
                 _ => return None,
             };
             Some(Col::Rgba(Rgba(r, g, b, a)))
@@ -326,14 +350,22 @@ fn parse_color(v: &Cv) -> Option<Col> {
                     Cv::Number(n) if !commas => Some(n / 100.0),
                     _ => None,
                 };
-                let (s, l) = (num(parts[1])?.clamp(0.0, 1.0), num(parts[2])?.clamp(0.0, 1.0));
+                let (s, l) = (
+                    num(parts[1])?.clamp(0.0, 1.0),
+                    num(parts[2])?.clamp(0.0, 1.0),
+                );
                 let h = h.rem_euclid(360.0);
                 let f = |n: f32| {
                     let k = (n + h / 30.0) % 12.0;
                     let a = s * l.min(1.0 - l);
                     l - a * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0)
                 };
-                Some(Col::Rgba(Rgba(clamp_u8(f(0.0) * 255.0), clamp_u8(f(8.0) * 255.0), clamp_u8(f(4.0) * 255.0), a)))
+                Some(Col::Rgba(Rgba(
+                    clamp_u8(f(0.0) * 255.0),
+                    clamp_u8(f(8.0) * 255.0),
+                    clamp_u8(f(4.0) * 255.0),
+                    a,
+                )))
             }
         }
         _ => None,
@@ -392,13 +424,18 @@ fn parse_longhand(name: &str, v: &[Cv]) -> Result<Option<Sv>, ()> {
             },
             _ => None,
         },
-        "color" | "background-color" | "border-top-color" | "border-right-color" | "border-bottom-color"
+        "color"
+        | "background-color"
+        | "border-top-color"
+        | "border-right-color"
+        | "border-bottom-color"
         | "border-left-color" => one.and_then(parse_color).map(Sv::Color),
         "margin-top" | "margin-right" | "margin-bottom" | "margin-left" | "width" | "height" => {
             if id.as_deref() == Some("auto") {
                 Some(Sv::Auto)
             } else {
-                one.and_then(|x| parse_len(x, true, name.starts_with("margin"))).map(Sv::Len)
+                one.and_then(|x| parse_len(x, true, name.starts_with("margin")))
+                    .map(Sv::Len)
             }
         }
         "padding-top" | "padding-right" | "padding-bottom" | "padding-left" => {
@@ -429,7 +466,9 @@ fn parse_longhand(name: &str, v: &[Cv]) -> Result<Option<Sv>, ()> {
             (Some("bold"), _) => Some(Sv::Weight(700)),
             (Some("bolder"), _) => Some(Sv::Bolder),
             (Some("lighter"), _) => Some(Sv::Lighter),
-            (None, Some(Cv::Number(n))) if (1.0..=1000.0).contains(n) => Some(Sv::Weight(*n as u16)),
+            (None, Some(Cv::Number(n))) if (1.0..=1000.0).contains(n) => {
+                Some(Sv::Weight(*n as u16))
+            }
             _ => None,
         },
         "font-style" => match id.as_deref() {
@@ -518,7 +557,11 @@ fn expand(d: &Declaration) -> Result<Vec<(String, Vec<Cv>)>, String> {
             };
             idx.iter().map(|i| vec![v[*i].clone()]).collect()
         };
-        Ok(SIDES.iter().zip(vals).map(|(s, x)| (format!("{prefix}{s}{suffix}"), x)).collect())
+        Ok(SIDES
+            .iter()
+            .zip(vals)
+            .map(|(s, x)| (format!("{prefix}{s}{suffix}"), x))
+            .collect())
     };
     match d.name.as_str() {
         "margin" => four("margin-", ""),
@@ -527,8 +570,16 @@ fn expand(d: &Declaration) -> Result<Vec<(String, Vec<Cv>)>, String> {
         "border-style" => four("border-", "-style"),
         "border-color" => four("border-", "-color"),
         "border" | "border-top" | "border-right" | "border-bottom" | "border-left" => {
-            let sides: Vec<&str> = if d.name == "border" { SIDES.to_vec() } else { vec![&d.name[7..]] };
-            let (mut w, mut s, mut c) = (vec![Cv::Ident("medium".into())], vec![Cv::Ident("none".into())], vec![Cv::Ident("currentcolor".into())]);
+            let sides: Vec<&str> = if d.name == "border" {
+                SIDES.to_vec()
+            } else {
+                vec![&d.name[7..]]
+            };
+            let (mut w, mut s, mut c) = (
+                vec![Cv::Ident("medium".into())],
+                vec![Cv::Ident("none".into())],
+                vec![Cv::Ident("currentcolor".into())],
+            );
             if global {
                 (w, s, c) = (v.clone(), v.clone(), v.clone());
             } else {
@@ -537,7 +588,9 @@ fn expand(d: &Declaration) -> Result<Vec<(String, Vec<Cv>)>, String> {
                     if !sw && parse_border_width(x).is_some() {
                         w = vec![x.clone()];
                         sw = true;
-                    } else if !ss && matches!(x, Cv::Ident(i) if parse_border_style(&i.to_ascii_lowercase()).is_some()) {
+                    } else if !ss
+                        && matches!(x, Cv::Ident(i) if parse_border_style(&i.to_ascii_lowercase()).is_some())
+                    {
                         s = vec![x.clone()];
                         ss = true;
                     } else if !sc && parse_color(x).is_some() {
@@ -584,7 +637,9 @@ fn expand(d: &Declaration) -> Result<Vec<(String, Vec<Cv>)>, String> {
 
 fn attr<'a>(doc: &'a Document, id: NodeId, k: &str) -> Option<&'a str> {
     match &doc.node(id)?.data {
-        NodeData::Element { attrs, .. } => attrs.iter().find(|(a, _)| a == k).map(|(_, v)| v.as_str()),
+        NodeData::Element { attrs, .. } => {
+            attrs.iter().find(|(a, _)| a == k).map(|(_, v)| v.as_str())
+        }
         _ => None,
     }
 }
@@ -593,8 +648,16 @@ fn parent_el(doc: &Document, id: NodeId) -> Option<NodeId> {
     doc.name(p).map(|_| p)
 }
 fn element_siblings(doc: &Document, id: NodeId) -> Vec<NodeId> {
-    let Some(p) = doc.node(id).and_then(|n| n.parent) else { return vec![id] };
-    doc.node(p).unwrap().children.iter().copied().filter(|c| doc.name(*c).is_some()).collect()
+    let Some(p) = doc.node(id).and_then(|n| n.parent) else {
+        return vec![id];
+    };
+    doc.node(p)
+        .unwrap()
+        .children
+        .iter()
+        .copied()
+        .filter(|c| doc.name(*c).is_some())
+        .collect()
 }
 
 fn match_simple(doc: &Document, el: NodeId, s: &Simple) -> bool {
@@ -602,18 +665,28 @@ fn match_simple(doc: &Document, el: NodeId, s: &Simple) -> bool {
         Simple::Universal => true,
         Simple::Type(t) => doc.name(el) == Some(t.as_str()),
         Simple::Id(i) => attr(doc, el, "id") == Some(i.as_str()),
-        Simple::Class(c) => attr(doc, el, "class").is_some_and(|v| v.split_ascii_whitespace().any(|x| x == c)),
+        Simple::Class(c) => {
+            attr(doc, el, "class").is_some_and(|v| v.split_ascii_whitespace().any(|x| x == c))
+        }
         Simple::AttrExists(a) => attr(doc, el, a).is_some(),
         Simple::AttrEq(a, v) => attr(doc, el, a) == Some(v.as_str()),
         Simple::PseudoClass(p) => match p.as_str() {
-            "root" => doc.node(el).and_then(|n| n.parent).and_then(|p| doc.node(p)).is_some_and(|n| n.data == NodeData::Document),
+            "root" => doc
+                .node(el)
+                .and_then(|n| n.parent)
+                .and_then(|p| doc.node(p))
+                .is_some_and(|n| n.data == NodeData::Document),
             "first-child" => element_siblings(doc, el).first() == Some(&el),
             "last-child" => element_siblings(doc, el).last() == Some(&el),
             "only-child" => element_siblings(doc, el) == [el],
             "empty" => doc.node(el).unwrap().children.iter().all(|c| {
-                matches!(&doc.node(*c).unwrap().data, NodeData::Comment(_)) || matches!(&doc.node(*c).unwrap().data, NodeData::Text(t) if t.is_empty())
+                matches!(&doc.node(*c).unwrap().data, NodeData::Comment(_))
+                    || matches!(&doc.node(*c).unwrap().data, NodeData::Text(t) if t.is_empty())
             }),
-            "link" => matches!(doc.name(el), Some("a" | "area" | "link")) && attr(doc, el, "href").is_some(),
+            "link" => {
+                matches!(doc.name(el), Some("a" | "area" | "link"))
+                    && attr(doc, el, "href").is_some()
+            }
             // No interaction state or history exists yet; :visited never matches (privacy-preserving).
             _ => false,
         },
@@ -688,7 +761,12 @@ pub fn compute(doc: &Document, ctx: Context) -> Styles {
     let ua = parse_stylesheet(include_str!("ua.css"));
     for r in ua.rules {
         let order = rules.len();
-        rules.push(FlatRule { origin_author: false, selectors: r.selectors, decls: r.declarations, order });
+        rules.push(FlatRule {
+            origin_author: false,
+            selectors: r.selectors,
+            decls: r.declarations,
+            order,
+        });
     }
     // Author sheets in tree order.
     let mut stack = vec![doc.root];
@@ -704,10 +782,20 @@ pub fn compute(doc: &Document, ctx: Context) -> Styles {
                 }
                 for r in sheet.rules {
                     let order = rules.len();
-                    rules.push(FlatRule { origin_author: true, selectors: r.selectors, decls: r.declarations, order });
+                    rules.push(FlatRule {
+                        origin_author: true,
+                        selectors: r.selectors,
+                        decls: r.declarations,
+                        order,
+                    });
                 }
             }
-            if name == "link" && attr(doc, id, "rel").is_some_and(|r| r.split_ascii_whitespace().any(|x| x.eq_ignore_ascii_case("stylesheet"))) {
+            if name == "link"
+                && attr(doc, id, "rel").is_some_and(|r| {
+                    r.split_ascii_whitespace()
+                        .any(|x| x.eq_ignore_ascii_case("stylesheet"))
+                })
+            {
                 note(&mut unsupported, "<link rel=stylesheet> loading".into());
             }
         }
@@ -721,7 +809,12 @@ pub fn compute(doc: &Document, ctx: Context) -> Styles {
         // Collect (rank, specificity, order, declaration).
         let mut entries: Vec<(CascadeKey, &Declaration)> = vec![];
         for r in &rules {
-            let spec = r.selectors.iter().filter(|s| matches(doc, s, el)).map(|s| s.specificity()).max();
+            let spec = r
+                .selectors
+                .iter()
+                .filter(|s| matches(doc, s, el))
+                .map(|s| s.specificity())
+                .max();
             let Some(spec) = spec else { continue };
             for d in &r.decls {
                 let rank = match (r.origin_author, d.important) {
@@ -733,7 +826,9 @@ pub fn compute(doc: &Document, ctx: Context) -> Styles {
                 entries.push(((rank, spec, r.order), d));
             }
         }
-        let style_attr = attr(doc, el, "style").map(parse_declarations).unwrap_or_default();
+        let style_attr = attr(doc, el, "style")
+            .map(parse_declarations)
+            .unwrap_or_default();
         for d in &style_attr {
             let rank = if d.important { 2 } else { 1 };
             entries.push(((rank, (u32::MAX, 0, 0), usize::MAX), d));
@@ -768,7 +863,13 @@ pub fn compute(doc: &Document, ctx: Context) -> Styles {
     Styles { map, unsupported }
 }
 
-fn apply_all(s: &mut ComputedStyle, parent: &ComputedStyle, won: &HashMap<String, Sv>, ctx: Context, root_font: f32) {
+fn apply_all(
+    s: &mut ComputedStyle,
+    parent: &ComputedStyle,
+    won: &HashMap<String, Sv>,
+    ctx: Context,
+    root_font: f32,
+) {
     let init = ComputedStyle::initial();
     // Resolve global keywords to either "take parent" or "take initial".
     let resolve = |name: &str| -> Option<Result<Sv, bool>> {
@@ -827,13 +928,21 @@ fn apply_all(s: &mut ComputedStyle, parent: &ComputedStyle, won: &HashMap<String
             _ => None,
         }
     };
-    if let Some(c) = col(resolve("background-color"), parent.background_color, init.background_color) {
+    if let Some(c) = col(
+        resolve("background-color"),
+        parent.background_color,
+        init.background_color,
+    ) {
         s.background_color = c;
     }
     // Initial border-color is currentcolor.
     s.border_color = [color; 4];
     for (i, side) in SIDES.iter().enumerate() {
-        if let Some(c) = col(resolve(&format!("border-{side}-color")), parent.border_color[i], color) {
+        if let Some(c) = col(
+            resolve(&format!("border-{side}-color")),
+            parent.border_color[i],
+            color,
+        ) {
             s.border_color[i] = c;
         }
         let lp = |v: Option<Result<Sv, bool>>, pv: Lpa, iv: Lpa| -> Option<Lpa> {
@@ -845,10 +954,18 @@ fn apply_all(s: &mut ComputedStyle, parent: &ComputedStyle, won: &HashMap<String
                 _ => None,
             }
         };
-        if let Some(x) = lp(resolve(&format!("margin-{side}")), parent.margin[i], init.margin[i]) {
+        if let Some(x) = lp(
+            resolve(&format!("margin-{side}")),
+            parent.margin[i],
+            init.margin[i],
+        ) {
             s.margin[i] = x;
         }
-        if let Some(x) = lp(resolve(&format!("padding-{side}")), parent.padding[i], init.padding[i]) {
+        if let Some(x) = lp(
+            resolve(&format!("padding-{side}")),
+            parent.padding[i],
+            init.padding[i],
+        ) {
             s.padding[i] = x;
         }
         match resolve(&format!("border-{side}-style")) {
@@ -873,7 +990,11 @@ fn apply_all(s: &mut ComputedStyle, parent: &ComputedStyle, won: &HashMap<String
         }
     }
     for (name, i) in [("width", 0), ("height", 1)] {
-        let (pv, iv) = if i == 0 { (parent.width, init.width) } else { (parent.height, init.height) };
+        let (pv, iv) = if i == 0 {
+            (parent.width, init.width)
+        } else {
+            (parent.height, init.height)
+        };
         let r = match resolve(name) {
             Some(Err(true)) => Some(pv),
             Some(Err(false)) => Some(iv),
@@ -901,11 +1022,25 @@ fn apply_all(s: &mut ComputedStyle, parent: &ComputedStyle, won: &HashMap<String
         Some(Ok(Sv::Weight(w))) => s.font_weight = w,
         Some(Ok(Sv::Bolder)) => {
             let p = parent.font_weight;
-            s.font_weight = if p < 350 { 400 } else if p < 550 { 700 } else { 900 };
+            s.font_weight = if p < 350 {
+                400
+            } else if p < 550 {
+                700
+            } else {
+                900
+            };
         }
         Some(Ok(Sv::Lighter)) => {
             let p = parent.font_weight;
-            s.font_weight = if p < 100 { p } else if p < 550 { 100 } else if p < 750 { 400 } else { 700 };
+            s.font_weight = if p < 100 {
+                p
+            } else if p < 550 {
+                100
+            } else if p < 750 {
+                400
+            } else {
+                700
+            };
         }
         _ => {}
     }

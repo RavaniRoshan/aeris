@@ -11,7 +11,10 @@ pub struct NodeId {
 pub enum NodeData {
     Document,
     Doctype(String),
-    Element { name: String, attrs: Vec<(String, String)> },
+    Element {
+        name: String,
+        attrs: Vec<(String, String)>,
+    },
     Text(String),
     Comment(String),
 }
@@ -48,24 +51,47 @@ impl Default for Document {
 
 impl Document {
     pub fn new() -> Self {
-        let mut d = Document { slots: vec![], free: vec![], root: NodeId { index: 0, generation: 0 } };
+        let mut d = Document {
+            slots: vec![],
+            free: vec![],
+            root: NodeId {
+                index: 0,
+                generation: 0,
+            },
+        };
         d.root = d.new_node(NodeData::Document);
         d
     }
     pub fn new_node(&mut self, data: NodeData) -> NodeId {
-        let node = Node { data, parent: None, children: vec![] };
+        let node = Node {
+            data,
+            parent: None,
+            children: vec![],
+        };
         if let Some(index) = self.free.pop() {
             let slot = &mut self.slots[index as usize];
             slot.node = Some(node);
-            NodeId { index, generation: slot.generation }
+            NodeId {
+                index,
+                generation: slot.generation,
+            }
         } else {
             let index = u32::try_from(self.slots.len()).expect("node arena exceeds u32");
-            self.slots.push(Slot { generation: 0, node: Some(node) });
-            NodeId { index, generation: 0 }
+            self.slots.push(Slot {
+                generation: 0,
+                node: Some(node),
+            });
+            NodeId {
+                index,
+                generation: 0,
+            }
         }
     }
     pub fn create_element(&mut self, name: &str) -> NodeId {
-        self.new_node(NodeData::Element { name: name.into(), attrs: vec![] })
+        self.new_node(NodeData::Element {
+            name: name.into(),
+            attrs: vec![],
+        })
     }
     pub fn node(&self, id: NodeId) -> Option<&Node> {
         let slot = self.slots.get(id.index as usize)?;
@@ -98,7 +124,9 @@ impl Document {
         true
     }
     pub fn detach(&mut self, id: NodeId) {
-        let Some(p) = self.node(id).and_then(|n| n.parent) else { return };
+        let Some(p) = self.node(id).and_then(|n| n.parent) else {
+            return;
+        };
         if let Some(pn) = self.node_mut(p) {
             pn.children.retain(|c| *c != id);
         }

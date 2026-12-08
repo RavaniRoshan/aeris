@@ -45,7 +45,11 @@ pub struct Raster {
 }
 
 /// Rasterize `dl`. `max_height` optionally clips to a viewport.
-pub fn rasterize(dl: &DisplayList, fonts: &dyn GlyphOutlines, max_height: Option<u32>) -> Result<Raster, RasterError> {
+pub fn rasterize(
+    dl: &DisplayList,
+    fonts: &dyn GlyphOutlines,
+    max_height: Option<u32>,
+) -> Result<Raster, RasterError> {
     let w = dl.width.ceil().max(1.0);
     if w > MAX_DIM as f32 {
         return Err(RasterError::LimitExceeded("width"));
@@ -67,7 +71,13 @@ pub fn rasterize(dl: &DisplayList, fonts: &dyn GlyphOutlines, max_height: Option
     let mut cache: HashMap<(u32, u16), Option<tiny_skia::Path>> = HashMap::new();
     for it in &dl.items {
         match it {
-            Item::Rect { x, y, w, h, color: c } => {
+            Item::Rect {
+                x,
+                y,
+                w,
+                h,
+                color: c,
+            } => {
                 if let Some(r) = Rect::from_xywh(*x, *y, *w, *h) {
                     let mut p = Paint::default();
                     p.set_color(color(*c));
@@ -75,7 +85,13 @@ pub fn rasterize(dl: &DisplayList, fonts: &dyn GlyphOutlines, max_height: Option
                     pm.fill_rect(r, &p, Transform::identity(), None);
                 }
             }
-            Item::Glyphs { x, y, size, color: c, glyphs } => {
+            Item::Glyphs {
+                x,
+                y,
+                size,
+                color: c,
+                glyphs,
+            } => {
                 if *y - size * 2.0 > h as f32 {
                     continue;
                 }
@@ -85,9 +101,16 @@ pub fn rasterize(dl: &DisplayList, fonts: &dyn GlyphOutlines, max_height: Option
                 for g in glyphs {
                     let path = cache.entry((g.font, g.id)).or_insert_with(|| {
                         let mut b = PB(PathBuilder::new());
-                        if fonts.outline(g.font, g.id, &mut b) { b.0.finish() } else { None }
+                        if fonts.outline(g.font, g.id, &mut b) {
+                            b.0.finish()
+                        } else {
+                            None
+                        }
                     });
-                    let (Some(path), Some(upem)) = (path.as_ref(), fonts.units_per_em(g.font)) else { continue };
+                    let (Some(path), Some(upem)) = (path.as_ref(), fonts.units_per_em(g.font))
+                    else {
+                        continue;
+                    };
                     let s = size / upem;
                     let t = Transform::from_row(s, 0.0, 0.0, -s, x + g.x, y + g.y);
                     pm.fill_path(path, &p, FillRule::Winding, t, None);
@@ -95,7 +118,10 @@ pub fn rasterize(dl: &DisplayList, fonts: &dyn GlyphOutlines, max_height: Option
             }
         }
     }
-    Ok(Raster { pixmap: pm, clipped })
+    Ok(Raster {
+        pixmap: pm,
+        clipped,
+    })
 }
 
 impl Raster {
@@ -145,13 +171,24 @@ mod tests {
             height: 20.0,
             background: Rgba(255, 255, 255, 255),
             items: vec![
-                Item::Rect { x: 0.0, y: 0.0, w: 10.0, h: 10.0, color: Rgba(255, 0, 0, 255) },
+                Item::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 10.0,
+                    h: 10.0,
+                    color: Rgba(255, 0, 0, 255),
+                },
                 Item::Glyphs {
                     x: 10.0,
                     y: 20.0,
                     size: 10.0,
                     color: Rgba(0, 0, 255, 255),
-                    glyphs: vec![aeris_layout::Glyph { font: 0, id: 1, x: 0.0, y: 0.0 }],
+                    glyphs: vec![aeris_layout::Glyph {
+                        font: 0,
+                        id: 1,
+                        x: 0.0,
+                        y: 0.0,
+                    }],
                 },
             ],
         };
@@ -168,9 +205,22 @@ mod tests {
 
     #[test]
     fn limits_and_clipping() {
-        let dl = DisplayList { width: 20000.0, height: 10.0, background: Rgba(0, 0, 0, 255), items: vec![] };
-        assert_eq!(rasterize(&dl, &NoFonts, None).err(), Some(RasterError::LimitExceeded("width")));
-        let dl = DisplayList { width: 10.0, height: 100.0, background: Rgba(0, 0, 0, 255), items: vec![] };
+        let dl = DisplayList {
+            width: 20000.0,
+            height: 10.0,
+            background: Rgba(0, 0, 0, 255),
+            items: vec![],
+        };
+        assert_eq!(
+            rasterize(&dl, &NoFonts, None).err(),
+            Some(RasterError::LimitExceeded("width"))
+        );
+        let dl = DisplayList {
+            width: 10.0,
+            height: 100.0,
+            background: Rgba(0, 0, 0, 255),
+            items: vec![],
+        };
         let r = rasterize(&dl, &NoFonts, Some(50)).unwrap();
         assert!(r.clipped);
         assert_eq!(r.pixmap.height(), 50);

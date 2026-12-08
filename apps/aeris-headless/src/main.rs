@@ -43,7 +43,11 @@ fn main() -> ExitCode {
     while i < args.len() {
         match args[i].as_str() {
             "--width" | "--height" => {
-                let Some(v) = args.get(i + 1).and_then(|v| v.parse::<f32>().ok()).filter(|v| *v >= 1.0 && *v <= 16384.0) else {
+                let Some(v) = args
+                    .get(i + 1)
+                    .and_then(|v| v.parse::<f32>().ok())
+                    .filter(|v| *v >= 1.0 && *v <= 16384.0)
+                else {
                     return usage();
                 };
                 if args[i] == "--width" {
@@ -92,7 +96,10 @@ fn main() -> ExitCode {
                 print!("{}", doc.snapshot());
                 return ExitCode::SUCCESS;
             }
-            let ctx = aeris_style::Context { viewport_w: width, viewport_h: height };
+            let ctx = aeris_style::Context {
+                viewport_w: width,
+                viewport_h: height,
+            };
             let styles = aeris_style::compute(&doc, ctx);
             let fonts = match aeris_text::SystemFonts::load() {
                 Ok(f) => f,
@@ -109,7 +116,9 @@ fn main() -> ExitCode {
                 print!("{}", lay.dump());
                 return ExitCode::SUCCESS;
             }
-            let Some(out) = pos.get(2) else { return usage() };
+            let Some(out) = pos.get(2) else {
+                return usage();
+            };
             let dl = aeris_layout::display_list(&lay);
             let r = match aeris_raster::rasterize(&dl, &fonts, None) {
                 Ok(r) => r,

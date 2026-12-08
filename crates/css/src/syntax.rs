@@ -23,7 +23,9 @@ impl Lexer {
     fn starts_ident(&self, k: usize) -> bool {
         match self.peek(k) {
             Some('-') => {
-                self.peek(k + 1).is_some_and(|c| is_name_start(c) || c == '-') || valid_escape(self.peek(k + 1), self.peek(k + 2))
+                self.peek(k + 1)
+                    .is_some_and(|c| is_name_start(c) || c == '-')
+                    || valid_escape(self.peek(k + 1), self.peek(k + 2))
             }
             Some(c) if is_name_start(c) => true,
             Some('\\') => valid_escape(Some('\\'), self.peek(k + 1)),
@@ -34,7 +36,8 @@ impl Lexer {
         match self.peek(0) {
             Some('+' | '-') => {
                 self.peek(1).is_some_and(|c| c.is_ascii_digit())
-                    || (self.peek(1) == Some('.') && self.peek(2).is_some_and(|c| c.is_ascii_digit()))
+                    || (self.peek(1) == Some('.')
+                        && self.peek(2).is_some_and(|c| c.is_ascii_digit()))
             }
             Some('.') => self.peek(1).is_some_and(|c| c.is_ascii_digit()),
             Some(c) => c.is_ascii_digit(),
@@ -98,7 +101,11 @@ impl Lexer {
             }
         }
         if matches!(self.peek(0), Some('e' | 'E')) {
-            let k = if matches!(self.peek(1), Some('+' | '-')) { 2 } else { 1 };
+            let k = if matches!(self.peek(1), Some('+' | '-')) {
+                2
+            } else {
+                1
+            };
             if self.peek(k).is_some_and(|c| c.is_ascii_digit()) {
                 self.i += k;
                 while self.peek(0).is_some_and(|c| c.is_ascii_digit()) {
@@ -201,7 +208,8 @@ impl Lexer {
         // Comments
         while self.peek(0) == Some('/') && self.peek(1) == Some('*') {
             self.i += 2;
-            while self.i < self.c.len() && !(self.peek(0) == Some('*') && self.peek(1) == Some('/')) {
+            while self.i < self.c.len() && !(self.peek(0) == Some('*') && self.peek(1) == Some('/'))
+            {
                 self.i += 1;
             }
             self.i = (self.i + 2).min(self.c.len());
@@ -234,7 +242,11 @@ impl Lexer {
         }
         self.i += 1;
         Some(match c {
-            '#' if self.peek(0).is_some_and(is_name) || valid_escape(self.peek(0), self.peek(1)) => Tok::Hash(self.name()),
+            '#' if self.peek(0).is_some_and(is_name)
+                || valid_escape(self.peek(0), self.peek(1)) =>
+            {
+                Tok::Hash(self.name())
+            }
             '@' if self.starts_ident(0) => Tok::AtKeyword(self.name()),
             ':' => Tok::Colon,
             ';' => Tok::Semicolon,
@@ -248,7 +260,10 @@ impl Lexer {
 }
 
 pub fn tokenize(s: &str) -> Vec<Tok> {
-    let mut l = Lexer { c: s.chars().collect(), i: 0 };
+    let mut l = Lexer {
+        c: s.chars().collect(),
+        i: 0,
+    };
     let mut out = vec![];
     while let Some(t) = l.next() {
         out.push(t);
@@ -292,7 +307,9 @@ pub fn parse_stylesheet(s: &str) -> Stylesheet {
             // CDO/CDC arrive as delims; ignoring them at top level matches the spec's effect.
             Tok::Delim('<') | Tok::Delim('>') | Tok::Delim('!') => i += 1,
             Tok::AtKeyword(name) => {
-                sheet.unsupported.push(format!("@{}", name.to_ascii_lowercase()));
+                sheet
+                    .unsupported
+                    .push(format!("@{}", name.to_ascii_lowercase()));
                 let mut j = i + 1;
                 while j < t.len() {
                     if t[j] == Tok::Semicolon {
@@ -303,7 +320,11 @@ pub fn parse_stylesheet(s: &str) -> Stylesheet {
                         j = skip_block(&t, j);
                         break;
                     }
-                    j = if closer(&t[j]).is_some() { skip_block(&t, j) } else { j + 1 };
+                    j = if closer(&t[j]).is_some() {
+                        skip_block(&t, j)
+                    } else {
+                        j + 1
+                    };
                 }
                 i = j;
             }
@@ -316,15 +337,26 @@ pub fn parse_stylesheet(s: &str) -> Stylesheet {
                         block = Some(j);
                         break;
                     }
-                    j = if closer(&t[j]).is_some() { skip_block(&t, j) } else { j + 1 };
+                    j = if closer(&t[j]).is_some() {
+                        skip_block(&t, j)
+                    } else {
+                        j + 1
+                    };
                 }
                 let Some(b) = block else { break };
                 let end = skip_block(&t, b);
-                let body_end = if matches!(t.get(end - 1), Some(Tok::Close('}'))) && end - 1 > b { end - 1 } else { end };
+                let body_end = if matches!(t.get(end - 1), Some(Tok::Close('}'))) && end - 1 > b {
+                    end - 1
+                } else {
+                    end
+                };
                 match crate::selector::parse_list(&t[start..b]) {
                     Ok(selectors) => {
                         let declarations = declarations(&t[b + 1..body_end.max(b + 1)]);
-                        sheet.rules.push(Rule { selectors, declarations });
+                        sheet.rules.push(Rule {
+                            selectors,
+                            declarations,
+                        });
                     }
                     Err(crate::selector::SelErr::Unsupported(u)) => sheet.unsupported.push(u),
                     Err(crate::selector::SelErr::Invalid) => {}
@@ -360,7 +392,11 @@ fn component_values(t: &[Tok]) -> Option<Vec<ComponentValue>> {
             Tok::Comma => ComponentValue::Comma,
             Tok::Function(name) => {
                 let end = skip_block(t, i);
-                let inner_end = if matches!(t.get(end - 1), Some(Tok::Close(')'))) { end - 1 } else { end };
+                let inner_end = if matches!(t.get(end - 1), Some(Tok::Close(')'))) {
+                    end - 1
+                } else {
+                    end
+                };
                 let args = component_values(&t[i + 1..inner_end.max(i + 1)])?;
                 out.push(ComponentValue::Function(name.to_ascii_lowercase(), args));
                 i = end;
@@ -382,7 +418,11 @@ fn declarations(t: &[Tok]) -> Vec<Declaration> {
         // Find the end of this declaration: a top-level semicolon.
         let mut j = i;
         while j < t.len() && t[j] != Tok::Semicolon {
-            j = if closer(&t[j]).is_some() { skip_block(t, j) } else { j + 1 };
+            j = if closer(&t[j]).is_some() {
+                skip_block(t, j)
+            } else {
+                j + 1
+            };
         }
         let d = &t[i..j.min(t.len())];
         i = j + 1;
@@ -390,7 +430,9 @@ fn declarations(t: &[Tok]) -> Vec<Declaration> {
         while k < d.len() && d[k] == Tok::Ws {
             k += 1;
         }
-        let Some(Tok::Ident(name)) = d.get(k) else { continue };
+        let Some(Tok::Ident(name)) = d.get(k) else {
+            continue;
+        };
         k += 1;
         while k < d.len() && d[k] == Tok::Ws {
             k += 1;
@@ -415,12 +457,22 @@ fn declarations(t: &[Tok]) -> Vec<Declaration> {
                 }
             }
         }
-        let Some(value) = component_values(v) else { continue };
+        let Some(value) = component_values(v) else {
+            continue;
+        };
         if value.is_empty() {
             continue;
         }
-        let name = if name.starts_with("--") { name.clone() } else { name.to_ascii_lowercase() };
-        out.push(Declaration { name, value, important });
+        let name = if name.starts_with("--") {
+            name.clone()
+        } else {
+            name.to_ascii_lowercase()
+        };
+        out.push(Declaration {
+            name,
+            value,
+            important,
+        });
     }
     out
 }

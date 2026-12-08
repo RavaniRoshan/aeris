@@ -8,25 +8,40 @@ fn parses_rules_and_declarations() {
     assert_eq!(r.selectors.len(), 2);
     assert_eq!(r.declarations.len(), 2);
     assert_eq!(r.declarations[0].name, "color");
-    assert_eq!(r.declarations[0].value, vec![ComponentValue::Ident("red".into())]);
+    assert_eq!(
+        r.declarations[0].value,
+        vec![ComponentValue::Ident("red".into())]
+    );
     assert!(!r.declarations[0].important);
     assert!(r.declarations[1].important);
     assert_eq!(
         r.declarations[1].value,
-        vec![ComponentValue::Number(0.0), ComponentValue::Dimension(4.0, "px".into())]
+        vec![
+            ComponentValue::Number(0.0),
+            ComponentValue::Dimension(4.0, "px".into())
+        ]
     );
 }
 
 #[test]
 fn specificity() {
     let s = parse_stylesheet("* {} p {} .a.b {} #x p.y:hover {} a[href] b {}");
-    let sp: Vec<_> = s.rules.iter().map(|r| r.selectors[0].specificity()).collect();
-    assert_eq!(sp, vec![(0, 0, 0), (0, 0, 1), (0, 2, 0), (1, 2, 1), (0, 1, 2)]);
+    let sp: Vec<_> = s
+        .rules
+        .iter()
+        .map(|r| r.selectors[0].specificity())
+        .collect();
+    assert_eq!(
+        sp,
+        vec![(0, 0, 0), (0, 0, 1), (0, 2, 0), (1, 2, 1), (0, 1, 2)]
+    );
 }
 
 #[test]
 fn invalid_declarations_and_rules_are_dropped() {
-    let s = parse_stylesheet("p { color red; ; width: 3px } p] { x: y } q { a: b } @media screen { p { color: blue } }");
+    let s = parse_stylesheet(
+        "p { color red; ; width: 3px } p] { x: y } q { a: b } @media screen { p { color: blue } }",
+    );
     assert_eq!(s.rules.len(), 2);
     assert_eq!(s.rules[0].declarations.len(), 1);
     assert_eq!(s.rules[0].declarations[0].name, "width");

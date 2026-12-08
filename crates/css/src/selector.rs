@@ -8,8 +8,18 @@ pub enum SelErr {
     Unsupported(String),
 }
 
-pub const SUPPORTED_PSEUDO: &[&str] =
-    &["hover", "active", "focus", "visited", "link", "first-child", "last-child", "only-child", "root", "empty"];
+pub const SUPPORTED_PSEUDO: &[&str] = &[
+    "hover",
+    "active",
+    "focus",
+    "visited",
+    "link",
+    "first-child",
+    "last-child",
+    "only-child",
+    "root",
+    "empty",
+];
 
 pub fn parse_list(t: &[Tok]) -> Result<Vec<Selector>, SelErr> {
     let mut out = vec![];
@@ -32,7 +42,10 @@ fn parse_one(t: &[Tok]) -> Result<Selector, SelErr> {
     if t.is_empty() {
         return Err(SelErr::Invalid);
     }
-    let mut sel = Selector { compounds: vec![], combinators: vec![] };
+    let mut sel = Selector {
+        compounds: vec![],
+        combinators: vec![],
+    };
     let mut cur: Vec<Simple> = vec![];
     let mut i = 0;
     let mut pending: Option<Combinator> = None;
@@ -101,7 +114,9 @@ fn parse_one(t: &[Tok]) -> Result<Selector, SelErr> {
                         cur.push(Simple::AttrEq(a.to_ascii_lowercase(), v.clone()))
                     }
                     [Tok::Ident(_), Tok::Delim('~' | '|' | '^' | '$' | '*'), ..] => {
-                        return Err(SelErr::Unsupported("attribute selector operators other than =".into()))
+                        return Err(SelErr::Unsupported(
+                            "attribute selector operators other than =".into(),
+                        ))
                     }
                     [Tok::Ident(_), Tok::Delim('='), _, Tok::Ident(_)] => {
                         return Err(SelErr::Unsupported("attribute selector case flags".into()))
@@ -126,7 +141,12 @@ fn parse_one(t: &[Tok]) -> Result<Selector, SelErr> {
                     cur.push(Simple::PseudoClass(n));
                     i += 1;
                 }
-                Some(Tok::Function(n)) => return Err(SelErr::Unsupported(format!(":{}()", n.to_ascii_lowercase()))),
+                Some(Tok::Function(n)) => {
+                    return Err(SelErr::Unsupported(format!(
+                        ":{}()",
+                        n.to_ascii_lowercase()
+                    )))
+                }
                 _ => return Err(SelErr::Invalid),
             },
             _ => return Err(SelErr::Invalid),
@@ -146,7 +166,10 @@ impl Selector {
         for s1 in self.compounds.iter().flatten() {
             match s1 {
                 Simple::Id(_) => s.0 += 1,
-                Simple::Class(_) | Simple::AttrExists(_) | Simple::AttrEq(..) | Simple::PseudoClass(_) => s.1 += 1,
+                Simple::Class(_)
+                | Simple::AttrExists(_)
+                | Simple::AttrEq(..)
+                | Simple::PseudoClass(_) => s.1 += 1,
                 Simple::Type(_) => s.2 += 1,
                 Simple::Universal => {}
             }

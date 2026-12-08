@@ -4,8 +4,10 @@
 #![forbid(unsafe_code)]
 
 use aeris_dom::{Document, NodeData, NodeId};
-use aeris_style::{BorderStyle, ComputedStyle, Context, Display, Lpa, Styles, TextAlign, WhiteSpace};
 pub use aeris_style::Rgba;
+use aeris_style::{
+    BorderStyle, ComputedStyle, Context, Display, Lpa, Styles, TextAlign, WhiteSpace,
+};
 
 // ---------- text interface ----------
 
@@ -71,13 +73,21 @@ impl Shaper for AhemShaper {
         let mut glyphs = vec![];
         let mut x = 0.0;
         for c in text.chars() {
-            glyphs.push(Glyph { font: 0, id: if c == ' ' { 0 } else { 1 }, x, y: 0.0 });
+            glyphs.push(Glyph {
+                font: 0,
+                id: if c == ' ' { 0 } else { 1 },
+                x,
+                y: 0.0,
+            });
             x += key.size;
         }
         Shaped { width: x, glyphs }
     }
     fn metrics(&self, key: &FontKey) -> FontMetrics {
-        FontMetrics { ascent: key.size * 0.8, descent: key.size * 0.2 }
+        FontMetrics {
+            ascent: key.size * 0.8,
+            descent: key.size * 0.2,
+        }
     }
 }
 
@@ -93,12 +103,25 @@ pub struct BoxPaint {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum FragKind {
-    Block { node: NodeId, name: String, paint: BoxPaint },
+    Block {
+        node: NodeId,
+        name: String,
+        paint: BoxPaint,
+    },
     Line,
     /// `y` of the fragment is the baseline; `w` the advance width.
-    Text { text: String, glyphs: Vec<Glyph>, size: f32, color: Rgba, underline: bool, visible: bool },
+    Text {
+        text: String,
+        glyphs: Vec<Glyph>,
+        size: f32,
+        color: Rgba,
+        underline: bool,
+        visible: bool,
+    },
     /// Background of an inline box on one line.
-    InlineBg { color: Rgba },
+    InlineBg {
+        color: Rgba,
+    },
 }
 
 /// Positions are relative to the parent fragment's origin (block: border-box top-left;
@@ -126,7 +149,11 @@ fn f(v: f32) -> String {
     let r = (v * 100.0).round() / 100.0;
     let s = format!("{r:.2}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
-    if s == "-0" { "0".into() } else { s.into() }
+    if s == "-0" {
+        "0".into()
+    } else {
+        s.into()
+    }
 }
 
 impl Layout {
@@ -136,10 +163,26 @@ impl Layout {
             let (x, y) = (ox + fr.x, oy + fr.y);
             out.push_str(&"  ".repeat(depth));
             match &fr.kind {
-                FragKind::Block { name, .. } => out.push_str(&format!("block <{name}> {},{} {}x{}\n", f(x), f(y), f(fr.w), f(fr.h))),
-                FragKind::Line => out.push_str(&format!("line {},{} {}x{}\n", f(x), f(y), f(fr.w), f(fr.h))),
-                FragKind::Text { text, .. } => out.push_str(&format!("text {:?} {},{} {}\n", text, f(x), f(y), f(fr.w))),
-                FragKind::InlineBg { .. } => out.push_str(&format!("inline-bg {},{} {}x{}\n", f(x), f(y), f(fr.w), f(fr.h))),
+                FragKind::Block { name, .. } => out.push_str(&format!(
+                    "block <{name}> {},{} {}x{}\n",
+                    f(x),
+                    f(y),
+                    f(fr.w),
+                    f(fr.h)
+                )),
+                FragKind::Line => {
+                    out.push_str(&format!("line {},{} {}x{}\n", f(x), f(y), f(fr.w), f(fr.h)))
+                }
+                FragKind::Text { text, .. } => {
+                    out.push_str(&format!("text {:?} {},{} {}\n", text, f(x), f(y), f(fr.w)))
+                }
+                FragKind::InlineBg { .. } => out.push_str(&format!(
+                    "inline-bg {},{} {}x{}\n",
+                    f(x),
+                    f(y),
+                    f(fr.w),
+                    f(fr.h)
+                )),
             }
             for c in &fr.children {
                 walk(c, x, y, depth + 1, out);
@@ -162,10 +205,17 @@ struct Margin {
 }
 impl Margin {
     fn of(v: f32) -> Self {
-        if v >= 0.0 { Margin { pos: v, neg: 0.0 } } else { Margin { pos: 0.0, neg: v } }
+        if v >= 0.0 {
+            Margin { pos: v, neg: 0.0 }
+        } else {
+            Margin { pos: 0.0, neg: v }
+        }
     }
     fn with(self, o: Margin) -> Self {
-        Margin { pos: self.pos.max(o.pos), neg: self.neg.min(o.neg) }
+        Margin {
+            pos: self.pos.max(o.pos),
+            neg: self.neg.min(o.neg),
+        }
     }
     fn resolve(self) -> f32 {
         self.pos + self.neg
@@ -179,7 +229,11 @@ enum Child {
 
 #[derive(Clone)]
 enum InlineItem {
-    Text { text: String, el: NodeId, underline: bool },
+    Text {
+        text: String,
+        el: NodeId,
+        underline: bool,
+    },
     Br,
     Start(NodeId),
     End(NodeId),
@@ -187,8 +241,18 @@ enum InlineItem {
 
 #[derive(Clone)]
 enum Atom {
-    Word { el: NodeId, text: String, shaped: Shaped, underline: bool },
-    Space { el: NodeId, preserved: bool, shaped: Shaped, underline: bool },
+    Word {
+        el: NodeId,
+        text: String,
+        shaped: Shaped,
+        underline: bool,
+    },
+    Space {
+        el: NodeId,
+        preserved: bool,
+        shaped: Shaped,
+        underline: bool,
+    },
     Break,
     Start(NodeId),
     End(NodeId),
@@ -202,8 +266,10 @@ struct BlockOut {
     through: bool,
 }
 
-const REPLACED_OR_CONTROL: &[&str] =
-    &["img", "video", "audio", "canvas", "iframe", "embed", "object", "svg", "math", "input", "textarea", "select", "button", "meter", "progress"];
+const REPLACED_OR_CONTROL: &[&str] = &[
+    "img", "video", "audio", "canvas", "iframe", "embed", "object", "svg", "math", "input",
+    "textarea", "select", "button", "meter", "progress",
+];
 
 struct Engine<'a> {
     doc: &'a Document,
@@ -213,7 +279,12 @@ struct Engine<'a> {
 }
 
 fn font_key(s: &ComputedStyle) -> FontKey {
-    FontKey { families: s.font_family.clone(), size: s.font_size, weight: s.font_weight, italic: s.italic }
+    FontKey {
+        families: s.font_family.clone(),
+        size: s.font_size,
+        weight: s.font_weight,
+        italic: s.italic,
+    }
 }
 
 fn resolve(l: Lpa, cb: f32) -> Option<f32> {
@@ -232,7 +303,9 @@ impl<'a> Engine<'a> {
         }
     }
     fn style(&self, id: NodeId) -> &'a ComputedStyle {
-        self.styles.get(id).expect("every element has a computed style")
+        self.styles
+            .get(id)
+            .expect("every element has a computed style")
     }
 
     fn collect_children(&mut self, el: NodeId) -> Vec<Child> {
@@ -242,7 +315,11 @@ impl<'a> Engine<'a> {
         let kids = self.doc.node(el).unwrap().children.clone();
         for c in kids {
             match &self.doc.node(c).unwrap().data {
-                NodeData::Text(t) => run.push(InlineItem::Text { text: t.clone(), el, underline: ul }),
+                NodeData::Text(t) => run.push(InlineItem::Text {
+                    text: t.clone(),
+                    el,
+                    underline: ul,
+                }),
                 NodeData::Element { name, .. } => {
                     let name = name.clone();
                     let st = self.style(c);
@@ -272,7 +349,13 @@ impl<'a> Engine<'a> {
         out
     }
 
-    fn collect_inline(&mut self, el: NodeId, name: &str, parent_ul: bool, run: &mut Vec<InlineItem>) {
+    fn collect_inline(
+        &mut self,
+        el: NodeId,
+        name: &str,
+        parent_ul: bool,
+        run: &mut Vec<InlineItem>,
+    ) {
         if REPLACED_OR_CONTROL.contains(&name) {
             self.note(format!("replaced element <{name}>"));
             return;
@@ -282,7 +365,11 @@ impl<'a> Engine<'a> {
             return;
         }
         let st = self.style(el);
-        if st.padding.iter().chain(st.margin.iter()).any(|p| !matches!(p, Lpa::Px(v) if *v == 0.0))
+        if st
+            .padding
+            .iter()
+            .chain(st.margin.iter())
+            .any(|p| !matches!(p, Lpa::Px(v) if *v == 0.0))
             || st.border_width.iter().any(|w| *w > 0.0)
         {
             self.note("inline box margins/borders/padding");
@@ -292,7 +379,11 @@ impl<'a> Engine<'a> {
         let kids = self.doc.node(el).unwrap().children.clone();
         for c in kids {
             match &self.doc.node(c).unwrap().data {
-                NodeData::Text(t) => run.push(InlineItem::Text { text: t.clone(), el, underline: ul }),
+                NodeData::Text(t) => run.push(InlineItem::Text {
+                    text: t.clone(),
+                    el,
+                    underline: ul,
+                }),
                 NodeData::Element { name, .. } => {
                     let name = name.clone();
                     match self.style(c).display {
@@ -321,7 +412,11 @@ impl<'a> Engine<'a> {
                     out.push(Atom::Break);
                     prev_space = true;
                 }
-                InlineItem::Text { text, el, underline } => {
+                InlineItem::Text {
+                    text,
+                    el,
+                    underline,
+                } => {
                     let st = self.style(*el);
                     let key = font_key(st);
                     let ws = st.white_space;
@@ -329,7 +424,12 @@ impl<'a> Engine<'a> {
                     let flush = |word: &mut String, out: &mut Vec<Atom>, me: &Engine| {
                         if !word.is_empty() {
                             let shaped = me.shaper.shape(word, &key);
-                            out.push(Atom::Word { el: *el, text: std::mem::take(word), shaped, underline: *underline });
+                            out.push(Atom::Word {
+                                el: *el,
+                                text: std::mem::take(word),
+                                shaped,
+                                underline: *underline,
+                            });
                         }
                     };
                     for ch in text.chars() {
@@ -347,12 +447,23 @@ impl<'a> Engine<'a> {
                                 } else if ch != '\r' {
                                     let n = if ch == '\t' { 8 } else { 1 };
                                     let shaped = self.shaper.shape(&" ".repeat(n), &key);
-                                    out.push(Atom::Space { el: *el, preserved: true, shaped, underline: *underline });
+                                    out.push(Atom::Space {
+                                        el: *el,
+                                        preserved: true,
+                                        shaped,
+                                        underline: *underline,
+                                    });
                                 }
                                 prev_space = false;
                             }
                             WhiteSpace::PreLine if ch == '\n' => {
-                                if matches!(out.last(), Some(Atom::Space { preserved: false, .. })) {
+                                if matches!(
+                                    out.last(),
+                                    Some(Atom::Space {
+                                        preserved: false,
+                                        ..
+                                    })
+                                ) {
                                     out.pop();
                                 }
                                 out.push(Atom::Break);
@@ -361,7 +472,12 @@ impl<'a> Engine<'a> {
                             _ => {
                                 if !prev_space {
                                     let shaped = self.shaper.shape(" ", &key);
-                                    out.push(Atom::Space { el: *el, preserved: false, shaped, underline: *underline });
+                                    out.push(Atom::Space {
+                                        el: *el,
+                                        preserved: false,
+                                        shaped,
+                                        underline: *underline,
+                                    });
                                 }
                                 prev_space = true;
                             }
@@ -375,7 +491,12 @@ impl<'a> Engine<'a> {
     }
 
     /// Lay out an inline formatting context. Returns line fragments (y relative to the first line).
-    fn layout_inline(&mut self, items: &[InlineItem], width: f32, container: NodeId) -> Vec<Fragment> {
+    fn layout_inline(
+        &mut self,
+        items: &[InlineItem],
+        width: f32,
+        container: NodeId,
+    ) -> Vec<Fragment> {
         let atoms = self.atoms(items);
         // Break into lines: (atoms, ended_by_forced_break)
         let mut lines: Vec<Vec<Atom>> = vec![];
@@ -387,7 +508,9 @@ impl<'a> Engine<'a> {
             let mut i = line.len();
             while i > 0 {
                 match &line[i - 1] {
-                    Atom::Space { preserved: false, .. } => {
+                    Atom::Space {
+                        preserved: false, ..
+                    } => {
                         line.remove(i - 1);
                     }
                     Atom::Start(_) | Atom::End(_) => {}
@@ -406,7 +529,9 @@ impl<'a> Engine<'a> {
                     cur_w = 0.0;
                     has_content = false;
                 }
-                Atom::Space { preserved, shaped, .. } => {
+                Atom::Space {
+                    preserved, shaped, ..
+                } => {
                     if !has_content && !preserved {
                         continue;
                     }
@@ -415,7 +540,10 @@ impl<'a> Engine<'a> {
                     cur.push(a);
                 }
                 Atom::Word { el, shaped, .. } => {
-                    let wrap = matches!(self.style(*el).white_space, WhiteSpace::Normal | WhiteSpace::PreWrap | WhiteSpace::PreLine);
+                    let wrap = matches!(
+                        self.style(*el).white_space,
+                        WhiteSpace::Normal | WhiteSpace::PreWrap | WhiteSpace::PreLine
+                    );
                     let w = shaped.width;
                     if wrap && has_content && cur_w + w > width {
                         strip_trailing(&mut cur);
@@ -456,14 +584,16 @@ impl<'a> Engine<'a> {
                 match a {
                     Atom::Word { el, shaped, .. } | Atom::Space { el, shaped, .. } => {
                         let st = self.style(*el);
-                        let (t, b) = extent(self.shaper.metrics(&font_key(st)), st.line_height_px());
+                        let (t, b) =
+                            extent(self.shaper.metrics(&font_key(st)), st.line_height_px());
                         top = f32::min(top, t);
                         bottom = f32::max(bottom, b);
                         line_w += shaped.width;
                     }
                     Atom::Start(e) => {
                         let st = self.style(*e);
-                        let (t, b) = extent(self.shaper.metrics(&font_key(st)), st.line_height_px());
+                        let (t, b) =
+                            extent(self.shaper.metrics(&font_key(st)), st.line_height_px());
                         top = f32::min(top, t);
                         bottom = f32::max(bottom, b);
                     }
@@ -479,7 +609,8 @@ impl<'a> Engine<'a> {
             };
             let mut frags = vec![];
             // Inline background ranges for spans open on this line: (node, min_x, max_x).
-            let mut ranges: Vec<(NodeId, f32, f32)> = open.iter().map(|n| (*n, f32::MAX, f32::MIN)).collect();
+            let mut ranges: Vec<(NodeId, f32, f32)> =
+                open.iter().map(|n| (*n, f32::MAX, f32::MIN)).collect();
             for a in &line {
                 match a {
                     Atom::Start(e) => {
@@ -491,7 +622,18 @@ impl<'a> Engine<'a> {
                             open.remove(p);
                         }
                     }
-                    Atom::Word { el, shaped, underline, .. } | Atom::Space { el, shaped, underline, .. } => {
+                    Atom::Word {
+                        el,
+                        shaped,
+                        underline,
+                        ..
+                    }
+                    | Atom::Space {
+                        el,
+                        shaped,
+                        underline,
+                        ..
+                    } => {
                         let text = match a {
                             Atom::Word { text, .. } => text.clone(),
                             _ => " ".repeat(shaped.glyphs.len().max(1)),
@@ -530,7 +672,9 @@ impl<'a> Engine<'a> {
                 if x1 >= x0 && st.background_color.3 > 0 && st.visible {
                     let m = self.shaper.metrics(&font_key(st));
                     bgs.push(Fragment {
-                        kind: FragKind::InlineBg { color: st.background_color },
+                        kind: FragKind::InlineBg {
+                            color: st.background_color,
+                        },
                         x: x0,
                         y: baseline - m.ascent,
                         w: x1 - x0,
@@ -540,7 +684,14 @@ impl<'a> Engine<'a> {
                 }
             }
             bgs.extend(frags);
-            out.push(Fragment { kind: FragKind::Line, x: 0.0, y, w: width, h, children: bgs });
+            out.push(Fragment {
+                kind: FragKind::Line,
+                x: 0.0,
+                y,
+                w: width,
+                h,
+                children: bgs,
+            });
             y += h;
         }
         out
@@ -550,11 +701,18 @@ impl<'a> Engine<'a> {
         let st = self.style(el);
         let name = self.doc.name(el).unwrap_or("").to_string();
         for s in st.border_style {
-            if !matches!(s, BorderStyle::None | BorderStyle::Hidden | BorderStyle::Solid) {
+            if !matches!(
+                s,
+                BorderStyle::None | BorderStyle::Hidden | BorderStyle::Solid
+            ) {
                 self.note(format!("border-style: {s:?} (painted solid)").to_lowercase());
             }
         }
-        let pad: Vec<f32> = st.padding.iter().map(|p| resolve(*p, cb_w).unwrap_or(0.0)).collect();
+        let pad: Vec<f32> = st
+            .padding
+            .iter()
+            .map(|p| resolve(*p, cb_w).unwrap_or(0.0))
+            .collect();
         let bw = st.border_width;
         let bp_h = pad[1] + pad[3] + bw[1] + bw[3];
         // CSS 2.2 10.3.3. Over-constrained (ltr): margin-right absorbs the difference; only
@@ -562,7 +720,10 @@ impl<'a> Engine<'a> {
         let ml_spec = resolve(st.margin[3], cb_w);
         let mr_spec = resolve(st.margin[1], cb_w);
         let (width, ml) = match resolve(st.width, cb_w) {
-            None => ((cb_w - ml_spec.unwrap_or(0.0) - mr_spec.unwrap_or(0.0) - bp_h).max(0.0), ml_spec.unwrap_or(0.0)),
+            None => (
+                (cb_w - ml_spec.unwrap_or(0.0) - mr_spec.unwrap_or(0.0) - bp_h).max(0.0),
+                ml_spec.unwrap_or(0.0),
+            ),
             Some(w) => {
                 let rest = cb_w - w - bp_h;
                 let ml = match (ml_spec, mr_spec) {
@@ -654,51 +815,118 @@ impl<'a> Engine<'a> {
             self_mb = self_mb.with(pending);
             y
         };
-        let paint = BoxPaint { background: st.background_color, border_width: bw, border_color: st.border_color, visible: st.visible };
+        let paint = BoxPaint {
+            background: st.background_color,
+            border_width: bw,
+            border_color: st.border_color,
+            visible: st.visible,
+        };
         let frag = Fragment {
-            kind: FragKind::Block { node: el, name, paint },
+            kind: FragKind::Block {
+                node: el,
+                name,
+                paint,
+            },
             x: 0.0,
             y: 0.0,
             w: width + bp_h,
             h: content_h + pad[0] + pad[2] + bw[0] + bw[2],
             children,
         };
-        BlockOut { frag, mt: self_mt, mb: self_mb, ml, through }
+        BlockOut {
+            frag,
+            mt: self_mt,
+            mb: self_mb,
+            ml,
+            through,
+        }
     }
 }
 
 pub fn layout(doc: &Document, styles: &Styles, shaper: &dyn Shaper, ctx: Context) -> Layout {
-    let mut e = Engine { doc, styles, shaper, unsupported: vec![] };
-    let html = doc.node(doc.root).unwrap().children.iter().copied().find(|c| doc.name(*c) == Some("html"));
+    let mut e = Engine {
+        doc,
+        styles,
+        shaper,
+        unsupported: vec![],
+    };
+    let html = doc
+        .node(doc.root)
+        .unwrap()
+        .children
+        .iter()
+        .copied()
+        .find(|c| doc.name(*c) == Some("html"));
     let Some(html) = html else {
-        return Layout { root: None, width: ctx.viewport_w, height: ctx.viewport_h, canvas_background: Rgba(255, 255, 255, 255), canvas_bg_source: None, unsupported: vec![] };
+        return Layout {
+            root: None,
+            width: ctx.viewport_w,
+            height: ctx.viewport_h,
+            canvas_background: Rgba(255, 255, 255, 255),
+            canvas_bg_source: None,
+            unsupported: vec![],
+        };
     };
     let hs = e.style(html);
-    let body = doc.node(html).unwrap().children.iter().copied().find(|c| doc.name(*c) == Some("body"));
+    let body = doc
+        .node(html)
+        .unwrap()
+        .children
+        .iter()
+        .copied()
+        .find(|c| doc.name(*c) == Some("body"));
     let (canvas_background, src) = if hs.background_color.3 > 0 {
         (hs.background_color, Some(html))
-    } else if let Some(b) = body.filter(|b| styles.get(*b).is_some_and(|s| s.background_color.3 > 0)) {
+    } else if let Some(b) =
+        body.filter(|b| styles.get(*b).is_some_and(|s| s.background_color.3 > 0))
+    {
         (styles.get(b).unwrap().background_color, Some(b))
     } else {
         (Rgba(255, 255, 255, 255), None)
     };
     if hs.display == Display::None {
-        return Layout { root: None, width: ctx.viewport_w, height: ctx.viewport_h, canvas_background, canvas_bg_source: src, unsupported: e.unsupported };
+        return Layout {
+            root: None,
+            width: ctx.viewport_w,
+            height: ctx.viewport_h,
+            canvas_background,
+            canvas_bg_source: src,
+            unsupported: e.unsupported,
+        };
     }
     let mut out = e.layout_block(html, ctx.viewport_w, true);
     out.frag.x = out.ml;
     out.frag.y = out.mt.resolve();
     let height = (out.frag.y + out.frag.h + out.mb.resolve()).max(ctx.viewport_h);
-    Layout { root: Some(out.frag), width: ctx.viewport_w, height, canvas_background, canvas_bg_source: src, unsupported: e.unsupported }
+    Layout {
+        root: Some(out.frag),
+        width: ctx.viewport_w,
+        height,
+        canvas_background,
+        canvas_bg_source: src,
+        unsupported: e.unsupported,
+    }
 }
 
 // ---------- display list ----------
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
-    Rect { x: f32, y: f32, w: f32, h: f32, color: Rgba },
+    Rect {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        color: Rgba,
+    },
     /// Glyph positions are relative to (x, y); y is the baseline.
-    Glyphs { x: f32, y: f32, size: f32, color: Rgba, glyphs: Vec<Glyph> },
+    Glyphs {
+        x: f32,
+        y: f32,
+        size: f32,
+        color: Rgba,
+        glyphs: Vec<Glyph>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -718,32 +946,87 @@ pub fn display_list(l: &Layout) -> DisplayList {
             FragKind::Block { node, paint, .. } => {
                 if paint.visible {
                     if paint.background.3 > 0 && Some(*node) != skip_bg {
-                        items.push(Item::Rect { x, y, w: fr.w, h: fr.h, color: paint.background });
+                        items.push(Item::Rect {
+                            x,
+                            y,
+                            w: fr.w,
+                            h: fr.h,
+                            color: paint.background,
+                        });
                     }
                     let [t, r, b, lw] = paint.border_width;
                     let c = paint.border_color;
                     if t > 0.0 {
-                        items.push(Item::Rect { x, y, w: fr.w, h: t, color: c[0] });
+                        items.push(Item::Rect {
+                            x,
+                            y,
+                            w: fr.w,
+                            h: t,
+                            color: c[0],
+                        });
                     }
                     if r > 0.0 {
-                        items.push(Item::Rect { x: x + fr.w - r, y, w: r, h: fr.h, color: c[1] });
+                        items.push(Item::Rect {
+                            x: x + fr.w - r,
+                            y,
+                            w: r,
+                            h: fr.h,
+                            color: c[1],
+                        });
                     }
                     if b > 0.0 {
-                        items.push(Item::Rect { x, y: y + fr.h - b, w: fr.w, h: b, color: c[2] });
+                        items.push(Item::Rect {
+                            x,
+                            y: y + fr.h - b,
+                            w: fr.w,
+                            h: b,
+                            color: c[2],
+                        });
                     }
                     if lw > 0.0 {
-                        items.push(Item::Rect { x, y, w: lw, h: fr.h, color: c[3] });
+                        items.push(Item::Rect {
+                            x,
+                            y,
+                            w: lw,
+                            h: fr.h,
+                            color: c[3],
+                        });
                     }
                 }
             }
-            FragKind::InlineBg { color } => items.push(Item::Rect { x, y, w: fr.w, h: fr.h, color: *color }),
-            FragKind::Text { glyphs, size, color, underline, visible, .. } => {
+            FragKind::InlineBg { color } => items.push(Item::Rect {
+                x,
+                y,
+                w: fr.w,
+                h: fr.h,
+                color: *color,
+            }),
+            FragKind::Text {
+                glyphs,
+                size,
+                color,
+                underline,
+                visible,
+                ..
+            } => {
                 if *visible {
-                    items.push(Item::Glyphs { x, y, size: *size, color: *color, glyphs: glyphs.clone() });
+                    items.push(Item::Glyphs {
+                        x,
+                        y,
+                        size: *size,
+                        color: *color,
+                        glyphs: glyphs.clone(),
+                    });
                     if *underline {
                         // Approximation: fixed underline offset/thickness instead of font metrics.
                         let th = (size / 16.0).max(1.0);
-                        items.push(Item::Rect { x, y: y + size * 0.1, w: fr.w, h: th, color: *color });
+                        items.push(Item::Rect {
+                            x,
+                            y: y + size * 0.1,
+                            w: fr.w,
+                            h: th,
+                            color: *color,
+                        });
                     }
                 }
             }
@@ -757,7 +1040,12 @@ pub fn display_list(l: &Layout) -> DisplayList {
     if let Some(r) = &l.root {
         walk(r, 0.0, 0.0, l.canvas_bg_source, &mut items);
     }
-    DisplayList { width: l.width, height: l.height, background: l.canvas_background, items }
+    DisplayList {
+        width: l.width,
+        height: l.height,
+        background: l.canvas_background,
+        items,
+    }
 }
 
 #[cfg(test)]

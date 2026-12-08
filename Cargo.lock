@@ -13,6 +13,19 @@ name = "aeris-css"
 version = "0.0.1"
 
 [[package]]
+name = "aeris-desktop"
+version = "0.0.1"
+dependencies = [
+ "aeris-dom",
+ "aeris-html",
+ "aeris-layout",
+ "aeris-platform",
+ "aeris-raster",
+ "aeris-style",
+ "aeris-text",
+]
+
+[[package]]
 name = "aeris-dom"
 version = "0.0.1"
 dependencies = [
@@ -43,6 +56,10 @@ dependencies = [
  "aeris-html",
  "aeris-style",
 ]
+
+[[package]]
+name = "aeris-platform"
+version = "0.0.1"
 
 [[package]]
 name = "aeris-raster"

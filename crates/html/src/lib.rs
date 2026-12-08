@@ -4,7 +4,11 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Token {
     Doctype(String),
-    StartTag { name: String, attrs: Vec<(String, String)>, self_closing: bool },
+    StartTag {
+        name: String,
+        attrs: Vec<(String, String)>,
+        self_closing: bool,
+    },
     EndTag(String),
     Comment(String),
     Text(String),
@@ -25,7 +29,11 @@ pub struct Limits {
 }
 impl Default for Limits {
     fn default() -> Self {
-        Limits { max_input: 1 << 24, max_tokens: 1 << 20, max_token_len: 1 << 20 }
+        Limits {
+            max_input: 1 << 24,
+            max_tokens: 1 << 20,
+            max_token_len: 1 << 20,
+        }
     }
 }
 
@@ -38,10 +46,33 @@ const RCDATA: &[&str] = &["title", "textarea"];
 const RAWTEXT: &[&str] = &["style", "xmp", "iframe", "noembed", "noframes"];
 
 const C1: [(u32, u32); 27] = [
-    (0x80, 0x20AC), (0x82, 0x201A), (0x83, 0x0192), (0x84, 0x201E), (0x85, 0x2026), (0x86, 0x2020), (0x87, 0x2021),
-    (0x88, 0x02C6), (0x89, 0x2030), (0x8A, 0x0160), (0x8B, 0x2039), (0x8C, 0x0152), (0x8E, 0x017D), (0x91, 0x2018),
-    (0x92, 0x2019), (0x93, 0x201C), (0x94, 0x201D), (0x95, 0x2022), (0x96, 0x2013), (0x97, 0x2014), (0x98, 0x02DC),
-    (0x99, 0x2122), (0x9A, 0x0161), (0x9B, 0x203A), (0x9C, 0x0153), (0x9E, 0x017E), (0x9F, 0x0178),
+    (0x80, 0x20AC),
+    (0x82, 0x201A),
+    (0x83, 0x0192),
+    (0x84, 0x201E),
+    (0x85, 0x2026),
+    (0x86, 0x2020),
+    (0x87, 0x2021),
+    (0x88, 0x02C6),
+    (0x89, 0x2030),
+    (0x8A, 0x0160),
+    (0x8B, 0x2039),
+    (0x8C, 0x0152),
+    (0x8E, 0x017D),
+    (0x91, 0x2018),
+    (0x92, 0x2019),
+    (0x93, 0x201C),
+    (0x94, 0x201D),
+    (0x95, 0x2022),
+    (0x96, 0x2013),
+    (0x97, 0x2014),
+    (0x98, 0x02DC),
+    (0x99, 0x2122),
+    (0x9A, 0x0161),
+    (0x9B, 0x203A),
+    (0x9C, 0x0153),
+    (0x9E, 0x017E),
+    (0x9F, 0x0178),
 ];
 
 /// Decode a character reference starting at `c[i] == '&'`. Returns (decoded text, next index).
@@ -56,9 +87,18 @@ fn charref(c: &[char], i: usize, in_attr: bool) -> (String, usize) {
             }
             let start = j;
             let mut v: u32 = 0;
-            while j < n && (if hex { c[j].is_ascii_hexdigit() } else { c[j].is_ascii_digit() }) {
+            while j < n
+                && (if hex {
+                    c[j].is_ascii_hexdigit()
+                } else {
+                    c[j].is_ascii_digit()
+                })
+            {
                 let d = c[j].to_digit(16).unwrap_or(0);
-                v = v.saturating_mul(if hex { 16 } else { 10 }).saturating_add(d).min(0x11_0000);
+                v = v
+                    .saturating_mul(if hex { 16 } else { 10 })
+                    .saturating_add(d)
+                    .min(0x11_0000);
                 j += 1;
             }
             if j == start {
@@ -67,8 +107,16 @@ fn charref(c: &[char], i: usize, in_attr: bool) -> (String, usize) {
             if c.get(j) == Some(&';') {
                 j += 1;
             }
-            let v = if let Some((_, r)) = C1.iter().find(|(k, _)| *k == v) { *r } else { v };
-            let ch = if v == 0 { '\u{FFFD}' } else { char::from_u32(v).unwrap_or('\u{FFFD}') };
+            let v = if let Some((_, r)) = C1.iter().find(|(k, _)| *k == v) {
+                *r
+            } else {
+                v
+            };
+            let ch = if v == 0 {
+                '\u{FFFD}'
+            } else {
+                char::from_u32(v).unwrap_or('\u{FFFD}')
+            };
             (ch.to_string(), j)
         }
         Some(a) if a.is_ascii_alphanumeric() => {
@@ -85,7 +133,11 @@ fn charref(c: &[char], i: usize, in_attr: bool) -> (String, usize) {
                 if let Ok(k) = entities::ENTITIES.binary_search_by(|(e, _)| (*e).cmp(name)) {
                     let next = i + 1 + len;
                     let semi = name.ends_with(';');
-                    if in_attr && !semi && c.get(next).is_some_and(|x| *x == '=' || x.is_ascii_alphanumeric()) {
+                    if in_attr
+                        && !semi
+                        && c.get(next)
+                            .is_some_and(|x| *x == '=' || x.is_ascii_alphanumeric())
+                    {
                         return (c[i..next].iter().collect(), next);
                     }
                     return (entities::ENTITIES[k].1.to_string(), next);
@@ -111,7 +163,11 @@ fn end_tag_at(c: &[char], i: usize, name: &str) -> bool {
 
 fn starts_ci(c: &[char], i: usize, s: &str) -> bool {
     let k = s.chars().count();
-    i + k <= c.len() && c[i..i + k].iter().zip(s.chars()).all(|(a, b)| a.eq_ignore_ascii_case(&b))
+    i + k <= c.len()
+        && c[i..i + k]
+            .iter()
+            .zip(s.chars())
+            .all(|(a, b)| a.eq_ignore_ascii_case(&b))
 }
 
 /// Scan raw content starting at `i` for element `name`. Returns (text, index of the end tag or EOF).
@@ -149,7 +205,8 @@ fn raw_content(c: &[char], mut i: usize, name: &str) -> (String, usize) {
                 Sc::Esc
                     if c[i] == '<'
                         && starts_ci(c, i + 1, "script")
-                        && c.get(i + 7).is_some_and(|x| is_ws(*x) || *x == '/' || *x == '>') =>
+                        && c.get(i + 7)
+                            .is_some_and(|x| is_ws(*x) || *x == '/' || *x == '>') =>
                 {
                     s.extend(c[i..i + 7].iter());
                     i += 7;
@@ -197,7 +254,11 @@ fn is_ws(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\x0c' | '\r' | ' ')
 }
 fn fix(c: char) -> char {
-    if c == '\0' { '\u{FFFD}' } else { c }
+    if c == '\0' {
+        '\u{FFFD}'
+    } else {
+        c
+    }
 }
 
 /// Tokenize a complete document. Unimplemented features return `Error::Unsupported`.
@@ -207,7 +268,10 @@ pub fn tokenize(input: &str, limits: Limits) -> Result<Vec<Token>, Error> {
     }
     let c: Vec<char> = input.chars().collect();
     let n = c.len();
-    let mut out = Out { toks: Vec::new(), limits };
+    let mut out = Out {
+        toks: Vec::new(),
+        limits,
+    };
     let mut text = String::new();
     let mut i = 0;
     macro_rules! flush {
@@ -296,7 +360,10 @@ pub fn tokenize(input: &str, limits: Limits) -> Result<Vec<Token>, Error> {
                     out.push(Token::Comment(s))?;
                     i = ni;
                 } else if c[i + 2..].len() >= 7
-                    && c[i + 2..i + 9].iter().collect::<String>().eq_ignore_ascii_case("doctype")
+                    && c[i + 2..i + 9]
+                        .iter()
+                        .collect::<String>()
+                        .eq_ignore_ascii_case("doctype")
                 {
                     let (tok, ni) = doctype(&c, i + 9)?;
                     out.push(tok)?;
@@ -465,7 +532,15 @@ fn tag(c: &[char], mut i: usize, end: bool, lim: &Limits) -> Result<Option<(Toke
             attrs.push((an, val));
         }
     }
-    let tok = if end { Token::EndTag(name) } else { Token::StartTag { name, attrs, self_closing } };
+    let tok = if end {
+        Token::EndTag(name)
+    } else {
+        Token::StartTag {
+            name,
+            attrs,
+            self_closing,
+        }
+    };
     Ok(Some((tok, i)))
 }
 

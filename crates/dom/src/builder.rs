@@ -22,27 +22,135 @@ enum Mode {
 }
 
 const SPECIAL: &[&str] = &[
-    "address", "applet", "area", "article", "aside", "base", "basefont", "bgsound", "blockquote", "body", "br",
-    "button", "caption", "center", "col", "colgroup", "dd", "details", "dir", "div", "dl", "dt", "embed", "fieldset",
-    "figcaption", "figure", "footer", "form", "frame", "frameset", "h1", "h2", "h3", "h4", "h5", "h6", "head",
-    "header", "hgroup", "hr", "html", "iframe", "img", "input", "keygen", "li", "link", "listing", "main", "marquee",
-    "menu", "meta", "nav", "noembed", "noframes", "noscript", "object", "ol", "p", "param", "plaintext", "pre",
-    "script", "search", "section", "select", "source", "style", "summary", "table", "tbody", "td", "template",
-    "textarea", "tfoot", "th", "thead", "title", "tr", "track", "ul", "wbr", "xmp",
+    "address",
+    "applet",
+    "area",
+    "article",
+    "aside",
+    "base",
+    "basefont",
+    "bgsound",
+    "blockquote",
+    "body",
+    "br",
+    "button",
+    "caption",
+    "center",
+    "col",
+    "colgroup",
+    "dd",
+    "details",
+    "dir",
+    "div",
+    "dl",
+    "dt",
+    "embed",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "footer",
+    "form",
+    "frame",
+    "frameset",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "head",
+    "header",
+    "hgroup",
+    "hr",
+    "html",
+    "iframe",
+    "img",
+    "input",
+    "keygen",
+    "li",
+    "link",
+    "listing",
+    "main",
+    "marquee",
+    "menu",
+    "meta",
+    "nav",
+    "noembed",
+    "noframes",
+    "noscript",
+    "object",
+    "ol",
+    "p",
+    "param",
+    "plaintext",
+    "pre",
+    "script",
+    "search",
+    "section",
+    "select",
+    "source",
+    "style",
+    "summary",
+    "table",
+    "tbody",
+    "td",
+    "template",
+    "textarea",
+    "tfoot",
+    "th",
+    "thead",
+    "title",
+    "tr",
+    "track",
+    "ul",
+    "wbr",
+    "xmp",
 ];
-const SCOPE: &[&str] = &["applet", "caption", "html", "table", "td", "th", "marquee", "object", "template"];
-const IMPLIED_END: &[&str] = &["dd", "dt", "li", "optgroup", "option", "p", "rb", "rp", "rt", "rtc"];
+const SCOPE: &[&str] = &[
+    "applet", "caption", "html", "table", "td", "th", "marquee", "object", "template",
+];
+const IMPLIED_END: &[&str] = &[
+    "dd", "dt", "li", "optgroup", "option", "p", "rb", "rp", "rt", "rtc",
+];
 const BLOCK: &[&str] = &[
-    "address", "article", "aside", "blockquote", "center", "details", "dialog", "dir", "div", "dl", "fieldset",
-    "figcaption", "figure", "footer", "header", "hgroup", "main", "menu", "nav", "ol", "p", "search", "section",
-    "summary", "ul",
+    "address",
+    "article",
+    "aside",
+    "blockquote",
+    "center",
+    "details",
+    "dialog",
+    "dir",
+    "div",
+    "dl",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "footer",
+    "header",
+    "hgroup",
+    "main",
+    "menu",
+    "nav",
+    "ol",
+    "p",
+    "search",
+    "section",
+    "summary",
+    "ul",
 ];
 const HEADINGS: &[&str] = &["h1", "h2", "h3", "h4", "h5", "h6"];
-const FORMATTING: &[&str] = &["a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u"];
-const VOID_BODY: &[&str] = &["area", "br", "embed", "img", "keygen", "wbr", "input", "param", "source", "track"];
+const FORMATTING: &[&str] = &[
+    "a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u",
+];
+const VOID_BODY: &[&str] = &[
+    "area", "br", "embed", "img", "keygen", "wbr", "input", "param", "source", "track",
+];
 const HEAD_VOID: &[&str] = &["base", "basefont", "bgsound", "link", "meta"];
 const TEXT_IN_HEAD: &[&str] = &["title", "style", "script", "noframes"];
-const IGNORED_IN_BODY: &[&str] = &["caption", "col", "colgroup", "frame", "head", "tbody", "td", "tfoot", "th", "thead", "tr"];
+const IGNORED_IN_BODY: &[&str] = &[
+    "caption", "col", "colgroup", "frame", "head", "tbody", "td", "tfoot", "th", "thead", "tr",
+];
 const UNSUPPORTED_START: &[(&str, &str)] = &[
     ("table", "tables"),
     ("template", "template"),
@@ -90,7 +198,17 @@ pub fn parse(input: &str, limits: Limits) -> Result<Document, ParseError> {
         aeris_html::Error::Unsupported(s) => ParseError::Unsupported(s),
         aeris_html::Error::LimitExceeded(s) => ParseError::LimitExceeded(s),
     })?;
-    let mut b = Builder { doc: Document::new(), mode: Mode::Initial, open: vec![], fmt: vec![], html: None, head: None, skip_lf: false, orig: Mode::Initial, pop_head_after_text: false };
+    let mut b = Builder {
+        doc: Document::new(),
+        mode: Mode::Initial,
+        open: vec![],
+        fmt: vec![],
+        html: None,
+        head: None,
+        skip_lf: false,
+        orig: Mode::Initial,
+        pop_head_after_text: false,
+    };
     for t in toks {
         b.token(t)?;
     }
@@ -102,14 +220,20 @@ impl Builder {
         *self.open.last().unwrap_or(&self.doc.root)
     }
     fn cur_name(&self) -> &str {
-        self.open.last().and_then(|n| self.doc.name(*n)).unwrap_or("")
+        self.open
+            .last()
+            .and_then(|n| self.doc.name(*n))
+            .unwrap_or("")
     }
     fn name(&self, id: NodeId) -> &str {
         self.doc.name(id).unwrap_or("")
     }
     fn insert_text(&mut self, s: &str) {
         let parent = self.cur();
-        let last = self.doc.node(parent).and_then(|n| n.children.last().copied());
+        let last = self
+            .doc
+            .node(parent)
+            .and_then(|n| n.children.last().copied());
         if let Some(l) = last {
             if let Some(n) = self.doc.node_mut(l) {
                 if let NodeData::Text(t) = &mut n.data {
@@ -125,11 +249,18 @@ impl Builder {
         let c = self.doc.new_node(NodeData::Comment(s));
         self.doc.append(parent, c);
     }
-    fn insert_el(&mut self, name: &str, attrs: Vec<(String, String)>) -> Result<NodeId, ParseError> {
+    fn insert_el(
+        &mut self,
+        name: &str,
+        attrs: Vec<(String, String)>,
+    ) -> Result<NodeId, ParseError> {
         if self.open.len() >= MAX_DEPTH {
             return Err(ParseError::LimitExceeded("tree depth"));
         }
-        let e = self.doc.new_node(NodeData::Element { name: name.into(), attrs });
+        let e = self.doc.new_node(NodeData::Element {
+            name: name.into(),
+            attrs,
+        });
         let p = self.cur();
         self.doc.append(p, e);
         self.open.push(e);
@@ -210,7 +341,9 @@ impl Builder {
             Fmt::Marker => true,
             Fmt::El(id, _, _) => b.open.contains(id),
         };
-        let Some(last) = self.fmt.last() else { return Ok(()) };
+        let Some(last) = self.fmt.last() else {
+            return Ok(());
+        };
         if on_stack(self, last) {
             return Ok(());
         }
@@ -219,7 +352,9 @@ impl Builder {
             i -= 1;
         }
         for k in i..self.fmt.len() {
-            let Fmt::El(_, name, attrs) = self.fmt[k].clone() else { continue };
+            let Fmt::El(_, name, attrs) = self.fmt[k].clone() else {
+                continue;
+            };
             let id = self.insert_el(&name, attrs.clone())?;
             self.fmt[k] = Fmt::El(id, name, attrs);
         }
@@ -320,7 +455,9 @@ impl Builder {
                     self.mode = Mode::BeforeHead;
                     Ok(false)
                 }
-                Token::EndTag(n) if !["head", "body", "html", "br"].contains(&n.as_str()) => Ok(false),
+                Token::EndTag(n) if !["head", "body", "html", "br"].contains(&n.as_str()) => {
+                    Ok(false)
+                }
                 _ => {
                     self.html = Some(self.insert_el("html", vec![])?);
                     self.mode = Mode::BeforeHead;
@@ -344,7 +481,9 @@ impl Builder {
                     self.mode = Mode::InHead;
                     Ok(false)
                 }
-                Token::EndTag(n) if !["head", "body", "html", "br"].contains(&n.as_str()) => Ok(false),
+                Token::EndTag(n) if !["head", "body", "html", "br"].contains(&n.as_str()) => {
+                    Ok(false)
+                }
                 _ => {
                     self.head = Some(self.insert_el("head", vec![])?);
                     self.mode = Mode::InHead;
@@ -372,8 +511,12 @@ impl Builder {
                     self.enter_text(name, attrs.clone())?;
                     Ok(false)
                 }
-                Token::StartTag { name, .. } if name == "noscript" => Err(ParseError::Unsupported("noscript in head")),
-                Token::StartTag { name, .. } if name == "template" => Err(ParseError::Unsupported("template")),
+                Token::StartTag { name, .. } if name == "noscript" => {
+                    Err(ParseError::Unsupported("noscript in head"))
+                }
+                Token::StartTag { name, .. } if name == "template" => {
+                    Err(ParseError::Unsupported("template"))
+                }
                 Token::EndTag(n) if n == "head" => {
                     self.open.pop();
                     self.mode = Mode::AfterHead;
@@ -403,10 +546,15 @@ impl Builder {
                     self.mode = Mode::InBody;
                     Ok(false)
                 }
-                Token::StartTag { name, .. } if name == "frameset" => Err(ParseError::Unsupported("frameset")),
+                Token::StartTag { name, .. } if name == "frameset" => {
+                    Err(ParseError::Unsupported("frameset"))
+                }
                 Token::StartTag { name, attrs, .. } if HEAD_VOID.contains(&name.as_str()) => {
                     let h = self.head.unwrap();
-                    let e = self.doc.new_node(NodeData::Element { name: name.clone(), attrs: attrs.clone() });
+                    let e = self.doc.new_node(NodeData::Element {
+                        name: name.clone(),
+                        attrs: attrs.clone(),
+                    });
                     self.doc.append(h, e);
                     Ok(false)
                 }
@@ -511,7 +659,9 @@ impl Builder {
                 }
             }
             n if HEAD_VOID.contains(&n) => self.insert_void(n, attrs)?,
-            n if TEXT_IN_HEAD.contains(&n) || n == "iframe" || n == "noembed" => self.enter_text(n, attrs)?,
+            n if TEXT_IN_HEAD.contains(&n) || n == "iframe" || n == "noembed" => {
+                self.enter_text(n, attrs)?
+            }
             "textarea" => {
                 self.enter_text("textarea", attrs)?;
                 self.skip_lf = true;
@@ -551,7 +701,9 @@ impl Builder {
                         self.pop_until(&[n.as_str()]);
                         break;
                     }
-                    if SPECIAL.contains(&n.as_str()) && !["address", "div", "p"].contains(&n.as_str()) {
+                    if SPECIAL.contains(&n.as_str())
+                        && !["address", "div", "p"].contains(&n.as_str())
+                    {
                         break;
                     }
                 }
@@ -680,7 +832,10 @@ impl Builder {
     /// Adoption agency: only the no-furthest-block case is implemented.
     fn adoption(&mut self, subject: &str) -> Result<(), ParseError> {
         let cur = self.cur();
-        let cur_in_fmt = self.fmt.iter().any(|f| matches!(f, Fmt::El(id, _, _) if *id == cur));
+        let cur_in_fmt = self
+            .fmt
+            .iter()
+            .any(|f| matches!(f, Fmt::El(id, _, _) if *id == cur));
         if self.cur_name() == subject && !cur_in_fmt {
             self.open.pop();
             return Ok(());
@@ -700,7 +855,9 @@ impl Builder {
             self.any_other_end(subject);
             return Ok(());
         };
-        let Fmt::El(fid, _, _) = self.fmt[fi].clone() else { unreachable!() };
+        let Fmt::El(fid, _, _) = self.fmt[fi].clone() else {
+            unreachable!()
+        };
         let Some(si) = self.open.iter().position(|x| *x == fid) else {
             self.fmt.remove(fi);
             return Ok(());
@@ -708,7 +865,9 @@ impl Builder {
         if !self.in_scope(subject) {
             return Ok(());
         }
-        let furthest = self.open[si + 1..].iter().any(|x| SPECIAL.contains(&self.name(*x)));
+        let furthest = self.open[si + 1..]
+            .iter()
+            .any(|x| SPECIAL.contains(&self.name(*x)));
         if furthest {
             return Err(ParseError::Unsupported("adoption agency algorithm"));
         }

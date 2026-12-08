@@ -4,7 +4,7 @@ Last updated: 2026-12-08. Facts only; every number below came from a run recorde
 This is a local, offline prototype. It is **not** a browser for real websites and has no network code.
 
 ## Deviations from plan
-- The plan and AGENTS.md refer to a supplied starter source and `README.md`. **Neither was provided**; the workspace held only `plan.md`, `AGENTS.md`, `references.md`. Work started from an empty workspace. M0 "compile supplied source" is not applicable; the M0 desktop gate is **not met** (no window yet, see G-M0b).
+- The plan and AGENTS.md refer to a supplied starter source and `README.md`. **Neither was provided**; the workspace held only `plan.md`, `AGENTS.md`, `references.md`. Work started from an empty workspace. M0 "compile supplied source" is not applicable. The M0 desktop gate is **met on Linux X11 (WSLg) only** via `aeris-desktop --smoke` (ADR 0004); Windows and macOS have no desktop path.
 - Network downloads are blocked in this environment. Consequently **no upstream conformance suite (html5lib-tests, WPT, Test262) has been run**, and no Chromium source was re-read in this session (see `docs/research/ledger.md`, risk RK1).
 - Several slices (style, layout) had tests and implementation written in one change, so no red run exists for them; instead, mutation runs show the tests fail when core logic is broken (`logs/m2b-style-mutation.log`, `logs/m2c-layout-mutation.log`).
 
@@ -40,6 +40,8 @@ Upstream suites: html5lib 0/N, WPT 0/N, Test262 0/N (not run). **No conformance 
 
 **aeris-raster** (`crates/raster`): tiny-skia CPU raster of rects and glyph outlines, PNG output, size limits (16384 px per side, 64 Mpx).
 
+**aeris-platform / aeris-desktop** (`crates/platform`, `apps/aeris-desktop`): minimal safe-Rust X11 client (no auth cookies, 24-bit TrueColor only), window with title, scrolling (wheel, arrows, PgUp/PgDn, Home/End, Space), re-layout on resize, Esc/q/close to quit. Smoke: `aeris-desktop --smoke` reads the window back with GetImage; result 480000/480000 pixels match (`logs/m0-desktop-smoke.log`). No HiDPI, IME, clipboard, accessibility, Wayland, Windows or macOS.
+
 **aeris-headless** CLI: `tokens`, `dom`, `layout`, `render <file> <out.png>`; local files only, 16 MB input cap, unsupported features printed to stderr. Evidence: `logs/m2-render.log`, `artifacts/m2-render.png` (visually checked).
 
 ## Explicitly unsupported (reported, never silently accepted)
@@ -56,7 +58,9 @@ Upstream suites: html5lib 0/N, WPT 0/N, Test262 0/N (not run). **No conformance 
 | `cargo clippy --workspace --all-targets -D warnings` | pass | logs/m2-clippy.log |
 | `tools/check-deps.sh` (ADR 0001 denylist) | clean | console |
 | render fixture | 800x600 PNG | logs/m2-render.log |
-| cargo audit/deny, fuzzing, Miri, CI, sandbox tests, desktop smoke | **not run** | - |
+| desktop smoke (X11/WSLg) | PASS, 480000/480000 pixels | logs/m0-desktop-smoke.log |
+| full acceptance `tools/acceptance.sh` | 6/6 PASS (an earlier run failed clippy and is kept) | logs/acceptance-*/ |
+| cargo audit/deny, fuzzing, Miri, CI, sandbox tests | **not run** (tools not installed / network) | - |
 
 ## Security notes
 No network code exists. Inputs: local files only, size-capped; parser, tokenizer, tree depth and raster sizes bounded. Fonts read from system font directories only. All crates `#![forbid(unsafe_code)]`; third-party unsafe exists inside tiny-skia/fontdb deps (ADR 0003).

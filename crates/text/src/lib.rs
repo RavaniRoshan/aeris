@@ -31,9 +31,31 @@ pub enum FontError {
     NoFonts,
 }
 
-const SERIF: &[&str] = &["DejaVu Serif", "Liberation Serif", "Noto Serif", "FreeSerif", "Times New Roman", "Georgia"];
-const SANS: &[&str] = &["DejaVu Sans", "Liberation Sans", "Noto Sans", "FreeSans", "Arial", "Helvetica", "Segoe UI"];
-const MONO: &[&str] = &["DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", "FreeMono", "Courier New", "Consolas"];
+const SERIF: &[&str] = &[
+    "DejaVu Serif",
+    "Liberation Serif",
+    "Noto Serif",
+    "FreeSerif",
+    "Times New Roman",
+    "Georgia",
+];
+const SANS: &[&str] = &[
+    "DejaVu Sans",
+    "Liberation Sans",
+    "Noto Sans",
+    "FreeSans",
+    "Arial",
+    "Helvetica",
+    "Segoe UI",
+];
+const MONO: &[&str] = &[
+    "DejaVu Sans Mono",
+    "Liberation Mono",
+    "Noto Sans Mono",
+    "FreeMono",
+    "Courier New",
+    "Consolas",
+];
 
 impl SystemFonts {
     pub fn load() -> Result<Self, FontError> {
@@ -43,7 +65,12 @@ impl SystemFonts {
             return Err(FontError::NoFonts);
         }
         let pick = |db: &fontdb::Database, list: &[&str]| {
-            list.iter().find(|n| db.faces().any(|f| f.families.iter().any(|(fam, _)| fam == *n))).map(|s| s.to_string())
+            list.iter()
+                .find(|n| {
+                    db.faces()
+                        .any(|f| f.families.iter().any(|(fam, _)| fam == *n))
+                })
+                .map(|s| s.to_string())
         };
         if let Some(n) = pick(&db, SERIF) {
             db.set_serif_family(n);
@@ -79,7 +106,13 @@ impl SystemFonts {
         let (ascent, descent) = (f.ascender() as f32, -(f.descender() as f32));
         let mut faces = self.faces.borrow_mut();
         let i = faces.len() as u32;
-        faces.push(Face { data: Arc::new(data), index, upem, ascent, descent });
+        faces.push(Face {
+            data: Arc::new(data),
+            index,
+            upem,
+            ascent,
+            descent,
+        });
         self.loaded.borrow_mut().insert(id, i);
         Some(i)
     }
@@ -106,7 +139,11 @@ impl SystemFonts {
             families: &fams,
             weight: fontdb::Weight(key.weight),
             stretch: fontdb::Stretch::Normal,
-            style: if key.italic { fontdb::Style::Italic } else { fontdb::Style::Normal },
+            style: if key.italic {
+                fontdb::Style::Italic
+            } else {
+                fontdb::Style::Normal
+            },
         };
         let r = self.db.query(&q).and_then(|id| self.load_face(id));
         self.query_cache.borrow_mut().insert(ck, r);
@@ -116,7 +153,10 @@ impl SystemFonts {
     fn has_glyph(&self, face: u32, c: char) -> bool {
         let faces = self.faces.borrow();
         let f = &faces[face as usize];
-        ttf_parser::Face::parse(&f.data, f.index).ok().and_then(|p| p.glyph_index(c)).is_some()
+        ttf_parser::Face::parse(&f.data, f.index)
+            .ok()
+            .and_then(|p| p.glyph_index(c))
+            .is_some()
     }
 
     fn fallback(&self, c: char) -> Option<u32> {
@@ -126,7 +166,12 @@ impl SystemFonts {
         let ids: Vec<fontdb::ID> = self.db.faces().map(|f| f.id).collect();
         let mut r = None;
         for id in ids {
-            let covers = self.db.with_face_data(id, |d, i| ttf_parser::Face::parse(d, i).ok().and_then(|p| p.glyph_index(c)).is_some());
+            let covers = self.db.with_face_data(id, |d, i| {
+                ttf_parser::Face::parse(d, i)
+                    .ok()
+                    .and_then(|p| p.glyph_index(c))
+                    .is_some()
+            });
             if covers == Some(true) {
                 r = self.load_face(id);
                 break;
@@ -139,7 +184,9 @@ impl SystemFonts {
     fn shape_run(&self, face: u32, text: &str, size: f32, x0: f32, out: &mut Vec<Glyph>) -> f32 {
         let faces = self.faces.borrow();
         let f = &faces[face as usize];
-        let Some(rb) = rustybuzz::Face::from_slice(&f.data, f.index) else { return 0.0 };
+        let Some(rb) = rustybuzz::Face::from_slice(&f.data, f.index) else {
+            return 0.0;
+        };
         let mut buf = rustybuzz::UnicodeBuffer::new();
         buf.push_str(text);
         buf.guess_segment_properties();
@@ -161,11 +208,20 @@ impl SystemFonts {
 
 impl Shaper for SystemFonts {
     fn shape(&self, text: &str, key: &FontKey) -> Shaped {
-        let Some(primary) = self.primary(key) else { return Shaped { width: 0.0, glyphs: vec![] } };
+        let Some(primary) = self.primary(key) else {
+            return Shaped {
+                width: 0.0,
+                glyphs: vec![],
+            };
+        };
         // Split into runs by covering face (primary first, then per-character fallback).
         let mut runs: Vec<(u32, String)> = vec![];
         for c in text.chars() {
-            let face = if self.has_glyph(primary, c) || c.is_whitespace() { primary } else { self.fallback(c).unwrap_or(primary) };
+            let face = if self.has_glyph(primary, c) || c.is_whitespace() {
+                primary
+            } else {
+                self.fallback(c).unwrap_or(primary)
+            };
             match runs.last_mut() {
                 Some((f, s)) if *f == face => s.push(c),
                 _ => runs.push((face, c.to_string())),
@@ -184,9 +240,15 @@ impl Shaper for SystemFonts {
             Some(i) => {
                 let faces = self.faces.borrow();
                 let f = &faces[i as usize];
-                FontMetrics { ascent: f.ascent * key.size / f.upem, descent: f.descent * key.size / f.upem }
+                FontMetrics {
+                    ascent: f.ascent * key.size / f.upem,
+                    descent: f.descent * key.size / f.upem,
+                }
             }
-            None => FontMetrics { ascent: key.size * 0.8, descent: key.size * 0.2 },
+            None => FontMetrics {
+                ascent: key.size * 0.8,
+                descent: key.size * 0.2,
+            },
         }
     }
 }
@@ -216,9 +278,14 @@ impl GlyphOutlines for SystemFonts {
     }
     fn outline(&self, font: u32, glyph: u16, sink: &mut dyn OutlineSink) -> bool {
         let faces = self.faces.borrow();
-        let Some(f) = faces.get(font as usize) else { return false };
-        let Ok(p) = ttf_parser::Face::parse(&f.data, f.index) else { return false };
-        p.outline_glyph(ttf_parser::GlyphId(glyph), &mut Bridge(sink)).is_some()
+        let Some(f) = faces.get(font as usize) else {
+            return false;
+        };
+        let Ok(p) = ttf_parser::Face::parse(&f.data, f.index) else {
+            return false;
+        };
+        p.outline_glyph(ttf_parser::GlyphId(glyph), &mut Bridge(sink))
+            .is_some()
     }
 }
 
@@ -231,7 +298,12 @@ mod tests {
     #[test]
     fn shapes_text_with_system_font() {
         let f = SystemFonts::load().expect("no system fonts installed");
-        let key = FontKey { families: vec!["sans-serif".into()], size: 16.0, weight: 400, italic: false };
+        let key = FontKey {
+            families: vec!["sans-serif".into()],
+            size: 16.0,
+            weight: 400,
+            italic: false,
+        };
         let s = f.shape("Hello", &key);
         assert_eq!(s.glyphs.len(), 5);
         assert!(s.width > 16.0 && s.width < 80.0, "width {}", s.width);
@@ -256,8 +328,16 @@ mod tests {
     #[test]
     fn bold_is_wider_or_equal_and_fallback_finds_cjk_if_installed() {
         let f = SystemFonts::load().unwrap();
-        let k = FontKey { families: vec!["sans-serif".into()], size: 16.0, weight: 400, italic: false };
-        let kb = FontKey { weight: 700, ..k.clone() };
+        let k = FontKey {
+            families: vec!["sans-serif".into()],
+            size: 16.0,
+            weight: 400,
+            italic: false,
+        };
+        let kb = FontKey {
+            weight: 700,
+            ..k.clone()
+        };
         assert!(f.shape("mmmm", &kb).width >= f.shape("mmmm", &k).width);
         // Fallback: a CJK character either finds a covering face or reports glyph id 0 (.notdef).
         let s = f.shape("\u{4e2d}", &k);

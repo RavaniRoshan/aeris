@@ -6,7 +6,10 @@ fn snap(s: &str) -> String {
 
 #[test]
 fn implied_html_head_body() {
-    assert_eq!(snap("hi"), "#document\n  <html>\n    <head>\n    <body>\n      \"hi\"\n");
+    assert_eq!(
+        snap("hi"),
+        "#document\n  <html>\n    <head>\n    <body>\n      \"hi\"\n"
+    );
 }
 #[test]
 fn doctype_and_nesting() {
@@ -24,15 +27,24 @@ fn void_and_p_autoclose() {
 }
 #[test]
 fn stray_end_tag_ignored() {
-    assert_eq!(snap("</div>a"), "#document\n  <html>\n    <head>\n    <body>\n      \"a\"\n");
+    assert_eq!(
+        snap("</div>a"),
+        "#document\n  <html>\n    <head>\n    <body>\n      \"a\"\n"
+    );
 }
 #[test]
 fn misnested_formatting_is_unsupported() {
-    assert_eq!(parse("<b><p>x</b>y", aeris_html::Limits::default()).err(), Some(ParseError::Unsupported("adoption agency algorithm")));
+    assert_eq!(
+        parse("<b><p>x</b>y", aeris_html::Limits::default()).err(),
+        Some(ParseError::Unsupported("adoption agency algorithm"))
+    );
 }
 #[test]
 fn table_is_unsupported() {
-    assert!(matches!(parse("<table>", aeris_html::Limits::default()), Err(ParseError::Unsupported(_))));
+    assert!(matches!(
+        parse("<table>", aeris_html::Limits::default()),
+        Err(ParseError::Unsupported(_))
+    ));
 }
 #[test]
 fn stale_ids_rejected() {
@@ -48,7 +60,10 @@ fn stale_ids_rejected() {
 #[test]
 fn depth_limit() {
     let s = "<div>".repeat(600);
-    assert_eq!(parse(&s, aeris_html::Limits::default()).err(), Some(ParseError::LimitExceeded("tree depth")));
+    assert_eq!(
+        parse(&s, aeris_html::Limits::default()).err(),
+        Some(ParseError::LimitExceeded("tree depth"))
+    );
 }
 #[test]
 fn simple_formatting_end_and_reconstruct() {
@@ -89,5 +104,8 @@ fn text_mode_elements() {
 }
 #[test]
 fn noscript_in_head_unsupported() {
-    assert_eq!(parse("<noscript>", aeris_html::Limits::default()).err(), Some(ParseError::Unsupported("noscript in head")));
+    assert_eq!(
+        parse("<noscript>", aeris_html::Limits::default()).err(),
+        Some(ParseError::Unsupported("noscript in head"))
+    );
 }

@@ -69,7 +69,6 @@ pub struct Selector {
     pub combinators: Vec<Combinator>,
 }
 
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct Rule {
     pub selectors: Vec<Selector>,
