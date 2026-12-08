@@ -33,18 +33,38 @@ fn stray_end_tag_ignored() {
     );
 }
 #[test]
-fn misnested_formatting_is_unsupported() {
+fn adoption_agency_with_furthest_block() {
+    // WHATWG 13.2.10.2 example: <b><p></b></p>
     assert_eq!(
-        parse("<b><p>x</b>y", aeris_html::Limits::default()).err(),
-        Some(ParseError::Unsupported("adoption agency algorithm"))
+        snap("<b>1<p>2</b>3</p>"),
+        "#document
+  <html>
+    <head>
+    <body>
+      <b>
+        \"1\"
+      <p>
+        <b>
+          \"2\"
+        \"3\"
+"
     );
 }
 #[test]
-fn table_is_unsupported() {
-    assert!(matches!(
-        parse("<table>", aeris_html::Limits::default()),
-        Err(ParseError::Unsupported(_))
-    ));
+fn tables_and_foster_parenting() {
+    // WHATWG example: A<table>B<tr>C</tr>D</table> -> one text node "ABCD" before the table.
+    assert_eq!(
+        snap("A<table>B<tr>C</tr>D</table>"),
+        "#document
+  <html>
+    <head>
+    <body>
+      \"ABCD\"
+      <table>
+        <tbody>
+          <tr>
+"
+    );
 }
 #[test]
 fn stale_ids_rejected() {
@@ -103,10 +123,36 @@ fn text_mode_elements() {
     );
 }
 #[test]
-fn noscript_in_head_unsupported() {
-    assert_eq!(
-        parse("<noscript>", aeris_html::Limits::default()).err(),
-        Some(ParseError::Unsupported("noscript in head"))
+fn noscript_in_head_depends_on_scripting() {
+    let off = parse(
+        "<noscript><link></noscript><p>x",
+        aeris_html::Limits::default(),
+    )
+    .unwrap()
+    .snapshot();
+    assert!(
+        off.contains(
+            "    <head>
+      <noscript>
+        <link>"
+        ),
+        "{off}"
+    );
+    let on = crate::parse_with(
+        "<noscript><p>raw</noscript>",
+        crate::ParseOptions {
+            limits: aeris_html::Limits::default(),
+            scripting: true,
+        },
+    )
+    .unwrap()
+    .snapshot();
+    assert!(
+        on.contains(
+            "<noscript>
+        \"<p>raw\""
+        ),
+        "{on}"
     );
 }
 

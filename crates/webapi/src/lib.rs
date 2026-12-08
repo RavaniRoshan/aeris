@@ -287,6 +287,7 @@ fn install_node(vm: &mut Vm, p: ObjRef) {
                 NodeData::ProcessingInstruction { .. } => 7.0,
                 NodeData::Comment(_) => 8.0,
                 NodeData::Document => 9.0,
+                NodeData::DocumentFragment => 11.0,
                 NodeData::Doctype { .. } => 10.0,
             }))
         })
@@ -300,6 +301,7 @@ fn install_node(vm: &mut Vm, p: ObjRef) {
                 NodeData::ProcessingInstruction { target, .. } => target.clone(),
                 NodeData::Comment(_) => "#comment".into(),
                 NodeData::Document => "#document".into(),
+                NodeData::DocumentFragment => "#document-fragment".into(),
                 NodeData::Doctype { name, .. } => name.clone(),
             }))
         })

@@ -7,14 +7,30 @@ pub struct NodeId {
     pub generation: u32,
 }
 
+/// Element namespace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Ns {
+    Html,
+    Svg,
+    MathMl,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NodeData {
     Document,
-    Doctype { name: String, public_id: String, system_id: String },
+    Doctype {
+        name: String,
+        public_id: String,
+        system_id: String,
+    },
     Element {
         name: String,
         attrs: Vec<(String, String)>,
+        ns: Ns,
     },
+    /// Template contents (WHATWG: a separate DocumentFragment). Stored as the only child of
+    /// its `template` element; DOM APIs must not expose it as a child.
+    DocumentFragment,
     Text(String),
     Comment(String),
     ProcessingInstruction {
@@ -113,6 +129,7 @@ impl Document {
     }
     pub fn create_element(&mut self, name: &str) -> NodeId {
         self.new_node(NodeData::Element {
+            ns: Ns::Html,
             name: name.into(),
             attrs: vec![],
         })
@@ -134,6 +151,12 @@ impl Document {
     pub fn name(&self, id: NodeId) -> Option<&str> {
         match &self.node(id)?.data {
             NodeData::Element { name, .. } => Some(name),
+            _ => None,
+        }
+    }
+    pub fn ns(&self, id: NodeId) -> Option<Ns> {
+        match &self.node(id)?.data {
+            NodeData::Element { ns, .. } => Some(*ns),
             _ => None,
         }
     }
@@ -188,10 +211,13 @@ impl Document {
             .map(|n| n.children.iter().rev().copied().collect())
             .unwrap_or_default();
         while let Some(n) = stack.pop() {
-            out.push(n);
-            if let Some(node) = self.node(n) {
-                stack.extend(node.children.iter().rev());
+            let Some(node) = self.node(n) else { continue };
+            // Template contents are not descendants of the template element.
+            if node.data == NodeData::DocumentFragment {
+                continue;
             }
+            out.push(n);
+            stack.extend(node.children.iter().rev());
         }
         out
     }
@@ -217,7 +243,7 @@ impl Document {
     ) -> Result<(), DomError> {
         let ok_parent = matches!(
             self.node(parent).map(|n| &n.data),
-            Some(NodeData::Element { .. } | NodeData::Document)
+            Some(NodeData::Element { .. } | NodeData::Document | NodeData::DocumentFragment)
         );
         if !ok_parent || self.node(child).is_none() || self.is_inclusive_ancestor(child, parent) {
             return Err(DomError::HierarchyRequest);
@@ -309,7 +335,7 @@ impl Document {
             Some(NodeData::Text(t)) | Some(NodeData::Comment(t)) => t.clone(),
             Some(NodeData::ProcessingInstruction { data, .. }) => data.clone(),
             Some(NodeData::Document) | Some(NodeData::Doctype { .. }) | None => String::new(),
-            Some(NodeData::Element { .. }) => self
+            Some(NodeData::Element { .. }) | Some(NodeData::DocumentFragment) => self
                 .descendants(id)
                 .into_iter()
                 .filter_map(|n| match &self.node(n).unwrap().data {
@@ -363,6 +389,7 @@ impl Document {
         let Some(n) = self.node(id) else { return };
         match &n.data {
             NodeData::Text(t) if raw_parent => out.push_str(t),
+            NodeData::DocumentFragment => out.push_str(&self.inner_html(id)),
             NodeData::ProcessingInstruction { target, data } => {
                 out.push_str("<?");
                 out.push_str(target);
@@ -392,7 +419,7 @@ impl Document {
                 out.push('>');
             }
             NodeData::Document => out.push_str(&self.inner_html(id)),
-            NodeData::Element { name, attrs } => {
+            NodeData::Element { name, attrs, .. } => {
                 out.push('<');
                 out.push_str(name);
                 for (k, v) in attrs {
@@ -435,11 +462,12 @@ impl Document {
             }
             match &n.data {
                 NodeData::Document => out.push_str("#document"),
+                NodeData::DocumentFragment => out.push_str("#template-content"),
                 NodeData::Doctype { name, .. } => out.push_str(&format!("<!DOCTYPE {name}>")),
                 NodeData::ProcessingInstruction { target, data } => {
                     out.push_str(&format!("<?{target} {data}>"))
                 }
-                NodeData::Element { name, attrs } => {
+                NodeData::Element { name, attrs, .. } => {
                     out.push('<');
                     out.push_str(name);
                     for (k, v) in attrs {
@@ -460,7 +488,7 @@ impl Document {
 }
 
 mod builder;
-pub use builder::parse;
+pub use builder::{parse, parse_fragment, parse_with, ParseOptions, FOREIGN_ATTRS};
 
 #[cfg(test)]
 mod tests;

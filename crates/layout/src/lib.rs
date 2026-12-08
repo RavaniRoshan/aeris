@@ -332,6 +332,20 @@ impl<'a> Engine<'a> {
                             if st.display == Display::InlineBlock {
                                 self.note("display: inline-block (laid out as block)");
                             }
+                            if matches!(
+                                name.as_str(),
+                                "table"
+                                    | "caption"
+                                    | "thead"
+                                    | "tbody"
+                                    | "tfoot"
+                                    | "tr"
+                                    | "td"
+                                    | "th"
+                                    | "colgroup"
+                            ) {
+                                self.note("table layout (table parts laid out as blocks)");
+                            }
                             if !run.is_empty() {
                                 out.push(Child::Inline(std::mem::take(&mut run)));
                             }

@@ -5,7 +5,7 @@ This is a local, offline prototype. It is **not** a browser for real websites an
 
 ## Deviations from plan
 - The plan and AGENTS.md refer to a supplied starter source and `README.md`. **Neither was provided**; the workspace held only `plan.md`, `AGENTS.md`, `references.md`. Work started from an empty workspace. M0 "compile supplied source" is not applicable. The M0 desktop gate is **met on Linux X11 (WSLg) only** via `aeris-desktop --smoke` (ADR 0004); Windows and macOS have no desktop path.
-- Network downloads are blocked in this environment. Consequently **no upstream conformance suite (html5lib-tests, WPT, Test262) has been run**, and no Chromium source was re-read in this session (see `docs/research/ledger.md`, risk RK1).
+- Network access became available on 2026-12-08 (second session). Upstream suites are now pinned and vendored under `tests/upstream/` (see Conformance below). Test262 and Chromium source are not pinned yet.
 - Several slices (style, layout) had tests and implementation written in one change, so no red run exists for them; instead, mutation runs show the tests fail when core logic is broken (`logs/m2b-style-mutation.log`, `logs/m2c-layout-mutation.log`).
 
 ## Environment
@@ -28,12 +28,19 @@ This is a local, offline prototype. It is **not** a browser for real websites an
 | aeris-webapi | 8 | 8 pass (each page test also re-run under GC stress; results must match) |
 | **total** | **101** | **101 pass, 0 fail, 0 ignored** (`tools/acceptance.sh`) |
 
-Upstream suites: html5lib 0/N, WPT 0/N, Test262 0/N (not run; network blocked). **No conformance or compatibility claim is made.**
+## Conformance (pinned upstream suites, run by `cargo test`)
+| Suite | Revision | Result | Expectations file |
+|---|---|---|---|
+| html5lib-tests tokenizer (all 14 files, every initial state) | c5495c5 (2026-11-05) | **7042 pass, 0 fail**, 4 not representable (inputs containing lone surrogates cannot be a Rust `&str`), 7046 total | tests/expectations/html5lib-tokenizer.txt |
+| WPT html/syntax/parsing tree-construction `.dat` (62 files, document + fragment + scripting-on cases) | 36adfd3 (2026-12-08) | **1967 pass, 0 fail, 6 unsupported** (all 6 require script execution during parsing, `scripted_*.dat`), 1973 total | tests/expectations/wpt-tree-construction.txt |
+| WPT (other directories), Test262 | not pinned | not run | - |
+
+Parse-error reporting is not implemented, so the suites' error lists are not compared. These numbers cover the HTML parser only; they say nothing about rendering, DOM APIs or JavaScript compatibility.
 
 ## Supported (subset; see per-crate docs)
-**aeris-html tokenizer** (`crates/html`): data, tag open/name, attributes (quoted/unquoted, lowercased names, duplicates dropped), end tags, comments (`<!-->`, `--!>`), bogus comments, DOCTYPE name, named character references (full 2231-entry table, longest match, attribute legacy rule), numeric references (C1 remap, surrogates/out of range -> U+FFFD), RCDATA (title, textarea), RAWTEXT (style, xmp, iframe, noembed, noframes), script data with escaped/double-escaped states, plaintext, limits (input, tokens, token length), NUL -> U+FFFD.
+**aeris-html tokenizer** (`crates/html`): complete WHATWG 13.2.5 state machine (all states including the 2026 processing-instruction states and CDATA), newline normalization, full named character reference table, pull API (`Tokenizer::next_token`, `set_state`) so the tree builder controls tokenizer state; limits on input size, token count and token length.
 
-**aeris-dom** (`crates/dom`): generational arena (stale ids rejected, ADR 0002). Tree construction modes: initial, before html, before head, in head, after head, in body, text, after body, after after body. Active formatting list with reconstruct and Noah's Ark; adoption agency only for the no-furthest-block case; p/li/dd/dt/heading auto-closing; scopes; implied end tags; void elements; depth limit 512.
+**aeris-dom** (`crates/dom`): generational arena (stale ids rejected, ADR 0002), element namespaces (HTML/SVG/MathML), template contents, processing instructions, document quirks mode. Tree builder implements every insertion mode of the 2026-12-08 spec snapshot (including the new in-body `select`/`option`/`optgroup` rules), foreign content with SVG/MathML tag and attribute adjustment, integration points, full adoption agency, foster parenting, table text, templates, frameset, fragment parsing (`parse_fragment`), `selectedcontent` population. Not implemented: sanitizer, document.write/streaming insertion points, custom elements, declarative shadow roots, template `for` patching, encoding switches from `<meta>`; parse errors not reported; depth limit 512.
 
 **aeris-css** (`crates/css`): CSS Syntax 3 tokenizer (escapes, numbers, dimensions, urls, strings, comments), rules, declarations, `!important`, simple-block skipping. Selectors: type, universal, #id, .class, [a], [a=v], combinators (descendant, >, +, ~), pseudo-classes root/first-child/last-child/only-child/empty/link/hover/active/focus/visited, specificity.
 
@@ -81,9 +88,9 @@ Upstream suites: html5lib 0/N, WPT 0/N, Test262 0/N (not run; network blocked). 
 **aeris-headless** CLI: `tokens`, `dom`, `layout` (in-process, no scripts), `render <file> <out.png>` (sandboxed renderer process with scripts, same path as desktop); local files only, 16 MB input cap, unsupported features printed to stderr. Evidence: `logs/m2-render.log`, `artifacts/m2-render.png` (visually checked).
 
 ## Explicitly unsupported (reported, never silently accepted)
-- HTML: tables, template, select, frameset, form pointer, foreign content (SVG/MathML), applet/marquee/object, nobr, ruby, CDATA, DOCTYPE public/system ids, quirks mode, noscript in head, adoption agency with furthest block, encoding sniffing (non-UTF-8 rejected), streaming parsing.
+- HTML parsing: encoding sniffing (non-UTF-8 rejected), streaming/incremental parsing, document.write, script execution during parsing, parse-error reporting.
 - CSS: at-rules (@media, @import, @font-face, ...), pseudo-elements, functional pseudo-classes, attribute operators other than `=`, namespaces, custom properties, `font` shorthand, background images, external stylesheets (`<link rel=stylesheet>`).
-- Layout: floats, positioning, flex, grid, tables, inline-block (laid out as block, reported), list markers, replaced elements (img, video, canvas, iframe, form controls), inline box margins/borders/padding, percentage heights, min/max sizes, overflow/scrolling, transforms, bidi reordering, UAX #14 line breaking (spaces only), justify, vertical writing modes, non-solid border styles (painted solid, reported).
+- Layout: floats, positioning, flex, grid, table layout (table parts are laid out as blocks and reported), inline-block (laid out as block, reported), list markers, replaced elements (img, video, canvas, iframe, form controls), inline box margins/borders/padding, percentage heights, min/max sizes, overflow/scrolling, transforms, bidi reordering, UAX #14 line breaking (spaces only), justify, vertical writing modes, non-solid border styles (painted solid, reported).
 - Paint: tree-order painting equals CSS 2.2 Appendix E only for non-overlapping normal flow; underline offset/thickness approximated.
 - Not started: network (M6), storage, resource governor (M9), browser UI (tabs, address bar: M7), GPU process.
 

@@ -9,7 +9,8 @@ Status values: DONE (evidence in logs), IN-PROGRESS, TODO, BLOCKED(reason). "Lau
 | G-M0c | ADRs, research ledger, risk register | M0 | IN-PROGRESS (ADR 0001-0003, ledger, register exist; suite pins blocked by network) |
 | G-M1a | Tokenizer subset | M1 | DONE (subset) |
 | G-M1b | Arena DOM + tree builder subset + snapshot | M1 | DONE (subset) |
-| G-M1c | Char refs, raw-text, encoding, streaming, html5lib pin | M1 | PARTIAL: char refs + raw-text done; encoding, streaming TODO; html5lib BLOCKED (network) |
+| G-M1c | Spec tokenizer + tree builder, upstream suites | M1 | DONE: html5lib tokenizer 7042/7042, WPT tree construction 1967/1973 (6 need scripts) |
+| G-M1d | Encoding sniffing, streaming parse, parse errors | M1 | TODO |
 | G-M2a | CSS syntax + selectors | M2 | DONE (subset) |
 | G-M2b | Cascade + computed style | M2 | DONE (subset) |
 | G-M2c | Block/inline layout + display list | M2 | DONE (subset) |

@@ -70,10 +70,20 @@ fn crash_is_contained_to_one_renderer() {
 fn unsupported_content_reports_load_error() {
     let fonts = LocalFonts::load().unwrap();
     let mut h = RendererHost::spawn(exe(), &[], fonts.catalog()).unwrap();
-    match h.render(&fonts, DocId(4), 7, "<table><tr><td>x</table>", 100, 100) {
-        Err(HostError::Load(m)) => assert!(m.contains("Unsupported"), "{m}"),
+    let deep = "<div>".repeat(600);
+    match h.render(&fonts, DocId(4), 7, &deep, 100, 100) {
+        Err(HostError::Load(m)) => assert!(m.contains("LimitExceeded"), "{m}"),
         other => panic!("{other:?}"),
     }
+    // Tables parse (WHATWG tree builder) but table layout is reported as unsupported.
+    let f = h
+        .render(&fonts, DocId(4), 9, "<table><tr><td>x</table>", 100, 100)
+        .unwrap();
+    assert!(
+        f.unsupported.iter().any(|u| u.contains("table layout")),
+        "{:?}",
+        f.unsupported
+    );
     // The renderer survives a load error and keeps serving.
     assert!(h.render(&fonts, DocId(4), 8, "<p>ok</p>", 100, 100).is_ok());
 }
