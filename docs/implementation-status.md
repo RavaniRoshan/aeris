@@ -1,37 +1,65 @@
 # Implementation status
 
 Last updated: 2026-12-08. Facts only; every number below came from a run recorded in `logs/`.
+This is a local, offline prototype. It is **not** a browser for real websites and has no network code.
 
-## Deviation from plan (M0)
-The plan and AGENTS.md refer to a supplied uncompiled prototype source and a `README`. **None was provided**: the workspace contained only `plan.md`, `AGENTS.md` and `references.md`. There is therefore nothing to "compile and run" for the prototype, and no desktop prototype exists. The M0 gate ("local fixture renders CLI and desktop") is **NOT met**. Work started from a clean workspace instead.
+## Deviations from plan
+- The plan and AGENTS.md refer to a supplied starter source and `README.md`. **Neither was provided**; the workspace held only `plan.md`, `AGENTS.md`, `references.md`. Work started from an empty workspace. M0 "compile supplied source" is not applicable; the M0 desktop gate is **not met** (no window yet, see G-M0b).
+- Network downloads are blocked in this environment. Consequently **no upstream conformance suite (html5lib-tests, WPT, Test262) has been run**, and no Chromium source was re-read in this session (see `docs/research/ledger.md`, risk RK1).
+- Several slices (style, layout) had tests and implementation written in one change, so no red run exists for them; instead, mutation runs show the tests fail when core logic is broken (`logs/m2b-style-mutation.log`, `logs/m2c-layout-mutation.log`).
 
 ## Environment
-See `logs/toolchain.log`: rustc/cargo 1.99.0, Linux x86_64 under WSL2, 16 cores, 7.6 GB RAM. No CI exists. Only Linux (WSL2) has been exercised. Windows/macOS: untested.
+`logs/toolchain.log`: rustc/cargo 1.99.0, Linux x86_64 on WSL2, 16 cores, 7.6 GB RAM. Only this platform has been exercised. Windows and macOS: untested. No CI.
 
-## Supported
-| Area | State | Evidence |
+## Test denominators (all hand-written; `logs/m2-tests.log`)
+| Crate | Tests | Result |
 |---|---|---|
-| `aeris-html` tokenizer (non-streaming, UTF-8 `&str` input) | Data, tags, attributes (quoted/unquoted, lowercase names, duplicates dropped), end tags, comments (incl. `<!-->`, `--!>`), bogus comments, simple DOCTYPE (name only), EOF-in-tag drops token, NUL -> U+FFFD in names/values/comments, limits on input/tokens/token length | `logs/m1s1-green.log`: 8 passed / 0 failed / 0 ignored |
-| `aeris-headless tokens <file>` | Prints tokens for a local file only | `logs/m0-headless-fixture.log` |
+| aeris-html | 12 | 12 pass |
+| aeris-dom | 12 | 12 pass |
+| aeris-css | 7 | 7 pass |
+| aeris-style | 7 | 7 pass |
+| aeris-layout | 11 | 11 pass |
+| aeris-text | 2 | 2 pass (needs at least one system font; fails, not skips, without one) |
+| aeris-raster | 2 | 2 pass |
+| **total** | **53** | **53 pass, 0 fail, 0 ignored** |
 
-Test denominator: 8 hand-written unit tests in `crates/html/src/tests.rs`. **No upstream html5lib/WPT tests have been run (0 of N).** This is not a conformance claim.
+Upstream suites: html5lib 0/N, WPT 0/N, Test262 0/N (not run). **No conformance or compatibility claim is made.**
 
-## Explicitly unsupported (returns `Error::Unsupported`, never silently wrong)
-- Character references (`&...;`) in text and attribute values
-- Raw-text/RCDATA/script/plaintext states (`script style textarea title xmp iframe noembed noframes noscript plaintext`)
-- CDATA sections, DOCTYPE public/system identifiers
-- Encoding sniffing (CLI rejects non-UTF-8), streaming input
-- Known deviation: EOF in DOCTYPE emits a token without force-quirks flag (no quirks flag exists yet); tree construction does not exist.
+## Supported (subset; see per-crate docs)
+**aeris-html tokenizer** (`crates/html`): data, tag open/name, attributes (quoted/unquoted, lowercased names, duplicates dropped), end tags, comments (`<!-->`, `--!>`), bogus comments, DOCTYPE name, named character references (full 2231-entry table, longest match, attribute legacy rule), numeric references (C1 remap, surrogates/out of range -> U+FFFD), RCDATA (title, textarea), RAWTEXT (style, xmp, iframe, noembed, noframes), script data with escaped/double-escaped states, plaintext, limits (input, tokens, token length), NUL -> U+FFFD.
 
-## Not started
-Everything else in plan.md: DOM, CSS, layout, paint, desktop UI, JS engine, IPC, sandbox, network (no network code exists), storage, governor. Internet loading is disabled by construction.
+**aeris-dom** (`crates/dom`): generational arena (stale ids rejected, ADR 0002). Tree construction modes: initial, before html, before head, in head, after head, in body, text, after body, after after body. Active formatting list with reconstruct and Noah's Ark; adoption agency only for the no-furthest-block case; p/li/dd/dt/heading auto-closing; scopes; implied end tags; void elements; depth limit 512.
+
+**aeris-css** (`crates/css`): CSS Syntax 3 tokenizer (escapes, numbers, dimensions, urls, strings, comments), rules, declarations, `!important`, simple-block skipping. Selectors: type, universal, #id, .class, [a], [a=v], combinators (descendant, >, +, ~), pseudo-classes root/first-child/last-child/only-child/empty/link/hover/active/focus/visited, specificity.
+
+**aeris-style** (`crates/style`): UA stylesheet (subset of HTML rendering section), author `<style>` and `style=""`, cascade by origin+importance, specificity, order. Properties: display (block/inline/list-item/inline-block/none), color, background-color, margin*, padding*, border*(width/style/color + shorthands), width, height, font-size (keywords, larger/smaller, em/%/rem), font-weight (incl. bolder/lighter), font-style, font-family, line-height, text-align, white-space, text-decoration(-line) underline/none, visibility, background (color only). Units: px em rem % vw vh vmin vmax in cm mm q pt pc. Colors: 148 named, hex 3/4/6/8, rgb()/rgba()/hsl()/hsla() legacy and modern syntax, transparent, currentcolor. inherit/initial/unset. `:hover/:active/:focus` never match (no interaction state); `:visited` never matches.
+
+**aeris-layout** (`crates/layout`): block formatting (CSS 2.2 10.3.3 widths, auto margins, percentages vs containing block), margin collapsing (siblings, parent/first-child, parent/last-child, empty blocks collapsing through), inline formatting (white-space modes, collapsing, line breaking at spaces only, br, text-align left/right/center, line height from strut and inline metrics, inline backgrounds, underline propagation), canvas background propagation from html/body, display list in tree order.
+
+**aeris-text** (`crates/text`): system fonts via fontdb, generic family mapping, weight/italic query, per-character fallback across installed faces, shaping with rustybuzz, outlines via ttf-parser.
+
+**aeris-raster** (`crates/raster`): tiny-skia CPU raster of rects and glyph outlines, PNG output, size limits (16384 px per side, 64 Mpx).
+
+**aeris-headless** CLI: `tokens`, `dom`, `layout`, `render <file> <out.png>`; local files only, 16 MB input cap, unsupported features printed to stderr. Evidence: `logs/m2-render.log`, `artifacts/m2-render.png` (visually checked).
+
+## Explicitly unsupported (reported, never silently accepted)
+- HTML: tables, template, select, frameset, form pointer, foreign content (SVG/MathML), applet/marquee/object, nobr, ruby, CDATA, DOCTYPE public/system ids, quirks mode, noscript in head, adoption agency with furthest block, encoding sniffing (non-UTF-8 rejected), streaming parsing.
+- CSS: at-rules (@media, @import, @font-face, ...), pseudo-elements, functional pseudo-classes, attribute operators other than `=`, namespaces, custom properties, `font` shorthand, background images, external stylesheets (`<link rel=stylesheet>`).
+- Layout: floats, positioning, flex, grid, tables, inline-block (laid out as block, reported), list markers, replaced elements (img, video, canvas, iframe, form controls), inline box margins/borders/padding, percentage heights, min/max sizes, overflow/scrolling, transforms, bidi reordering, UAX #14 line breaking (spaces only), justify, vertical writing modes, non-solid border styles (painted solid, reported).
+- Paint: tree-order painting equals CSS 2.2 Appendix E only for non-overlapping normal flow; underline offset/thickness approximated.
+- Everything after M2: JavaScript, IPC, processes, sandbox, network, storage, governor, desktop UI.
 
 ## Checks
-| Check | Result |
-|---|---|
-| `cargo test --workspace` | red first (7 failed, `logs/m1s1-red.log`), then green (8 pass, `logs/m1s1-green.log`) |
-| `cargo clippy --workspace -D warnings` | pass (`logs/m0-clippy.log`) |
-| cargo audit/deny, fuzz, Miri, CI, desktop smoke, sandbox | **not run** (not set up) |
+| Check | Result | Log |
+|---|---|---|
+| `cargo test --workspace` | 53/53 pass | logs/m2-tests.log |
+| `cargo clippy --workspace --all-targets -D warnings` | pass | logs/m2-clippy.log |
+| `tools/check-deps.sh` (ADR 0001 denylist) | clean | console |
+| render fixture | 800x600 PNG | logs/m2-render.log |
+| cargo audit/deny, fuzzing, Miri, CI, sandbox tests, desktop smoke | **not run** | - |
+
+## Security notes
+No network code exists. Inputs: local files only, size-capped; parser, tokenizer, tree depth and raster sizes bounded. Fonts read from system font directories only. All crates `#![forbid(unsafe_code)]`; third-party unsafe exists inside tiny-skia/fontdb deps (ADR 0003).
 
 ## Release blockers
-All of plan.md section 8 gates. No license chosen (owner decision pending).
+All section 8 gates. No license chosen (owner decision). No platform except Linux/WSL2 tested.

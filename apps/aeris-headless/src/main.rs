@@ -1,48 +1,137 @@
-//! Offline headless CLI. Reads only local files; no network code exists in this binary.
-use aeris_html::{tokenize, Limits};
+//! Offline headless CLI. Reads only local files; this binary contains no network code.
+//!
+//! aeris-headless tokens <file>
+//! aeris-headless dom <file>
+//! aeris-headless layout <file> [--width N] [--height N]
+//! aeris-headless render <file> <out.png> [--width N] [--height N]
 use aeris_dom::parse;
+use aeris_html::{tokenize, Limits};
 use std::process::ExitCode;
 
-fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().collect();
-    if args.len() != 3 || !["tokens", "dom"].contains(&args[1].as_str()) {
-        eprintln!("usage: aeris-headless (tokens|dom) <local-file>");
-        return ExitCode::from(2);
+const MAX_INPUT: u64 = 16 << 20;
+
+fn usage() -> ExitCode {
+    eprintln!("usage: aeris-headless (tokens|dom|layout) <local-file> [--width N] [--height N]");
+    eprintln!("       aeris-headless render <local-file> <out.png> [--width N] [--height N]");
+    ExitCode::from(2)
+}
+
+fn read_local(path: &str) -> Result<String, ExitCode> {
+    let meta = std::fs::metadata(path).map_err(|e| {
+        eprintln!("error: cannot read file: {}", e.kind());
+        ExitCode::from(1)
+    })?;
+    if meta.len() > MAX_INPUT {
+        eprintln!("error: input larger than {MAX_INPUT} bytes");
+        return Err(ExitCode::from(1));
     }
-    // Bound the read before decoding; the tokenizer enforces its own limits too.
-    let bytes = match std::fs::read(&args[2]) {
-        Ok(b) => b,
-        Err(e) => {
-            eprintln!("error: cannot read file: {}", e.kind());
-            return ExitCode::from(1);
-        }
-    };
-    let Ok(s) = String::from_utf8(bytes) else {
+    let bytes = std::fs::read(path).map_err(|e| {
+        eprintln!("error: cannot read file: {}", e.kind());
+        ExitCode::from(1)
+    })?;
+    String::from_utf8(bytes).map_err(|_| {
         eprintln!("unsupported: non-UTF-8 input (encoding sniffing not implemented)");
-        return ExitCode::from(3);
+        ExitCode::from(3)
+    })
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut pos = vec![];
+    let (mut width, mut height) = (800.0f32, 600.0f32);
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--width" | "--height" => {
+                let Some(v) = args.get(i + 1).and_then(|v| v.parse::<f32>().ok()).filter(|v| *v >= 1.0 && *v <= 16384.0) else {
+                    return usage();
+                };
+                if args[i] == "--width" {
+                    width = v
+                } else {
+                    height = v
+                }
+                i += 2;
+            }
+            _ => {
+                pos.push(args[i].clone());
+                i += 1;
+            }
+        }
+    }
+    let (cmd, file) = match (pos.first(), pos.get(1)) {
+        (Some(c), Some(f)) => (c.as_str(), f.as_str()),
+        _ => return usage(),
     };
-    if args[1] == "dom" {
-        return match parse(&s, Limits::default()) {
-            Ok(d) => {
-                print!("{}", d.snapshot());
+    let src = match read_local(file) {
+        Ok(s) => s,
+        Err(c) => return c,
+    };
+    match cmd {
+        "tokens" if pos.len() == 2 => match tokenize(&src, Limits::default()) {
+            Ok(toks) => {
+                for t in toks {
+                    println!("{t:?}");
+                }
                 ExitCode::SUCCESS
             }
             Err(e) => {
                 eprintln!("error: {e:?}");
                 ExitCode::from(3)
             }
-        };
-    }
-    match tokenize(&s, Limits::default()) {
-        Ok(toks) => {
-            for t in toks {
-                println!("{t:?}");
+        },
+        "dom" | "layout" | "render" => {
+            let doc = match parse(&src, Limits::default()) {
+                Ok(d) => d,
+                Err(e) => {
+                    eprintln!("error: {e:?}");
+                    return ExitCode::from(3);
+                }
+            };
+            if cmd == "dom" {
+                print!("{}", doc.snapshot());
+                return ExitCode::SUCCESS;
             }
-            ExitCode::SUCCESS
+            let ctx = aeris_style::Context { viewport_w: width, viewport_h: height };
+            let styles = aeris_style::compute(&doc, ctx);
+            let fonts = match aeris_text::SystemFonts::load() {
+                Ok(f) => f,
+                Err(e) => {
+                    eprintln!("error: {e:?}: no system fonts found; text cannot be rendered");
+                    return ExitCode::from(4);
+                }
+            };
+            let lay = aeris_layout::layout(&doc, &styles, &fonts, ctx);
+            for u in styles.unsupported.iter().chain(lay.unsupported.iter()) {
+                eprintln!("unsupported: {u}");
+            }
+            if cmd == "layout" {
+                print!("{}", lay.dump());
+                return ExitCode::SUCCESS;
+            }
+            let Some(out) = pos.get(2) else { return usage() };
+            let dl = aeris_layout::display_list(&lay);
+            let r = match aeris_raster::rasterize(&dl, &fonts, None) {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("error: {e:?}");
+                    return ExitCode::from(3);
+                }
+            };
+            if r.clipped {
+                eprintln!("warning: output clipped to {} px height", r.pixmap.height());
+            }
+            match r.png().map(|png| std::fs::write(out, png)) {
+                Ok(Ok(())) => {
+                    eprintln!("wrote {}x{} {}", r.pixmap.width(), r.pixmap.height(), out);
+                    ExitCode::SUCCESS
+                }
+                _ => {
+                    eprintln!("error: cannot write output");
+                    ExitCode::from(1)
+                }
+            }
         }
-        Err(e) => {
-            eprintln!("error: {e:?}");
-            ExitCode::from(3)
-        }
+        _ => usage(),
     }
 }

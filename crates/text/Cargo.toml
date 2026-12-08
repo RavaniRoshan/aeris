@@ -1,0 +1,12 @@
+[package]
+name = "aeris-text"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# ADR 0003. memmap disabled: font files are read into owned memory.
+[dependencies]
+aeris-layout = { path = "../layout" }
+fontdb = { version = "=0.23.0", default-features = false, features = ["std", "fs", "fontconfig"] }
+rustybuzz = "=0.20.1"
+ttf-parser = "=0.25.1"

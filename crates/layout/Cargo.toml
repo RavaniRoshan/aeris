@@ -1,0 +1,12 @@
+[package]
+name = "aeris-layout"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+aeris-dom = { path = "../dom" }
+aeris-style = { path = "../style" }
+
+[dev-dependencies]
+aeris-html = { path = "../html" }

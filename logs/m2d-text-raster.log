@@ -1,0 +1,142 @@
+     Locking 34 packages to highest compatible versions
+      Adding adler2 v2.0.1
+      Adding arrayref v0.3.9
+      Adding arrayvec v0.7.6
+      Adding bitflags v1.3.2
+      Adding bitflags v2.13.2
+      Adding bytemuck v1.25.0
+      Adding cfg-if v1.0.5
+      Adding core_maths v0.1.1
+      Adding crc32fast v1.5.6
+      Adding fdeflate v0.3.7
+      Adding flate2 v1.1.11
+      Adding fontconfig-parser v0.5.8
+      Adding fontdb v0.23.0
+      Adding libm v0.2.16
+      Adding log v0.4.35
+      Adding miniz_oxide v0.8.9
+      Adding miniz_oxide v0.9.1
+      Adding png v0.17.16
+      Adding roxmltree v0.20.0
+      Adding rustybuzz v0.20.1
+      Adding simd-adler32 v0.3.10
+      Adding slotmap v1.1.1
+      Adding smallvec v1.16.6
+      Adding strict-num v0.1.1
+      Adding tiny-skia v0.11.4
+      Adding tiny-skia-path v0.11.4
+      Adding tinyvec v1.13.3
+      Adding ttf-parser v0.25.1
+      Adding unicode-bidi-mirroring v0.4.0
+      Adding unicode-ccc v0.4.0
+      Adding unicode-properties v0.1.4
+      Adding unicode-script v0.5.8
+      Adding version_check v0.9.5
+      Adding zlib-rs v0.6.9
+   Compiling libm v0.2.16
+   Compiling log v0.4.35
+   Compiling bytemuck v1.25.0
+   Compiling simd-adler32 v0.3.10
+   Compiling adler2 v2.0.1
+   Compiling crc32fast v1.5.6
+   Compiling cfg-if v1.0.5
+   Compiling version_check v0.9.5
+   Compiling strict-num v0.1.1
+   Compiling bitflags v1.3.2
+   Compiling roxmltree v0.20.0
+   Compiling arrayref v0.3.9
+   Compiling smallvec v1.16.6
+   Compiling unicode-properties v0.1.4
+   Compiling unicode-script v0.5.8
+   Compiling aeris-layout v0.0.1 (/home/shiva/Rustanium/crates/layout)
+   Compiling unicode-ccc v0.4.0
+   Compiling unicode-bidi-mirroring v0.4.0
+   Compiling arrayvec v0.7.6
+   Compiling tinyvec v1.13.3
+   Compiling bitflags v2.13.2
+   Compiling miniz_oxide v0.9.1
+   Compiling fdeflate v0.3.7
+   Compiling miniz_oxide v0.8.9
+warning: value assigned to `mr` is never read
+   --> crates/layout/src/lib.rs:566:17
+    |
+566 |                 mr = Some(mr.unwrap_or(0.0));
+    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `mr` is never read
+   --> crates/layout/src/lib.rs:575:25
+    |
+575 |                         mr = Some(m);
+    |                         ^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+
+warning: value assigned to `mr` is never read
+   --> crates/layout/src/lib.rs:578:37
+    |
+578 |                     (Some(l), _) => mr = Some(rest - l),
+    |                                     ^^^^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+
+warning: field `0` is never read
+   --> crates/layout/src/lib.rs:192:11
+    |
+192 |     Break(NodeId),
+    |     ----- ^^^^^^
+    |     |
+    |     field in this variant
+    |
+    = note: `Atom` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+help: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field
+    |
+192 -     Break(NodeId),
+192 +     Break(()),
+    |
+
+   Compiling tiny-skia-path v0.11.4
+   Compiling slotmap v1.1.1
+warning: `aeris-layout` (lib) generated 4 warnings
+   Compiling fontconfig-parser v0.5.8
+   Compiling flate2 v1.1.11
+   Compiling png v0.17.16
+   Compiling core_maths v0.1.1
+   Compiling ttf-parser v0.25.1
+   Compiling tiny-skia v0.11.4
+   Compiling aeris-raster v0.0.1 (/home/shiva/Rustanium/crates/raster)
+   Compiling rustybuzz v0.20.1
+   Compiling fontdb v0.23.0
+   Compiling aeris-text v0.0.1 (/home/shiva/Rustanium/crates/text)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.55s
+     Running unittests src/lib.rs (target/debug/deps/aeris_raster-aed4930e6a402e79)
+
+running 2 tests
+test tests::limits_and_clipping ... ok
+test tests::background_rects_and_glyphs ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/aeris_text-12fc00040ede564e)
+
+running 2 tests
+test tests::shapes_text_with_system_font ... ok
+test tests::bold_is_wider_or_equal_and_fallback_finds_cjk_if_installed ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+   Doc-tests aeris_raster
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests aeris_text
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
