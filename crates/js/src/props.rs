@@ -106,7 +106,13 @@ impl Vm {
             }
         }
         let f = obj.props.flags(k)?;
-        let v = obj.props.get(k).cloned().unwrap_or(Value::Undefined);
+        let v = match self.mapped_slot(o, k) {
+            Some((env, slot)) => match &self.heap.get(env).kind {
+                Kind::Env { slots, .. } => slots[slot as usize].clone(),
+                _ => Value::Undefined,
+            },
+            None => obj.props.get(k).cloned().unwrap_or(Value::Undefined),
+        };
         let mut d = PropDesc {
             enumerable: Some(f & ENUMERABLE != 0),
             configurable: Some(f & CONFIGURABLE != 0),
@@ -297,10 +303,50 @@ impl Vm {
                     }
                 }
             }
+            (Kind::Arguments { .. }, _) => return Ok(self.arguments_define(o, k, desc)),
             _ => {}
         }
         let cur = self.get_own_property(o, &k);
         Ok(self.validate_and_apply(o, k, extensible, desc, cur))
+    }
+
+    /// Arguments exotic [[DefineOwnProperty]] (10.4.4.2).
+    fn arguments_define(&mut self, o: ObjRef, k: PKey, mut desc: PropDesc) -> bool {
+        let extensible = self.heap.get(o).extensible;
+        let mapped = self.mapped_slot(o, &k);
+        let cur = self.get_own_property(o, &k);
+        if let Some(c) = &cur {
+            if mapped.is_some()
+                && desc.is_data()
+                && desc.value.is_none()
+                && desc.writable == Some(false)
+            {
+                desc.value = c.value.clone();
+            }
+        }
+        // Keep the stored value in sync before validation so the property map is current.
+        if let (Some(_), Some(c)) = (mapped, &cur) {
+            if let Some(v) = &c.value {
+                let f = self.heap.get(o).props.flags(&k).unwrap();
+                self.heap.get_mut(o).props.define(k.clone(), v.clone(), f);
+            }
+        }
+        if !self.validate_and_apply(o, k.clone(), extensible, desc.clone(), cur) {
+            return false;
+        }
+        if let Some((env, slot)) = mapped {
+            if desc.is_accessor() {
+                self.unmap_arg(o, &k);
+            } else {
+                if let Some(v) = desc.value {
+                    self.write_mapped(env, slot, v);
+                }
+                if desc.writable == Some(false) {
+                    self.unmap_arg(o, &k);
+                }
+            }
+        }
+        true
     }
 
     /// ArraySetLength (10.4.2.4).

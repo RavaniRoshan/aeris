@@ -275,6 +275,12 @@ pub enum Kind {
         src: Value,
         excl: Vec<PKey>,
     },
+    /// Arguments exotic object (10.4.4). `map[i]` is the environment slot aliased by index i
+    /// (mapped arguments) or None once unmapped / for unmapped arguments objects.
+    Arguments {
+        env: ObjRef,
+        map: Vec<Option<u16>>,
+    },
     /// Host (embedder) object, e.g. a DOM wrapper. `slots` are traced by the GC.
     Host {
         tag: u32,
@@ -351,6 +357,8 @@ impl Heap {
 }
 
 pub struct Intrinsics {
+    /// %ThrowTypeError% (10.2.4.1).
+    pub throw_type_error: ObjRef,
     /// %IteratorPrototype%, %ArrayIteratorPrototype%, %StringIteratorPrototype%.
     pub iterator_proto: ObjRef,
     pub array_iter_proto: ObjRef,
@@ -535,7 +543,21 @@ impl Vm {
         let iterator_proto = mk(Some(object_proto), Kind::Ordinary);
         let array_iter_proto = mk(Some(iterator_proto), Kind::Ordinary);
         let string_iter_proto = mk(Some(iterator_proto), Kind::Ordinary);
+        let throw_type_error = mk(
+            Some(function_proto),
+            Kind::Native {
+                f: |vm, _, _| {
+                    Err(vm.error(
+                        "TypeError",
+                        "'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them".into(),
+                    ))
+                },
+                ctor: false,
+                name: "",
+            },
+        );
         let intr = Intrinsics {
+            throw_type_error,
             iterator_proto,
             array_iter_proto,
             string_iter_proto,
@@ -653,6 +675,63 @@ impl Vm {
         Ok(Value::Str(s.into()))
     }
 
+    /// CreateMappedArgumentsObject / CreateUnmappedArgumentsObject (10.4.4.6-7).
+    fn create_arguments(
+        &mut self,
+        callee: ObjRef,
+        env: ObjRef,
+        args: &[Value],
+        map: Option<&[u16]>,
+    ) -> ObjRef {
+        let mut m: Vec<Option<u16>> = vec![None; args.len()];
+        if let Some(map) = map {
+            // Later parameters with the same name win (only the last index maps).
+            let mut seen = std::collections::HashSet::new();
+            for (i, slot) in map.iter().enumerate().rev() {
+                if i < args.len() && seen.insert(*slot) {
+                    m[i] = Some(*slot);
+                }
+            }
+        }
+        let p = self.intr.object_proto;
+        let o = self.alloc(Some(p), Kind::Arguments { env, map: m });
+        let iter = self
+            .heap
+            .get(self.intr.array_proto)
+            .props
+            .get(&key("values"))
+            .cloned()
+            .unwrap_or(Value::Undefined);
+        let obj = self.heap.get_mut(o);
+        for (i, a) in args.iter().enumerate() {
+            obj.props.set(key(&i.to_string()), a.clone(), DEFAULT_FLAGS);
+        }
+        obj.props
+            .set(key("length"), Value::Num(args.len() as f64), HIDDEN);
+        let it = PKey::Y(self.wks.iterator.clone());
+        self.heap.get_mut(o).props.set(it, iter, HIDDEN);
+        if map.is_some() {
+            self.heap
+                .get_mut(o)
+                .props
+                .set(key("callee"), Value::Obj(callee), HIDDEN);
+        } else {
+            let tte = self.intr.throw_type_error;
+            let pair = self.alloc(
+                None,
+                Kind::Accessor {
+                    get: Value::Obj(tte),
+                    set: Value::Obj(tte),
+                },
+            );
+            self.heap
+                .get_mut(o)
+                .props
+                .set(key("callee"), Value::Obj(pair), ACCESSOR);
+        }
+        o
+    }
+
     // ----- GC -----
     pub fn collect_garbage(&mut self) {
         let mut work: Vec<ObjRef> = vec![self.global];
@@ -671,6 +750,7 @@ impl Vm {
             i.syntax_error_proto,
             i.symbol_proto,
             i.iterator_proto,
+            i.throw_type_error,
             i.array_iter_proto,
             i.string_iter_proto,
         ]);
@@ -728,6 +808,7 @@ impl Vm {
                     push_val(value, &mut work);
                 }
                 Kind::ForIn { obj, .. } => push_val(obj, &mut work),
+                Kind::Arguments { env, .. } => work.push(*env),
                 Kind::PatSrc { src, .. } => push_val(src, &mut work),
                 Kind::Env { slots, parent } => {
                     slots.iter().for_each(|v| push_val(v, &mut work));
@@ -964,10 +1045,51 @@ impl Vm {
                         }
                     }
                 }
+                Kind::Arguments { .. } => {
+                    if let Some(v) = self.mapped_arg(o, k) {
+                        return Some(v);
+                    }
+                }
                 _ => {}
             }
         }
         obj.props.get(k).cloned()
+    }
+
+    /// Slot aliased by a mapped arguments index (only while the property exists).
+    pub(crate) fn mapped_slot(&self, o: ObjRef, k: &PKey) -> Option<(ObjRef, u16)> {
+        let obj = self.heap.get(o);
+        let (Kind::Arguments { env, map }, PKey::S(s)) = (&obj.kind, k) else {
+            return None;
+        };
+        let i = array_index(s)? as usize;
+        let slot = (*map.get(i)?)?;
+        obj.props.flags(k)?;
+        Some((*env, slot))
+    }
+
+    fn mapped_arg(&self, o: ObjRef, k: &PKey) -> Option<Value> {
+        let (env, slot) = self.mapped_slot(o, k)?;
+        match &self.heap.get(env).kind {
+            Kind::Env { slots, .. } => Some(slots[slot as usize].clone()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn write_mapped(&mut self, env: ObjRef, slot: u16, v: Value) {
+        if let Kind::Env { slots, .. } = &mut self.heap.get_mut(env).kind {
+            slots[slot as usize] = v;
+        }
+    }
+
+    pub(crate) fn unmap_arg(&mut self, o: ObjRef, k: &PKey) {
+        if let (Kind::Arguments { map, .. }, PKey::S(s)) = (&mut self.heap.get_mut(o).kind, k) {
+            if let Some(i) = array_index(s) {
+                if let Some(m) = map.get_mut(i as usize) {
+                    *m = None;
+                }
+            }
+        }
     }
 
     pub fn has_own(&self, o: ObjRef, k: &PKey) -> bool {
@@ -1227,7 +1349,10 @@ impl Vm {
         if obj.props.get(&k).is_none() && !extensible {
             return Ok(false);
         }
-        obj.props.set(k, val, DEFAULT_FLAGS);
+        if let Some((env, slot)) = self.mapped_slot(o, &k) {
+            self.write_mapped(env, slot, val.clone());
+        }
+        self.heap.get_mut(o).props.set(k, val, DEFAULT_FLAGS);
         Ok(true)
     }
 
@@ -1249,6 +1374,16 @@ impl Vm {
     }
 
     pub fn delete(&mut self, o: ObjRef, k: &PKey) -> bool {
+        if self.mapped_slot(o, k).is_some()
+            && self
+                .heap
+                .get(o)
+                .props
+                .flags(k)
+                .is_some_and(|f| f & CONFIGURABLE != 0)
+        {
+            self.unmap_arg(o, k);
+        }
         let obj = self.heap.get_mut(o);
         if let PKey::S(ks) = k {
             match &mut obj.kind {
@@ -1627,6 +1762,10 @@ impl Vm {
                 parent: Some(env),
             },
         );
+        if let Some(slot) = code.arguments_slot {
+            let ao = self.create_arguments(fo, env, args, code.arguments_map.as_deref());
+            self.write_mapped(env, slot, Value::Obj(ao));
+        }
         let this = match this_val {
             Some(t) => t,
             None if code.strict => this,

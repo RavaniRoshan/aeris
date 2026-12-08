@@ -356,6 +356,13 @@ pub fn install(vm: &mut Vm) {
         vm.extra_error_protos.push((name, proto));
     }
 
+    // %ThrowTypeError%: length 0, name "", non-configurable, non-extensible (10.2.4.1).
+    let tte = vm.intr.throw_type_error;
+    let t = vm.heap.get_mut(tte);
+    t.props.define(key("length"), Value::Num(0.0), 0);
+    t.props.define(key("name"), js(""), 0);
+    t.extensible = false;
+
     install_object_statics(vm, op);
     install_reflect(vm);
 }

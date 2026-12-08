@@ -168,6 +168,10 @@ pub struct FuncCode {
     pub length: usize,
     /// Slot receiving an Array of the arguments after the positional parameters.
     pub rest_slot: Option<u16>,
+    /// Slot receiving the arguments object, and the parameter slot mapped to each index
+    /// (mapped arguments: sloppy functions with simple parameter lists).
+    pub arguments_slot: Option<u16>,
+    pub arguments_map: Option<Vec<u16>>,
     /// Slot holding the function itself (named function expressions), if any.
     pub self_slot: Option<usize>,
     /// Slots that start uninitialized (let/const): reading them before initialization throws.
@@ -236,6 +240,8 @@ struct Fn {
     is_script: bool,
     /// Labels waiting for the next loop/switch statement.
     pending_labels: Vec<String>,
+    /// Slot of the implicit `arguments` binding, once referenced.
+    arguments_slot: Option<u16>,
 }
 
 pub struct Compiler {
@@ -355,6 +361,7 @@ impl Fn {
             arrow,
             is_script,
             pending_labels: vec![],
+            arguments_slot: None,
         }
     }
 }
@@ -400,6 +407,8 @@ pub fn compile_script(p: &Program) -> CResult<Rc<FuncCode>> {
         strict: p.strict,
         length: 0,
         rest_slot: None,
+        arguments_slot: None,
+        arguments_map: None,
         self_slot: None,
         tdz_slots: (0..n).collect(),
         code: f.code,
@@ -497,12 +506,18 @@ impl Compiler {
         None
     }
 
-    fn arguments_check(&self, name: &str) -> CResult<()> {
+    /// `arguments` not otherwise bound: materialize the arguments object binding in the
+    /// nearest non-arrow function (FunctionDeclarationInstantiation step 22).
+    fn arguments_check(&mut self, name: &str) -> CResult<()> {
         if name == "arguments" && self.resolve(name).is_none() {
-            // Inside any non-arrow function (or an arrow nested in one) `arguments` is the
-            // arguments object, which is not implemented.
-            if self.fns.iter().any(|f| !f.is_script && !f.arrow) {
-                return Err(CompileError::Unsupported("arguments object"));
+            if let Some(f) = self.fns.iter_mut().rev().find(|f| !f.arrow || f.is_script) {
+                if f.is_script {
+                    return Ok(());
+                }
+                let scope = &mut f.scopes[0];
+                let slot = scope.names.len() as u16;
+                scope.names.insert("arguments".into(), (slot, Kind::Var));
+                f.arguments_slot = Some(slot);
             }
         }
         Ok(())
@@ -691,10 +706,26 @@ impl Compiler {
         self.emit(Op::Undef);
         self.emit(Op::Return);
         let done = self.fns.pop().unwrap();
+        let nslots = nslots.max(done.scopes[0].names.len());
+        let simple = f.rest.is_none()
+            && f.params
+                .iter()
+                .all(|(p, d)| matches!(p, Pattern::Ident(_)) && d.is_none());
+        let arguments_map = (done.arguments_slot.is_some() && simple && !f.strict).then(|| {
+            f.params
+                .iter()
+                .map(|(p, _)| match p {
+                    Pattern::Ident(n) => done.scopes[0].names[n.as_str()].0,
+                    _ => unreachable!(),
+                })
+                .collect()
+        });
         let fc = FuncCode {
             name: f.name.clone().unwrap_or_default(),
             nparams,
             nslots,
+            arguments_slot: done.arguments_slot,
+            arguments_map,
             arrow: f.arrow,
             strict: f.strict,
             length,

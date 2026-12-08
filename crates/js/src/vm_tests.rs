@@ -223,10 +223,6 @@ fn resource_limits_terminate() {
 fn unsupported_reports() {
     assert_eq!(run("class A {}"), "UNSUPPORTED class declarations");
     assert_eq!(
-        run("function f() { return arguments.length } f()"),
-        "UNSUPPORTED arguments object"
-    );
-    assert_eq!(
         run("let x = 1 +"),
         "SYNTAX unexpected end of input (line 1)"
     );
@@ -423,5 +419,21 @@ fn for_in_of_and_labels() {
     assert_eq!(
         run("function f() { for (var x of [1, 2]) { for (var y of [3]) return x + y } } console.log(f())"),
         "4"
+    );
+}
+
+#[test]
+fn arguments_object_mapped_and_unmapped() {
+    let src = String::new()
+        + "function f(a, b) { arguments[0] = 9; b = 7; return [a, arguments[1], arguments.length, typeof arguments.callee, Object.prototype.toString.call(arguments)].join() }\n"
+        + "function g(a) { 'use strict'; arguments[0] = 9; try { arguments.callee } catch (e) { return a + ' ' + e.name } }\n"
+        + "function h() { return (() => arguments[1])() }\n"
+        + "function k(a) { delete arguments[0]; arguments[0] = 3; return a }\n"
+        + "function m(a) { Object.defineProperty(arguments, '0', {writable: false}); a = 5; return arguments[0] }\n"
+        + "function n() { return [...arguments].join('-') }\n"
+        + "console.log(f(1, 2, 3), g(1), h(4, 5), k(1), m(1), n(1, 2, 3))";
+    assert_eq!(
+        run(&src),
+        "9,7,3,function,[object Arguments] 1 TypeError 5 1 1 1-2-3"
     );
 }
