@@ -2,6 +2,7 @@
 //!
 //! aeris-js [--gc-stress] [--max-steps N] [--max-objects N] <file.js>
 //! aeris-js --ast <file.js>
+//! aeris-js --disasm <file.js>
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -9,11 +10,13 @@ fn main() -> ExitCode {
     let mut limits = aeris_js::Limits::default();
     let mut file = None;
     let mut ast = false;
+    let mut disasm = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--gc-stress" => limits.gc_interval = Some(7),
             "--ast" => ast = true,
+            "--disasm" => disasm = true,
             "--max-steps" | "--max-objects" => {
                 let Some(n) = args.get(i + 1).and_then(|v| v.parse::<u64>().ok()) else {
                     eprintln!("error: {} needs a number", args[i]);
@@ -57,6 +60,21 @@ fn main() -> ExitCode {
             }
             Err(e) => {
                 eprintln!("{e:?}");
+                ExitCode::from(3)
+            }
+        };
+    }
+    if disasm {
+        return match aeris_js::parser::parse_script(&src)
+            .map_err(|e| format!("{e:?}"))
+            .and_then(|p| aeris_js::compiler::compile_script(&p).map_err(|e| format!("{e:?}")))
+        {
+            Ok(code) => {
+                aeris_js::compiler::disassemble(&code, &mut |l| println!("{l}"));
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
                 ExitCode::from(3)
             }
         };

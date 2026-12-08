@@ -256,6 +256,25 @@ pub enum Kind {
         index: u64,
         mode: u8,
     },
+    /// Iterator Record on the operand stack (never exposed to scripts).
+    IterRec {
+        iter: Value,
+        next: Value,
+        done: bool,
+        /// Value produced by the last for-of step.
+        value: Value,
+    },
+    /// for-in enumeration state (14.7.5.9 EnumerateObjectProperties).
+    ForIn {
+        obj: Value,
+        keys: Vec<Key>,
+        pos: usize,
+    },
+    /// Object pattern source with a rest element: keys already destructured.
+    PatSrc {
+        src: Value,
+        excl: Vec<PKey>,
+    },
     /// Host (embedder) object, e.g. a DOM wrapper. `slots` are traced by the GC.
     Host {
         tag: u32,
@@ -701,6 +720,15 @@ impl Vm {
                 }
                 Kind::Host { slots, .. } => slots.iter().for_each(|v| push_val(v, &mut work)),
                 Kind::Iter { target, .. } => push_val(target, &mut work),
+                Kind::IterRec {
+                    iter, next, value, ..
+                } => {
+                    push_val(iter, &mut work);
+                    push_val(next, &mut work);
+                    push_val(value, &mut work);
+                }
+                Kind::ForIn { obj, .. } => push_val(obj, &mut work),
+                Kind::PatSrc { src, .. } => push_val(src, &mut work),
                 Kind::Env { slots, parent } => {
                     slots.iter().for_each(|v| push_val(v, &mut work));
                     work.extend(*parent);
@@ -1581,6 +1609,11 @@ impl Vm {
         for (i, a) in args.iter().take(code.nparams).enumerate() {
             slots[i] = a.clone();
         }
+        if let Some(r) = code.rest_slot {
+            let rest: Vec<Value> = args.iter().skip(code.nparams).cloned().collect();
+            let p = self.intr.array_proto;
+            slots[r as usize] = Value::Obj(self.alloc(Some(p), Kind::Array(rest)));
+        }
         for s in &code.tdz_slots {
             slots[*s as usize] = Value::Empty;
         }
@@ -1655,7 +1688,7 @@ impl Vm {
     fn make_closure(&mut self, code: Rc<FuncCode>, env: ObjRef, this: &Value) -> ObjRef {
         let arrow = code.arrow;
         let name = js(&code.name);
-        let nparams = code.nparams as f64;
+        let nparams = code.length as f64;
         let fp = self.intr.function_proto;
         let f = self.alloc(
             Some(fp),
@@ -2085,10 +2118,49 @@ impl Vm {
                         let Value::Obj(fo) = f else { unreachable!() };
                         self.push_frame(fo, this, &args, None)?;
                     } else {
-                        let r = self.call_inner(&f, this, &args, None, &desc)?;
-                        self.stack.push(r);
+                        let base = self.temp_roots.len();
+                        self.temp_roots.extend(args.iter().cloned());
+                        self.temp_roots.push(f.clone());
+                        self.temp_roots.push(this.clone());
+                        let r = self.call_inner(&f, this, &args, None, &desc);
+                        self.temp_roots.truncate(base);
+                        self.stack.push(r?);
                     }
                 }
+            }
+            Op::CallArray(desc) | Op::NewArray(desc) => {
+                let desc = rust_string(&frame!().code.code.consts[desc as usize]);
+                let Value::Obj(arr) = self.pop() else {
+                    unreachable!()
+                };
+                let args: Vec<Value> = match &self.heap.get(arr).kind {
+                    Kind::Array(items) => items
+                        .iter()
+                        .map(|v| {
+                            if matches!(v, Value::Empty) {
+                                Value::Undefined
+                            } else {
+                                v.clone()
+                            }
+                        })
+                        .collect(),
+                    _ => unreachable!(),
+                };
+                let base = self.temp_roots.len();
+                self.temp_roots.push(Value::Obj(arr));
+                let r = if let Op::NewArray(_) = op {
+                    let f = self.pop();
+                    self.temp_roots.push(f.clone());
+                    self.construct(&f, &args, &desc)
+                } else {
+                    let this = self.pop();
+                    let f = self.pop();
+                    self.temp_roots.push(f.clone());
+                    self.temp_roots.push(this.clone());
+                    self.call_inner(&f, this, &args, None, &desc)
+                };
+                self.temp_roots.truncate(base);
+                self.stack.push(r?);
             }
             Op::Return => {
                 let v = self.pop();
@@ -2177,8 +2249,350 @@ impl Vm {
                 let name = rust_string(&frame!().code.code.consts[k as usize]);
                 throw!(self, TypeError, "Assignment to constant variable '{name}'");
             }
+            Op::Pick(n) => {
+                let v = self.stack[self.stack.len() - 1 - n as usize].clone();
+                self.stack.push(v);
+            }
+            Op::GetIter => {
+                let v = self.stack.last().unwrap().clone();
+                let rec = crate::builtins_array::get_iterator(self, &v)?;
+                let r = self.alloc(
+                    None,
+                    Kind::IterRec {
+                        iter: rec.iterator,
+                        next: rec.next,
+                        done: false,
+                        value: Value::Undefined,
+                    },
+                );
+                *self.stack.last_mut().unwrap() = Value::Obj(r);
+            }
+            Op::IterNextValue => {
+                let Value::Obj(r) = self.stack.last().unwrap().clone() else {
+                    unreachable!()
+                };
+                let v = self.iter_rec_step(r)?.unwrap_or(Value::Undefined);
+                *self.stack.last_mut().unwrap() = v;
+            }
+            Op::IterRest => {
+                let Value::Obj(r) = self.stack.last().unwrap().clone() else {
+                    unreachable!()
+                };
+                let arr = self.new_array(vec![]);
+                self.stack.push(Value::Obj(arr));
+                while let Some(v) = self.iter_rec_step(r)? {
+                    if let Kind::Array(items) = &mut self.heap.get_mut(arr).kind {
+                        items.push(v);
+                    }
+                }
+                self.stack.pop();
+                *self.stack.last_mut().unwrap() = Value::Obj(arr);
+            }
+            Op::IterClose => {
+                let Value::Obj(r) = self.stack.last().unwrap().clone() else {
+                    unreachable!()
+                };
+                if let Some(rec) = self.iter_rec_open(r) {
+                    crate::builtins_array::iterator_close(self, &rec)?;
+                }
+                self.stack.pop();
+            }
+            Op::IterCloseThrow => {
+                let exc = self.pop();
+                let Value::Obj(r) = self.stack.last().unwrap().clone() else {
+                    unreachable!()
+                };
+                self.temp_roots.push(exc.clone());
+                let e = match self.iter_rec_open(r) {
+                    Some(rec) => crate::builtins_array::iterator_close_on_error(
+                        self,
+                        &rec,
+                        Abrupt::Throw(exc),
+                    ),
+                    None => Abrupt::Throw(exc),
+                };
+                self.temp_roots.pop();
+                self.stack.pop();
+                return Err(e);
+            }
+            Op::ForOfStep(t) => {
+                let Value::Obj(r) = self.stack.last().unwrap().clone() else {
+                    unreachable!()
+                };
+                match self.iter_rec_step(r)? {
+                    Some(v) => {
+                        if let Kind::IterRec { value, .. } = &mut self.heap.get_mut(r).kind {
+                            *value = v;
+                        }
+                    }
+                    None => frame!().pc = t as usize,
+                }
+            }
+            Op::IterCurrent => {
+                let Value::Obj(r) = self.stack.last().unwrap().clone() else {
+                    unreachable!()
+                };
+                let v = match &mut self.heap.get_mut(r).kind {
+                    Kind::IterRec { value, .. } => std::mem::replace(value, Value::Undefined),
+                    _ => unreachable!(),
+                };
+                self.stack.push(v);
+            }
+            Op::ForInPrep => {
+                let v = self.stack.last().unwrap().clone();
+                let (obj, keys) = if matches!(v, Value::Undefined | Value::Null) {
+                    (Value::Undefined, vec![])
+                } else {
+                    let o = self.to_object(&v)?;
+                    (Value::Obj(o), self.for_in_keys(o))
+                };
+                let st = self.alloc(None, Kind::ForIn { obj, keys, pos: 0 });
+                *self.stack.last_mut().unwrap() = Value::Obj(st);
+            }
+            Op::ForInStep(t) => {
+                let Value::Obj(st) = self.stack.last().unwrap().clone() else {
+                    unreachable!()
+                };
+                loop {
+                    let next = match &mut self.heap.get_mut(st).kind {
+                        Kind::ForIn { obj, keys, pos } => {
+                            if *pos >= keys.len() {
+                                None
+                            } else {
+                                *pos += 1;
+                                Some((obj.clone(), keys[*pos - 1].clone()))
+                            }
+                        }
+                        _ => unreachable!(),
+                    };
+                    let Some((obj, k)) = next else {
+                        frame!().pc = t as usize;
+                        break;
+                    };
+                    // Properties deleted before being visited are skipped.
+                    if self.has_property(&obj, &PKey::S(k.clone())) {
+                        self.stack.push(Value::Str(k));
+                        break;
+                    }
+                }
+            }
+            Op::RequireObjCoercible => {
+                if matches!(self.stack.last(), Some(Value::Undefined | Value::Null)) {
+                    let d = if matches!(self.stack.last(), Some(Value::Null)) {
+                        "null"
+                    } else {
+                        "undefined"
+                    };
+                    throw!(self, TypeError, "Cannot destructure '{d}' as it is {d}");
+                }
+            }
+            Op::PatHolder => {
+                let src = self.stack.last().unwrap().clone();
+                let h = self.alloc(None, Kind::PatSrc { src, excl: vec![] });
+                *self.stack.last_mut().unwrap() = Value::Obj(h);
+            }
+            Op::PatGet => {
+                let k = key_of_value(self.pop());
+                let Value::Obj(h) = self.stack.last().unwrap().clone() else {
+                    unreachable!()
+                };
+                let src = match &mut self.heap.get_mut(h).kind {
+                    Kind::PatSrc { src, excl } => {
+                        excl.push(k.clone());
+                        src.clone()
+                    }
+                    _ => unreachable!(),
+                };
+                let v = self.get(&src, &k)?;
+                *self.stack.last_mut().unwrap() = v;
+            }
+            Op::ObjRest => {
+                let Value::Obj(h) = self.stack.last().unwrap().clone() else {
+                    unreachable!()
+                };
+                let (src, excl) = match &self.heap.get(h).kind {
+                    Kind::PatSrc { src, excl } => (src.clone(), excl.clone()),
+                    _ => unreachable!(),
+                };
+                let o = self.new_object();
+                self.stack.push(Value::Obj(o));
+                self.copy_data_properties(o, &src, &excl)?;
+                self.stack.pop();
+                *self.stack.last_mut().unwrap() = Value::Obj(o);
+            }
+            Op::ArrayPush => {
+                let v = self.pop();
+                let Some(Value::Obj(a)) = self.stack.last() else {
+                    unreachable!()
+                };
+                if let Kind::Array(items) = &mut self.heap.get_mut(*a).kind {
+                    items.push(v);
+                }
+            }
+            Op::ArrayHole => {
+                let Some(Value::Obj(a)) = self.stack.last() else {
+                    unreachable!()
+                };
+                if let Kind::Array(items) = &mut self.heap.get_mut(*a).kind {
+                    items.push(Value::Empty);
+                }
+            }
+            Op::ArraySpread => {
+                let src = self.stack.last().unwrap().clone();
+                let n = self.stack.len();
+                let Value::Obj(a) = self.stack[n - 2].clone() else {
+                    unreachable!()
+                };
+                let rec = crate::builtins_array::get_iterator(self, &src)?;
+                self.temp_roots.push(rec.iterator.clone());
+                self.temp_roots.push(rec.next.clone());
+                let r = (|| {
+                    while let Some(v) = crate::builtins_array::iterator_step_value(self, &rec)? {
+                        if let Kind::Array(items) = &mut self.heap.get_mut(a).kind {
+                            items.push(v);
+                            if items.len() > 1 << 24 {
+                                return Err(self.error(
+                                    "RangeError",
+                                    "unsupported: array length exceeds dense array limit".into(),
+                                ));
+                            }
+                        }
+                    }
+                    Ok(())
+                })();
+                self.temp_roots.truncate(self.temp_roots.len() - 2);
+                r?;
+                self.stack.pop();
+            }
+            Op::CopyDataProps => {
+                let src = self.stack.last().unwrap().clone();
+                let n = self.stack.len();
+                let Value::Obj(o) = self.stack[n - 2].clone() else {
+                    unreachable!()
+                };
+                self.copy_data_properties(o, &src, &[])?;
+                self.stack.pop();
+            }
+            Op::SetPropRev(k) => {
+                let name = PKey::S(frame!().code.code.consts[k as usize].clone().into());
+                let o = self.stack.last().unwrap().clone();
+                let v = self.stack[self.stack.len() - 2].clone();
+                if frame!().code.strict {
+                    self.set_strict(&o, name, v)?;
+                } else {
+                    self.set(&o, name, v)?;
+                }
+                self.stack.pop();
+            }
+            Op::SetIndexRev => {
+                let n = self.stack.len();
+                let k = key_of_value(self.stack[n - 1].clone());
+                let o = self.stack[n - 2].clone();
+                let v = self.stack[n - 3].clone();
+                if frame!().code.strict {
+                    self.set_strict(&o, k, v)?;
+                } else {
+                    self.set(&o, k, v)?;
+                }
+                self.stack.truncate(n - 2);
+            }
         }
         Ok(None)
+    }
+
+    /// IteratorStepValue on an IterRec: Some(value), or None when done. Any abrupt completion
+    /// from the iterator marks the record done (so it is not closed afterwards).
+    fn iter_rec_step(&mut self, r: ObjRef) -> Result<Option<Value>, Abrupt> {
+        let (iter, next) = match &self.heap.get(r).kind {
+            Kind::IterRec { done: true, .. } => return Ok(None),
+            Kind::IterRec { iter, next, .. } => (iter.clone(), next.clone()),
+            _ => unreachable!(),
+        };
+        let rec = crate::builtins_array::IterRecord {
+            iterator: iter,
+            next,
+        };
+        let res = crate::builtins_array::iterator_step_value(self, &rec);
+        if !matches!(res, Ok(Some(_))) {
+            if let Kind::IterRec { done, .. } = &mut self.heap.get_mut(r).kind {
+                *done = true;
+            }
+        }
+        res
+    }
+
+    /// The record's iterator if it is not done (for IteratorClose).
+    fn iter_rec_open(&self, r: ObjRef) -> Option<crate::builtins_array::IterRecord> {
+        match &self.heap.get(r).kind {
+            Kind::IterRec {
+                iter,
+                next,
+                done: false,
+                ..
+            } => Some(crate::builtins_array::IterRecord {
+                iterator: iter.clone(),
+                next: next.clone(),
+            }),
+            _ => None,
+        }
+    }
+
+    /// Enumerable string keys of `o` and its prototypes, shadowed keys excluded.
+    fn for_in_keys(&self, o: ObjRef) -> Vec<Key> {
+        let mut seen: std::collections::HashSet<Key> = std::collections::HashSet::new();
+        let mut out = vec![];
+        let mut cur = Some(o);
+        while let Some(c) = cur {
+            for k in self.own_property_keys(c) {
+                let PKey::S(s) = &k else { continue };
+                if !seen.insert(s.clone()) {
+                    continue;
+                }
+                if self
+                    .get_own_property(c, &k)
+                    .is_some_and(|d| d.enumerable == Some(true))
+                {
+                    out.push(s.clone());
+                }
+            }
+            cur = self.heap.get(c).proto;
+        }
+        out
+    }
+
+    /// CopyDataProperties (7.3.25).
+    pub fn copy_data_properties(
+        &mut self,
+        target: ObjRef,
+        src: &Value,
+        excl: &[PKey],
+    ) -> Result<(), Abrupt> {
+        if matches!(src, Value::Undefined | Value::Null) {
+            return Ok(());
+        }
+        let from = self.to_object(src)?;
+        self.temp_roots.push(Value::Obj(from));
+        let r = (|| {
+            for k in self.own_property_keys(from) {
+                if excl.contains(&k) {
+                    continue;
+                }
+                if self
+                    .get_own_property(from, &k)
+                    .is_some_and(|d| d.enumerable == Some(true))
+                {
+                    let v = self.get(&Value::Obj(from), &k)?;
+                    self.define_own_property(
+                        target,
+                        k,
+                        crate::props::PropDesc::data(v, DEFAULT_FLAGS),
+                    )?;
+                }
+            }
+            Ok(())
+        })();
+        self.temp_roots.pop();
+        r
     }
 
     /// Name of the binding accessed by the instruction just executed in the current frame.

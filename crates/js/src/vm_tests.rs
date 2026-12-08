@@ -256,7 +256,6 @@ fn errors_and_misc_semantics() {
         "[ 1, [ 2, [ 3 ] ] ] { a: { b: { c: [Object] } } } [ <1 empty item>, 1 ] q"
     );
     assert_eq!(run("console.log((0.5).toFixed(0), (1.005).toFixed(2), (-1.5).toFixed(0), (1e21).toFixed(2), Math.round(-2.5), Math.round(2.5))"), "1 1.00 -2 1e+21 -2 3");
-    assert_eq!(run("label: for (;;) {}"), "UNSUPPORTED labeled statements");
 }
 
 #[test]
@@ -372,5 +371,57 @@ fn reflect_and_define_property_validation() {
     assert_eq!(
         run("console.log(Reflect.apply(Math.max, null, [1, 3, 2]), Reflect.getPrototypeOf([]) === Array.prototype, new EvalError('m').name, URIError.prototype.name)"),
         "3 true EvalError URIError"
+    );
+}
+
+#[test]
+fn destructuring_spread_rest() {
+    assert_eq!(
+        run("var [a, , b = 3, ...r] = [1, 2, undefined, 4, 5]; let {x, y: {z = 'dz'} = {}, ...o} = {x: 1, p: 2, q: 3}; console.log(a, b, r.join(), x, z, Object.keys(o).join())"),
+        "1 3 4,5 1 dz p,q"
+    );
+    assert_eq!(
+        run("function f(a, [b, c] = [2, 3], {d} = {d: 4}, ...rest) { return [a, b, c, d, rest.length, f.length].join() } console.log(f(1), f(1, [5, 6], {d: 7}, 8, 9))"),
+        "1,2,3,4,0,1 1,5,6,7,2,1"
+    );
+    assert_eq!(
+        run("let a, b, o = {}; [a, b] = [b, a] = [1, 2]; ({p: o.x, q: o['y'] = 9} = {p: 'px'}); console.log(a, b, o.x, o.y)"),
+        "1 2 px 9"
+    );
+    assert_eq!(
+        run("function g() { return [...arguments0] } var arguments0 = 'ab'; console.log(Math.max(...[1, 5], 3), [0, ...'xy', ...[1, , 2]].length, new Array(...[3]).length, ({...{a: 1, b: 2}, b: 3}).b)"),
+        "5 6 3 3"
+    );
+    assert_eq!(
+        run("try { let {a} = null } catch (e) { console.log(e.name) } try { let [x] = {} } catch (e) { console.log(e.name) }"),
+        "TypeError\nTypeError"
+    );
+    assert_eq!(
+        run("var f = function () {}, g = () => 1, o = { h: function () {} }; let k; k = function () {}; console.log(f.name, g.name, o.h.name, k.name)"),
+        "f g h k"
+    );
+}
+
+#[test]
+fn for_in_of_and_labels() {
+    assert_eq!(
+        run("var out = []; for (const [k, v] of [['a', 1], ['b', 2]]) out.push(k + v); for (let c of 'hi') out.push(c); for (var i in {p: 1, q: 2}) out.push(i); console.log(out.join())"),
+        "a1,b2,h,i,p,q"
+    );
+    assert_eq!(
+        run("var log = []; var it = { [Symbol.iterator]() { var n = 0; return { next() { return { value: n++, done: n > 5 } }, return() { log.push('ret'); return {} } } } }; for (var x of it) { if (x == 2) break; log.push(x) } try { for (var y of it) throw 'boom' } catch (e) { log.push(e) } console.log(log.join())"),
+        "0,1,ret,ret,boom"
+    );
+    assert_eq!(
+        run("var s = ''; outer: for (var i = 0; i < 3; i++) { for (var j = 0; j < 3; j++) { if (j == 1) continue outer; if (i == 2) break outer; s += i + '' + j } } blk: { s += '!'; break blk; s += '?' } console.log(s)"),
+        "0010!"
+    );
+    assert_eq!(
+        run("var fs = []; for (let x of [1, 2, 3]) fs.push(() => x); var o = {a: 1, b: 2}; var seen = []; for (var k in o) { delete o.b; seen.push(k) } console.log(fs.map(f => f()).join(), seen.join())"),
+        "1,2,3 a"
+    );
+    assert_eq!(
+        run("function f() { for (var x of [1, 2]) { for (var y of [3]) return x + y } } console.log(f())"),
+        "4"
     );
 }

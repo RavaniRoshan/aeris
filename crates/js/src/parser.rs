@@ -68,9 +68,16 @@ pub struct Parser {
     switches: usize,
     no_in: bool,
     scopes: Vec<Scope>,
+    /// Enclosing labels in the current function: (name, labels an iteration statement).
+    labels: Vec<(String, bool)>,
+    /// Outstanding CoverInitializedName occurrences not yet reinterpreted as patterns.
+    cover_inits: usize,
+    /// Set while parsing an element of an array/object literal (which may become a pattern).
+    allow_cover: bool,
 }
 
 type PResult<T> = Result<T, ParseError>;
+type Params = (Vec<(Pattern, Option<Expr>)>, Option<Pattern>);
 
 fn describe(t: &Tok) -> String {
     match t {
@@ -121,6 +128,9 @@ pub fn parse_script(src: &str) -> PResult<Program> {
         loops: 0,
         switches: 0,
         no_in: false,
+        labels: vec![],
+        cover_inits: 0,
+        allow_cover: false,
         scopes: vec![Scope {
             lexical: HashSet::new(),
             vars: HashSet::new(),
@@ -200,12 +210,203 @@ impl Parser {
                 self.advance()?;
                 Ok(s)
             }
-            Tok::Punct("{") | Tok::Punct("[") => {
-                Err(ParseError::Unsupported("destructuring patterns"))
-            }
-            Tok::Punct("...") => Err(ParseError::Unsupported("spread/rest syntax")),
             t => self.err(format!("expected identifier but found {}", describe(t))),
         }
+    }
+
+    /// BindingIdentifier or BindingPattern (14.3.3).
+    fn binding_pattern(&mut self) -> PResult<Pattern> {
+        self.enter()?;
+        let r = self.binding_pattern_inner();
+        self.leave();
+        r
+    }
+
+    fn binding_pattern_inner(&mut self) -> PResult<Pattern> {
+        if self.eat("[")? {
+            let mut elems = vec![];
+            let mut rest = None;
+            loop {
+                if self.eat("]")? {
+                    break;
+                }
+                if self.eat(",")? {
+                    elems.push(None);
+                    continue;
+                }
+                if self.eat("...")? {
+                    rest = Some(Box::new(self.binding_pattern()?));
+                    self.expect("]")?;
+                    break;
+                }
+                elems.push(Some(self.binding_element()?));
+                if !self.is("]") {
+                    self.expect(",")?;
+                }
+            }
+            return Ok(Pattern::Array { elems, rest });
+        }
+        if self.eat("{")? {
+            let mut props = vec![];
+            let mut rest = None;
+            while !self.eat("}")? {
+                if self.eat("...")? {
+                    rest = Some(Box::new(Pattern::Ident(self.binding_ident()?)));
+                    self.expect("}")?;
+                    break;
+                }
+                let t = self.advance()?;
+                let (key, ident) = self.property_key(t)?;
+                if self.eat(":")? {
+                    let (p, d) = self.binding_element()?;
+                    props.push((key, p, d));
+                } else {
+                    let Some(id) = ident.filter(|i| !RESERVED.contains(&i.as_str())) else {
+                        return self.err("expected : in object binding pattern");
+                    };
+                    let d = if self.eat("=")? {
+                        Some(self.assign()?)
+                    } else {
+                        None
+                    };
+                    props.push((key, Pattern::Ident(id), d));
+                }
+                if !self.is("}") {
+                    self.expect(",")?;
+                }
+            }
+            return Ok(Pattern::Object { props, rest });
+        }
+        Ok(Pattern::Ident(self.binding_ident()?))
+    }
+
+    fn binding_element(&mut self) -> PResult<(Pattern, Option<Expr>)> {
+        let p = self.binding_pattern()?;
+        let d = if self.eat("=")? {
+            Some(self.assign()?)
+        } else {
+            None
+        };
+        Ok((p, d))
+    }
+
+    /// PropertyName after its first token has been consumed: (key, identifier spelling).
+    fn property_key(&mut self, t: Token) -> PResult<(PropKey, Option<String>)> {
+        Ok(match t.tok {
+            Tok::Ident(s) => (PropKey::Named(s.encode_utf16().collect()), Some(s)),
+            Tok::Str(s) => (PropKey::Named(s), None),
+            Tok::Num(n) => (
+                PropKey::Named(crate::value::number_to_string(n).encode_utf16().collect()),
+                None,
+            ),
+            Tok::Punct("[") => {
+                let saved = std::mem::replace(&mut self.no_in, false);
+                let k = self.assign()?;
+                self.no_in = saved;
+                self.expect("]")?;
+                (PropKey::Computed(k), None)
+            }
+            t => return self.err(format!("unexpected {} as property name", describe(&t))),
+        })
+    }
+
+    /// Reinterpret an expression as an assignment pattern (13.15.5 cover grammar).
+    fn reinterpret_pattern(&mut self, e: Expr) -> PResult<Pattern> {
+        match e {
+            Expr::Ident(n) => Ok(Pattern::Ident(n)),
+            Expr::Member(..) | Expr::Index(..) => Ok(Pattern::Target(Box::new(e))),
+            Expr::Array(xs, spread_comma) => {
+                if spread_comma {
+                    return self.err("rest element may not have a trailing comma");
+                }
+                let n = xs.len();
+                let mut elems = vec![];
+                let mut rest = None;
+                for (i, x) in xs.into_iter().enumerate() {
+                    match x {
+                        None => elems.push(None),
+                        Some(Expr::Spread(t)) => {
+                            if i + 1 != n {
+                                return self.err("rest element must be last");
+                            }
+                            if matches!(*t, Expr::Assign(..) | Expr::AssignPattern(..)) {
+                                return self.err("rest element may not have a default");
+                            }
+                            rest = Some(Box::new(self.reinterpret_pattern(*t)?));
+                        }
+                        Some(x) => elems.push(Some(self.reinterpret_element(x)?)),
+                    }
+                }
+                Ok(Pattern::Array { elems, rest })
+            }
+            Expr::Object(ps) => {
+                let n = ps.len();
+                let mut props = vec![];
+                let mut rest = None;
+                for (i, p) in ps.into_iter().enumerate() {
+                    match p.kind {
+                        PropKind::Init => {
+                            if p.method {
+                                return self.err("invalid destructuring target");
+                            }
+                            match p.value {
+                                Expr::CoverInit(name, d) => {
+                                    self.cover_inits -= 1;
+                                    props.push((p.key, Pattern::Ident(name), Some(*d)));
+                                }
+                                v => {
+                                    let (pt, d) = self.reinterpret_element(v)?;
+                                    props.push((p.key, pt, d));
+                                }
+                            }
+                        }
+                        PropKind::Spread => {
+                            if i + 1 != n {
+                                return self.err("rest element must be last");
+                            }
+                            if !matches!(
+                                p.value,
+                                Expr::Ident(_) | Expr::Member(..) | Expr::Index(..)
+                            ) {
+                                return self.err("invalid rest element");
+                            }
+                            rest = Some(Box::new(self.reinterpret_pattern(p.value)?));
+                        }
+                        _ => return self.err("invalid destructuring target"),
+                    }
+                }
+                Ok(Pattern::Object { props, rest })
+            }
+            _ => self.err("invalid destructuring assignment target"),
+        }
+    }
+
+    fn reinterpret_element(&mut self, e: Expr) -> PResult<(Pattern, Option<Expr>)> {
+        match e {
+            Expr::Assign("=", t, d) => Ok((self.reinterpret_pattern(*t)?, Some(*d))),
+            Expr::AssignPattern(p, d) => Ok((*p, Some(*d))),
+            e => Ok((self.reinterpret_pattern(e)?, None)),
+        }
+    }
+
+    /// True when the tokens ahead form `ident :`* followed by an iteration statement.
+    fn label_is_loop(&mut self) -> bool {
+        let (i, line) = (self.lx.i, self.lx.line);
+        // cur is the label identifier; the lexer is positioned after it.
+        let mut ok = false;
+        while let Ok(Tok::Punct(":")) = self.lx.next(false).map(|t| t.tok) {
+            match self.lx.next(false).map(|t| t.tok) {
+                Ok(Tok::Ident(k)) if matches!(k.as_str(), "for" | "while" | "do") => {
+                    ok = true;
+                    break;
+                }
+                Ok(Tok::Ident(_)) => continue,
+                _ => break,
+            }
+        }
+        self.lx.i = i;
+        self.lx.line = line;
+        ok
     }
 
     // ----- scopes / early errors -----
@@ -376,20 +577,36 @@ impl Parser {
             }
             "break" | "continue" => {
                 self.advance()?;
-                if matches!(self.cur.tok, Tok::Ident(_)) && !self.cur.nl_before {
-                    return Err(ParseError::Unsupported("labeled statements"));
-                }
-                if kw == "break" && self.loops == 0 && self.switches == 0 {
-                    return self.err("break outside loop or switch");
-                }
-                if kw == "continue" && self.loops == 0 {
-                    return self.err("continue outside loop");
+                let label = match &self.cur.tok {
+                    Tok::Ident(l) if !self.cur.nl_before && !RESERVED.contains(&l.as_str()) => {
+                        let l = l.clone();
+                        self.advance()?;
+                        Some(l)
+                    }
+                    _ => None,
+                };
+                match &label {
+                    Some(l) => match self.labels.iter().rev().find(|(n, _)| n == l) {
+                        None => return self.err(format!("undefined label '{l}'")),
+                        Some((_, false)) if kw == "continue" => {
+                            return self.err(format!("label '{l}' is not an iteration statement"))
+                        }
+                        _ => {}
+                    },
+                    None => {
+                        if kw == "break" && self.loops == 0 && self.switches == 0 {
+                            return self.err("break outside loop or switch");
+                        }
+                        if kw == "continue" && self.loops == 0 {
+                            return self.err("continue outside loop");
+                        }
+                    }
                 }
                 self.semicolon()?;
                 Ok(if kw == "break" {
-                    Stmt::Break
+                    Stmt::Break(label)
                 } else {
-                    Stmt::Continue
+                    Stmt::Continue(label)
                 })
             }
             "throw" => {
@@ -411,9 +628,11 @@ impl Parser {
                     self.advance()?;
                     self.push_scope(false);
                     if self.eat("(")? {
-                        let n = self.binding_ident()?;
-                        self.declare_lexical(&n)?;
-                        param = Some(n);
+                        let p = self.binding_pattern()?;
+                        for n in p.bound_names() {
+                            self.declare_lexical(&n)?;
+                        }
+                        param = Some(p);
                         self.expect(")")?;
                     }
                     handler = Some(self.block_body()?);
@@ -479,7 +698,22 @@ impl Parser {
             _ => {
                 if matches!(self.peek_next()?, Tok::Punct(":")) && !RESERVED.contains(&kw.as_str())
                 {
-                    return Err(ParseError::Unsupported("labeled statements"));
+                    if self.labels.iter().any(|(n, _)| *n == kw) {
+                        return self.err(format!("duplicate label '{kw}'"));
+                    }
+                    let is_loop = self.label_is_loop();
+                    self.advance()?;
+                    self.advance()?;
+                    self.labels.push((kw.clone(), is_loop));
+                    let body = if self.is_kw("function") {
+                        Err(ParseError::Unsupported(
+                            "labelled function declarations (Annex B)",
+                        ))
+                    } else {
+                        self.statement()
+                    };
+                    self.labels.pop();
+                    return Ok(Stmt::Labeled(kw, Box::new(body?)));
                 }
                 self.expression_statement()
             }
@@ -501,24 +735,31 @@ impl Parser {
         };
         let mut decls = vec![];
         loop {
-            let name = self.binding_ident()?;
-            if kind != VarKind::Var && name == "let" {
-                return self.err("let is disallowed as a lexically bound name");
-            }
-            match kind {
-                VarKind::Var => self.declare_var(&name)?,
-                _ => self.declare_lexical(&name)?,
+            let pat = self.binding_pattern()?;
+            for name in pat.bound_names() {
+                if kind != VarKind::Var && name == "let" {
+                    return self.err("let is disallowed as a lexically bound name");
+                }
+                match kind {
+                    VarKind::Var => self.declare_var(&name)?,
+                    _ => self.declare_lexical(&name)?,
+                }
             }
             let init = if self.eat("=")? {
                 Some(self.assign()?)
             } else {
                 None
             };
-            let for_in_of = self.is_kw("in") || self.is_kw("of");
-            if kind == VarKind::Const && init.is_none() && !for_in_of {
-                return self.err("missing initializer in const declaration");
+            let for_in_of = decls.is_empty() && (self.is_kw("in") || self.is_kw("of"));
+            if init.is_none() && !for_in_of {
+                if kind == VarKind::Const {
+                    return self.err("missing initializer in const declaration");
+                }
+                if !matches!(pat, Pattern::Ident(_)) {
+                    return self.err("missing initializer in destructuring declaration");
+                }
             }
-            decls.push((name, init));
+            decls.push((pat, init));
             if !self.eat(",")? {
                 break;
             }
@@ -533,6 +774,7 @@ impl Parser {
         }
         self.expect("(")?;
         self.push_scope(false);
+        let covers_before = self.cover_inits;
         let init = if self.is(";") {
             None
         } else {
@@ -546,13 +788,76 @@ impl Parser {
                     )) {
                 self.var_decl()?
             } else {
-                Stmt::Expr(self.expression()?)
+                self.allow_cover = true;
+                let e = self.expression()?;
+                self.allow_cover = false;
+                Stmt::Expr(e)
             };
             self.no_in = false;
             Some(Box::new(s))
         };
         if self.is_kw("in") || self.is_kw("of") {
-            return Err(ParseError::Unsupported("for-in/for-of loops"));
+            let of = self.is_kw("of");
+            let left = match init.map(|b| *b) {
+                Some(Stmt::Var(k, mut ds)) if ds.len() == 1 => {
+                    let (p, i) = ds.pop().unwrap();
+                    if i.is_some() {
+                        if !of && k == VarKind::Var && matches!(p, Pattern::Ident(_)) {
+                            return Err(ParseError::Unsupported(
+                                "for-in var initializer (Annex B)",
+                            ));
+                        }
+                        return self.err(
+                            "for-in/of loop variable declaration may not have an initializer",
+                        );
+                    }
+                    ForLeft::Decl(k, p)
+                }
+                Some(Stmt::Var(..)) => {
+                    return self.err("only one variable may be declared in a for-in/of loop")
+                }
+                Some(Stmt::Expr(e)) => {
+                    if of && e == Expr::Ident("async".into()) {
+                        return self.err("for (async of ...) is not allowed");
+                    }
+                    match e {
+                        Expr::AssignPattern(..) | Expr::Assign(..) => {
+                            return self.err("invalid for-in/of left-hand side")
+                        }
+                        Expr::Ident(_)
+                        | Expr::Member(..)
+                        | Expr::Index(..)
+                        | Expr::Array(..)
+                        | Expr::Object(_) => {}
+                        _ => return self.err("invalid for-in/of left-hand side"),
+                    }
+                    ForLeft::Pattern(self.reinterpret_pattern(e)?)
+                }
+                _ => return self.err("invalid for-in/of left-hand side"),
+            };
+            if self.cover_inits > covers_before {
+                return self.err("invalid shorthand property initializer");
+            }
+            self.advance()?;
+            let right = if of {
+                self.assign()?
+            } else {
+                self.expression()?
+            };
+            self.expect(")")?;
+            self.loops += 1;
+            let body = self.statement()?;
+            self.loops -= 1;
+            self.pop_scope();
+            return Ok(Stmt::ForIn {
+                left,
+                right,
+                body: Box::new(body),
+                of,
+            });
+        }
+        if self.cover_inits > covers_before {
+            return self.err("invalid shorthand property initializer");
         }
         self.expect(";")?;
         let test = if self.is(";") {
@@ -580,33 +885,43 @@ impl Parser {
     }
 
     // ----- functions -----
-    fn params(&mut self) -> PResult<Vec<(String, Option<Expr>)>> {
+    fn params(&mut self) -> PResult<Params> {
         self.expect("(")?;
+        let saved = std::mem::replace(&mut self.no_in, false);
         let mut ps = vec![];
+        let mut rest = None;
         while !self.eat(")")? {
-            let n = self.binding_ident()?;
-            let d = if self.eat("=")? {
-                Some(self.assign()?)
-            } else {
-                None
-            };
-            ps.push((n, d));
+            if self.eat("...")? {
+                rest = Some(self.binding_pattern()?);
+                self.expect(")")?;
+                break;
+            }
+            ps.push(self.binding_element()?);
             if !self.is(")") {
                 self.expect(",")?;
             }
         }
-        Ok(ps)
+        self.no_in = saved;
+        Ok((ps, rest))
     }
 
-    fn function_body(&mut self, params: &[(String, Option<Expr>)]) -> PResult<(Vec<Stmt>, bool)> {
+    fn function_body(&mut self, params: &Params) -> PResult<(Vec<Stmt>, bool)> {
         let saved = (self.in_function, self.loops, self.switches, self.no_in);
+        let saved_labels = std::mem::take(&mut self.labels);
         self.in_function = true;
         self.loops = 0;
         self.switches = 0;
         self.no_in = false;
         self.push_scope(true);
-        for (p, _) in params {
-            self.scopes.last_mut().unwrap().vars.insert(p.clone());
+        let mut names = vec![];
+        for (p, _) in &params.0 {
+            p.names(&mut names);
+        }
+        if let Some(r) = &params.1 {
+            r.names(&mut names);
+        }
+        for n in names {
+            self.scopes.last_mut().unwrap().vars.insert(n);
         }
         self.expect("{")?;
         let strict = self.directive_prologue();
@@ -620,6 +935,7 @@ impl Parser {
         self.advance()?;
         self.pop_scope();
         (self.in_function, self.loops, self.switches, self.no_in) = saved;
+        self.labels = saved_labels;
         Ok((out, strict))
     }
 
@@ -645,7 +961,8 @@ impl Parser {
         let (body, strict) = self.function_body(&params)?;
         Ok(Rc::new(Function {
             name,
-            params,
+            params: params.0,
+            rest: params.1,
             body,
             arrow: false,
             strict,
@@ -684,7 +1001,7 @@ impl Parser {
         ok
     }
 
-    fn arrow(&mut self, params: Vec<(String, Option<Expr>)>) -> PResult<Expr> {
+    fn arrow(&mut self, params: Params) -> PResult<Expr> {
         // cur is "=>"
         if self.cur.nl_before {
             return self.err("line terminator before =>");
@@ -694,14 +1011,17 @@ impl Parser {
             self.function_body(&params)?
         } else {
             let saved = (self.in_function, self.no_in);
+            let saved_labels = std::mem::take(&mut self.labels);
             self.in_function = true;
             let e = self.assign()?;
             (self.in_function, self.no_in) = saved;
+            self.labels = saved_labels;
             (vec![Stmt::Return(Some(e))], false)
         };
         Ok(Expr::Function(Rc::new(Function {
             name: None,
-            params,
+            params: params.0,
+            rest: params.1,
             body,
             arrow: true,
             strict,
@@ -743,14 +1063,20 @@ impl Parser {
             }
             if !RESERVED.contains(&name.as_str()) && matches!(self.peek_next()?, Tok::Punct("=>")) {
                 let n = self.binding_ident()?;
-                return self.arrow(vec![(n, None)]);
+                return self.arrow((vec![(Pattern::Ident(n), None)], None));
             }
         }
         if self.is("(") && self.arrow_ahead() {
             let params = self.params()?;
             return self.arrow(params);
         }
+        let allow = std::mem::replace(&mut self.allow_cover, false);
+        let before = self.cover_inits;
         let lhs = self.conditional()?;
+        let is_assign = self.is("=");
+        if !is_assign && !allow && self.cover_inits > before {
+            return self.err("invalid shorthand property initializer");
+        }
         let op = match &self.cur.tok {
             Tok::Punct(p)
                 if matches!(
@@ -778,8 +1104,11 @@ impl Parser {
         };
         match &lhs {
             Expr::Ident(_) | Expr::Member(..) | Expr::Index(..) => {}
-            Expr::Object(_) | Expr::Array(_) if op == "=" => {
-                return Err(ParseError::Unsupported("destructuring patterns"))
+            Expr::Object(_) | Expr::Array(..) if op == "=" => {
+                let p = self.reinterpret_pattern(lhs)?;
+                self.advance()?;
+                let rhs = self.assign()?;
+                return Ok(Expr::AssignPattern(Box::new(p), Box::new(rhs)));
             }
             _ => return self.err("invalid assignment target"),
         }
@@ -925,10 +1254,12 @@ impl Parser {
         self.no_in = false;
         let mut out = vec![];
         while !self.eat(")")? {
-            if self.is("...") {
-                return Err(ParseError::Unsupported("spread/rest syntax"));
+            if self.eat("...")? {
+                let e = self.assign()?;
+                out.push(Expr::Spread(Box::new(e)));
+            } else {
+                out.push(self.assign()?);
             }
-            out.push(self.assign()?);
             if !self.is(")") {
                 self.expect(",")?;
             }
@@ -1019,6 +1350,7 @@ impl Parser {
                 let saved = self.no_in;
                 self.no_in = false;
                 let mut xs = vec![];
+                let mut spread_comma = false;
                 loop {
                     if self.eat("]")? {
                         break;
@@ -1028,16 +1360,18 @@ impl Parser {
                         xs.push(None);
                         continue;
                     }
-                    if self.is("...") {
-                        return Err(ParseError::Unsupported("spread/rest syntax"));
-                    }
-                    xs.push(Some(self.assign()?));
+                    let spread = self.eat("...")?;
+                    self.allow_cover = true;
+                    let e = self.assign()?;
+                    self.allow_cover = false;
+                    xs.push(Some(if spread { Expr::Spread(Box::new(e)) } else { e }));
                     if !self.is("]") {
                         self.expect(",")?;
+                        spread_comma |= spread;
                     }
                 }
                 self.no_in = saved;
-                Ok(Expr::Array(xs))
+                Ok(Expr::Array(xs, spread_comma))
             }
             Tok::Punct("{") => self.object(),
             Tok::Punct("/") | Tok::Punct("/=") => {
@@ -1105,8 +1439,20 @@ impl Parser {
         self.no_in = false;
         let mut props = vec![];
         while !self.eat("}")? {
-            if self.is("...") {
-                return Err(ParseError::Unsupported("spread/rest syntax"));
+            if self.eat("...")? {
+                self.allow_cover = true;
+                let value = self.assign()?;
+                self.allow_cover = false;
+                props.push(Prop {
+                    key: PropKey::Named(vec![]),
+                    value,
+                    kind: PropKind::Spread,
+                    method: false,
+                });
+                if !self.is("}") {
+                    self.expect(",")?;
+                }
+                continue;
             }
             if self.is("*") {
                 return Err(ParseError::Unsupported("generators"));
@@ -1133,27 +1479,15 @@ impl Parser {
                     return Err(ParseError::Unsupported("async functions"));
                 }
             }
-            let (key, ident) = match t.tok {
-                Tok::Ident(s) => (PropKey::Named(s.encode_utf16().collect()), Some(s)),
-                Tok::Str(s) => (PropKey::Named(s), None),
-                Tok::Num(n) => (
-                    PropKey::Named(crate::value::number_to_string(n).encode_utf16().collect()),
-                    None,
-                ),
-                Tok::Punct("[") => {
-                    let k = self.assign()?;
-                    self.expect("]")?;
-                    (PropKey::Computed(k), None)
-                }
-                t => return self.err(format!("unexpected {} in object literal", describe(&t))),
-            };
+            let (key, ident) = self.property_key(t)?;
+            let mut method = false;
             let method_name = match &key {
                 PropKey::Named(k) => Some(String::from_utf16_lossy(k)),
                 _ => None,
             };
             let value = if kind != PropKind::Init {
                 let f = self.method_rest(method_name, false)?;
-                let n = f.params.len();
+                let n = f.params.len() + f.rest.is_some() as usize * 2;
                 if kind == PropKind::Get && n != 0 {
                     return self.err("getter must have no parameters");
                 }
@@ -1162,18 +1496,30 @@ impl Parser {
                 }
                 Expr::Function(f)
             } else if self.eat(":")? {
-                self.assign()?
+                self.allow_cover = true;
+                let v = self.assign()?;
+                self.allow_cover = false;
+                v
             } else if self.is("(") {
+                method = true;
                 Expr::Function(self.method_rest(method_name, false)?)
             } else if let Some(id) = ident.filter(|i| !RESERVED.contains(&i.as_str())) {
-                if self.is("=") {
-                    return Err(ParseError::Unsupported("destructuring patterns"));
+                if self.eat("=")? {
+                    let d = self.assign()?;
+                    self.cover_inits += 1;
+                    Expr::CoverInit(id, Box::new(d))
+                } else {
+                    Expr::Ident(id)
                 }
-                Expr::Ident(id)
             } else {
                 return self.err(format!("expected : but found {}", describe(&self.cur.tok)));
             };
-            props.push(Prop { key, value, kind });
+            props.push(Prop {
+                key,
+                value,
+                kind,
+                method,
+            });
             if !self.is("}") {
                 self.expect(",")?;
             }

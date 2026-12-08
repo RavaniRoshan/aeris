@@ -20,6 +20,61 @@ pub enum PropKind {
     Init,
     Get,
     Set,
+    /// `...expr` in an object literal (value holds the expression; key is unused).
+    Spread,
+}
+
+/// Binding or assignment pattern (ECMA-262 14.3.3, 13.15.5).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Pattern {
+    Ident(String),
+    /// Assignment patterns only: a member expression target.
+    Target(Box<Expr>),
+    Array {
+        elems: Vec<Option<(Pattern, Option<Expr>)>>,
+        rest: Option<Box<Pattern>>,
+    },
+    Object {
+        props: Vec<(PropKey, Pattern, Option<Expr>)>,
+        rest: Option<Box<Pattern>>,
+    },
+}
+
+impl Pattern {
+    /// BoundNames, in source order.
+    pub fn names(&self, out: &mut Vec<String>) {
+        match self {
+            Pattern::Ident(n) => out.push(n.clone()),
+            Pattern::Target(_) => {}
+            Pattern::Array { elems, rest } => {
+                for (p, _) in elems.iter().flatten() {
+                    p.names(out);
+                }
+                if let Some(r) = rest {
+                    r.names(out);
+                }
+            }
+            Pattern::Object { props, rest } => {
+                for (_, p, _) in props {
+                    p.names(out);
+                }
+                if let Some(r) = rest {
+                    r.names(out);
+                }
+            }
+        }
+    }
+    pub fn bound_names(&self) -> Vec<String> {
+        let mut v = vec![];
+        self.names(&mut v);
+        v
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ForLeft {
+    Decl(VarKind, Pattern),
+    Pattern(Pattern),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -27,12 +82,15 @@ pub struct Prop {
     pub key: PropKey,
     pub value: Expr,
     pub kind: PropKind,
+    /// MethodDefinition syntax (`m() {}`), not valid as a destructuring target.
+    pub method: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Function {
     pub name: Option<String>,
-    pub params: Vec<(String, Option<Expr>)>,
+    pub params: Vec<(Pattern, Option<Expr>)>,
+    pub rest: Option<Pattern>,
     pub body: Vec<Stmt>,
     pub arrow: bool,
     pub strict: bool,
@@ -50,7 +108,8 @@ pub enum Expr {
     Null,
     Ident(String),
     This,
-    Array(Vec<Option<Expr>>),
+    /// Elements (None = hole); flag: a spread element was followed by a comma.
+    Array(Vec<Option<Expr>>, bool),
     Object(Vec<Prop>),
     Function(Rc<Function>),
     Unary(&'static str, Box<Expr>),
@@ -68,11 +127,17 @@ pub enum Expr {
     Member(Box<Expr>, String),
     Index(Box<Expr>, Box<Expr>),
     Seq(Vec<Expr>),
+    /// `...expr` inside array literals and argument lists.
+    Spread(Box<Expr>),
+    /// Destructuring assignment `pattern = value`.
+    AssignPattern(Box<Pattern>, Box<Expr>),
+    /// CoverInitializedName `{ a = 1 }`: only valid once reinterpreted as a pattern.
+    CoverInit(String, Box<Expr>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Stmt {
-    Var(VarKind, Vec<(String, Option<Expr>)>),
+    Var(VarKind, Vec<(Pattern, Option<Expr>)>),
     Function(Rc<Function>),
     Expr(Expr),
     If(Expr, Box<Stmt>, Option<Box<Stmt>>),
@@ -84,13 +149,20 @@ pub enum Stmt {
         update: Option<Expr>,
         body: Box<Stmt>,
     },
+    ForIn {
+        left: ForLeft,
+        right: Expr,
+        body: Box<Stmt>,
+        of: bool,
+    },
+    Labeled(String, Box<Stmt>),
     Return(Option<Expr>),
-    Break,
-    Continue,
+    Break(Option<String>),
+    Continue(Option<String>),
     Throw(Expr),
     Try {
         block: Vec<Stmt>,
-        param: Option<String>,
+        param: Option<Pattern>,
         handler: Option<Vec<Stmt>>,
         finalizer: Option<Vec<Stmt>>,
     },
@@ -144,7 +216,7 @@ fn e(x: &Expr) -> String {
         Expr::Null => "null".into(),
         Expr::Ident(i) => i.clone(),
         Expr::This => "this".into(),
-        Expr::Array(xs) => {
+        Expr::Array(xs, _) => {
             let p: Vec<String> = xs
                 .iter()
                 .map(|x| x.as_ref().map(e).unwrap_or_else(|| "hole".into()))
@@ -159,6 +231,7 @@ fn e(x: &Expr) -> String {
                         PropKind::Init => "",
                         PropKind::Get => "get ",
                         PropKind::Set => "set ",
+                        PropKind::Spread => return format!("(... {})", e(&p.value)),
                     };
                     match &p.key {
                         PropKey::Named(k) => {
@@ -200,17 +273,63 @@ fn e(x: &Expr) -> String {
         Expr::Member(o, p) => format!("(. {} {p})", e(o)),
         Expr::Index(o, p) => format!("(index {} {})", e(o), e(p)),
         Expr::Seq(xs) => format!("(seq {})", xs.iter().map(e).collect::<Vec<_>>().join(" ")),
+        Expr::Spread(x) => format!("(... {})", e(x)),
+        Expr::AssignPattern(p, v) => format!("(= {} {})", pat(p), e(v)),
+        Expr::CoverInit(n, d) => format!("(cover {n} {})", e(d)),
     }
 }
 
-fn params(ps: &[(String, Option<Expr>)]) -> String {
-    let p: Vec<String> = ps
+fn pat(p: &Pattern) -> String {
+    let dflt = |p: &Pattern, d: &Option<Expr>| match d {
+        Some(d) => format!("(= {} {})", pat(p), e(d)),
+        None => pat(p),
+    };
+    match p {
+        Pattern::Ident(n) => n.clone(),
+        Pattern::Target(x) => e(x),
+        Pattern::Array { elems, rest } => {
+            let mut v: Vec<String> = elems
+                .iter()
+                .map(|x| match x {
+                    Some((p, d)) => dflt(p, d),
+                    None => "hole".into(),
+                })
+                .collect();
+            if let Some(r) = rest {
+                v.push(format!("(... {})", pat(r)));
+            }
+            format!("[{}]", v.join(" "))
+        }
+        Pattern::Object { props, rest } => {
+            let mut v: Vec<String> = props
+                .iter()
+                .map(|(k, p, d)| {
+                    let k = match k {
+                        PropKey::Named(k) => String::from_utf16_lossy(k),
+                        PropKey::Computed(k) => format!("[{}]", e(k)),
+                    };
+                    format!("({k} {})", dflt(p, d))
+                })
+                .collect();
+            if let Some(r) = rest {
+                v.push(format!("(... {})", pat(r)));
+            }
+            format!("{{{}}}", v.join(" "))
+        }
+    }
+}
+
+fn params(ps: &[(Pattern, Option<Expr>)], rest: &Option<Pattern>) -> String {
+    let mut p: Vec<String> = ps
         .iter()
         .map(|(n, d)| match d {
-            Some(d) => format!("({n} {})", e(d)),
-            None => n.clone(),
+            Some(d) => format!("({} {})", pat(n), e(d)),
+            None => pat(n),
         })
         .collect();
+    if let Some(r) = rest {
+        p.push(format!("(... {})", pat(r)));
+    }
     format!("({})", p.join(" "))
 }
 
@@ -220,12 +339,12 @@ fn body(b: &[Stmt]) -> String {
 
 fn func(f: &Function) -> String {
     if f.arrow {
-        format!("(arrow {}{})", params(&f.params), body(&f.body))
+        format!("(arrow {}{})", params(&f.params, &f.rest), body(&f.body))
     } else {
         format!(
             "(function {} {}{})",
             f.name.as_deref().unwrap_or("-"),
-            params(&f.params),
+            params(&f.params, &f.rest),
             body(&f.body)
         )
     }
@@ -243,8 +362,8 @@ fn s(x: &Stmt) -> String {
             let d: Vec<String> = ds
                 .iter()
                 .map(|(n, i)| match i {
-                    Some(i) => format!("({n} {})", e(i)),
-                    None => format!("({n})"),
+                    Some(i) => format!("({} {})", pat(n), e(i)),
+                    None => format!("({})", pat(n)),
                 })
                 .collect();
             format!("({kw} {})", d.join(" "))
@@ -273,8 +392,28 @@ fn s(x: &Stmt) -> String {
             Some(v) => format!("(return {})", e(v)),
             None => "(return)".into(),
         },
-        Stmt::Break => "(break)".into(),
-        Stmt::Continue => "(continue)".into(),
+        Stmt::Break(l) => match l {
+            Some(l) => format!("(break {l})"),
+            None => "(break)".into(),
+        },
+        Stmt::Continue(l) => match l {
+            Some(l) => format!("(continue {l})"),
+            None => "(continue)".into(),
+        },
+        Stmt::Labeled(l, b) => format!("(label {l} {})", s(b)),
+        Stmt::ForIn {
+            left,
+            right,
+            body,
+            of,
+        } => {
+            let l = match left {
+                ForLeft::Decl(k, p) => format!("({} {})", format!("{k:?}").to_lowercase(), pat(p)),
+                ForLeft::Pattern(p) => pat(p),
+            };
+            let kw = if *of { "for-of" } else { "for-in" };
+            format!("({kw} {l} {} {})", e(right), s(body))
+        }
         Stmt::Throw(v) => format!("(throw {})", e(v)),
         Stmt::Try {
             block,
@@ -290,7 +429,7 @@ fn s(x: &Stmt) -> String {
             format!(
                 "(try (block{}) {} {} {})",
                 body(block),
-                param.as_deref().unwrap_or("-"),
+                param.as_ref().map(pat).unwrap_or_else(|| "-".into()),
                 b(handler),
                 b(finalizer)
             )

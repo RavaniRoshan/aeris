@@ -107,10 +107,6 @@ fn unsupported_is_explicit() {
         p("x = /re/g"),
         "ERR Unsupported(\"regular expression literals\")"
     );
-    assert_eq!(
-        p("let {a} = b"),
-        "ERR Unsupported(\"destructuring patterns\")"
-    );
     assert_eq!(p("function* g() {}"), "ERR Unsupported(\"generators\")");
     assert_eq!(
         p("async function g() {}"),
@@ -120,7 +116,23 @@ fn unsupported_is_explicit() {
         p("import x from 'y'"),
         "ERR Unsupported(\"modules (import/export)\")"
     );
-    assert_eq!(p("f(...a)"), "ERR Unsupported(\"spread/rest syntax\")");
+    assert_eq!(
+        p("let {a, b: [c = 1]} = d"),
+        "(let ({(a a) (b [(= c 1)])} d))"
+    );
+    assert_eq!(p("f(...a)"), "(expr (call f (... a)))");
+    assert_eq!(
+        p("({a = 1})"),
+        "ERR SyntaxError(\"invalid shorthand property initializer\", 1)"
+    );
+    assert_eq!(
+        p("[...a, b] = c"),
+        "ERR SyntaxError(\"rest element may not have a trailing comma\", 1)"
+    );
+    assert_eq!(
+        p("x: while (1) continue y"),
+        "ERR SyntaxError(\"undefined label 'y'\", 1)"
+    );
 }
 
 #[test]

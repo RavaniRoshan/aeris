@@ -33,10 +33,10 @@ This is a local, offline prototype. It is **not** a browser for real websites an
 |---|---|---|---|
 | html5lib-tests tokenizer (all 14 files, every initial state) | c5495c5 (2026-11-05) | **7042 pass, 0 fail**, 4 not representable (inputs containing lone surrogates cannot be a Rust `&str`), 7046 total | tests/expectations/html5lib-tokenizer.txt |
 | WPT html/syntax/parsing tree-construction `.dat` (62 files, document + fragment + scripting-on cases) | 36adfd3 (2026-12-08) | **1967 pass, 0 fail, 6 unsupported** (all 6 require script execution during parsing, `scripted_*.dat`), 1973 total | tests/expectations/wpt-tree-construction.txt |
-| Test262 (all of test/, strict + sloppy variants per INTERPRETING.md, `tools/test262-runner`, fetched by `tools/fetch-test262.sh`) | 2e72a64 (2026-12-08) | **18938 pass, 20432 fail, 58770 unsupported, 0 timeout, 0 crash** of 98140 runs (53837 files). Unsupported = engine reported an unimplemented feature (top: for-in/of, RegExp, classes, async tests, destructuring, generators, BigInt) or module/async test | tests/expectations/test262-pass.txt (passing runs; regressions fail the run), `logs/test262-summary-3.txt` |
+| Test262 (all of test/, strict + sloppy variants per INTERPRETING.md, `tools/test262-runner`, fetched by `tools/fetch-test262.sh`) | 2e72a64 (2026-12-08) | **23790 pass, 23415 fail, 50935 unsupported, 0 timeout, 0 crash** of 98140 runs (53837 files). Unsupported = engine reported an unimplemented feature (top: for-in/of, RegExp, classes, async tests, destructuring, generators, BigInt) or module/async test | tests/expectations/test262-pass.txt (passing runs; regressions fail the run), `logs/test262-summary-4.txt` |
 | WPT (other directories) | not pinned | not run | - |
 
-Parse-error reporting is not implemented, so the suites' error lists are not compared. Test262 shows the JS engine passes about 19% of runs; this is the measured starting point, not a compatibility claim. Bug found by the first Test262 run: hoisted top-level functions in strict scripts were created via strict assignment and threw ReferenceError (fixed; +4773 passing runs).
+Parse-error reporting is not implemented, so the suites' error lists are not compared. Test262 shows the JS engine passes about 24% of runs; this is the measured starting point, not a compatibility claim. Bug found by the first Test262 run: hoisted top-level functions in strict scripts were created via strict assignment and threw ReferenceError (fixed; +4773 passing runs).
 
 ## Supported (subset; see per-crate docs)
 **aeris-html tokenizer** (`crates/html`): complete WHATWG 13.2.5 state machine (all states including the 2026 processing-instruction states and CDATA), newline normalization, full named character reference table, pull API (`Tokenizer::next_token`, `set_state`) so the tree builder controls tokenizer state; limits on input size, token count and token length.
@@ -118,3 +118,10 @@ All section 8 gates. No license chosen (owner decision). No platform except Linu
 - Strict-mode property assignment and delete now throw TypeError on failure (previously silently ignored: a conformance bug).
 - Array.prototype rewritten generically (all ES2025 methods incl. at/flat/flatMap/findLast/toSorted/toSpliced/with/copyWithin), Array.from (iterables and array-likes), Array.of, @@species, @@unscopables, Array and String iterators.
 - Known Test262 regressions accepted: 3 runs of `eval-code/*/non-definable-global-var.js` previously passed only because Object.preventExtensions was a no-op; they need eval (unimplemented).
+
+### JS language update (2026-12-09, second slice)
+- Destructuring binding and assignment patterns (declarations, parameters, catch, for-in/of heads, nested, defaults, rest), with iterator close on abrupt completion and spec evaluation order for assignment targets.
+- Spread in calls, `new` and array literals; object spread; rest parameters; function `length` per ExpectedArgumentCount; NamedEvaluation of anonymous functions for simple bindings/properties.
+- for-in (enumerable keys over the prototype chain, shadowing, deleted keys skipped) and for-of (IteratorClose on break/return/throw); labelled statements with labelled break/continue and early errors.
+- Bug fixed on the way: `continue`/`break` from a finally block that runs while an exception is pending left the exception on the operand stack.
+- Not yet: Annex B `for (var x = 1 in o)` and labelled function declarations (explicit unsupported errors).

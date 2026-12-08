@@ -100,6 +100,50 @@ pub enum Op {
     This,
     Callee,
     ThrowConstAssign(u32),
+    /// Copy the stack slot `n` below the top onto the top (Pick(0) == Dup).
+    Pick(u8),
+    /// [v] -> [iterator record] (GetIterator sync).
+    GetIter,
+    /// [rec] -> [value]: IteratorStepValue, Undefined once done.
+    IterNextValue,
+    /// [rec] -> [array of the remaining values].
+    IterRest,
+    /// [rec] -> []: IteratorClose if not done (normal completion).
+    IterClose,
+    /// [rec exc] -> throw exc after closing rec (if not done) and ignoring close errors.
+    IterCloseThrow,
+    /// [rec] -> [rec]: step, storing the value in the record; jump when done.
+    ForOfStep(u32),
+    /// [rec] -> [rec value]: the value stored by the last ForOfStep.
+    IterCurrent,
+    /// [v] -> [for-in state]
+    ForInPrep,
+    /// [state] -> [state key], or jump when exhausted.
+    ForInStep(u32),
+    /// Throws TypeError when the top value is null/undefined (keeps it).
+    RequireObjCoercible,
+    /// [src] -> [holder] collecting keys used by an object pattern with a rest element.
+    PatHolder,
+    /// [holder key] -> [value]
+    PatGet,
+    /// [holder] -> [rest object]
+    ObjRest,
+    /// [arr v] -> [arr]
+    ArrayPush,
+    /// [arr iterable] -> [arr]
+    ArraySpread,
+    /// [arr] -> [arr] with length + 1
+    ArrayHole,
+    /// [obj src] -> [obj] (CopyDataProperties)
+    CopyDataProps,
+    /// [f this args-array] -> [result]
+    CallArray(u32),
+    /// [f args-array] -> [result]
+    NewArray(u32),
+    /// [v obj] -> [v]: obj.k = v
+    SetPropRev(u32),
+    /// [v obj key] -> [v]: obj[key] = v
+    SetIndexRev,
 }
 
 #[derive(Debug)]
@@ -120,6 +164,10 @@ pub struct FuncCode {
     pub nslots: usize,
     pub arrow: bool,
     pub strict: bool,
+    /// Value of the function's `length` property (ExpectedArgumentCount).
+    pub length: usize,
+    /// Slot receiving an Array of the arguments after the positional parameters.
+    pub rest_slot: Option<u16>,
     /// Slot holding the function itself (named function expressions), if any.
     pub self_slot: Option<usize>,
     /// Slots that start uninitialized (let/const): reading them before initialization throws.
@@ -147,13 +195,36 @@ struct Scope {
 enum Unwind {
     Env,
     Try(Option<Vec<Stmt>>),
+    /// A for-of iterator record on the operand stack: close it when leaving early.
+    IterClose,
+    /// A for-in state value on the operand stack: drop it when leaving early.
+    PopValue,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum CtxKind {
+    Loop,
+    Switch,
+    /// Labelled non-iteration statement: only `break label` targets it.
+    Block,
 }
 
 struct LoopCtx {
     breaks: Vec<usize>,
     continues: Vec<usize>,
     unwind_height: usize,
-    is_switch: bool,
+    kind: CtxKind,
+    labels: Vec<String>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum BindMode {
+    /// Destructuring assignment / for-of with an expression target.
+    Assign,
+    /// `var` declarations (PutValue on the resolved binding).
+    Var,
+    /// let/const/parameters/catch: InitializeReferencedBinding.
+    Init,
 }
 
 struct Fn {
@@ -163,6 +234,8 @@ struct Fn {
     loops: Vec<LoopCtx>,
     arrow: bool,
     is_script: bool,
+    /// Labels waiting for the next loop/switch statement.
+    pending_labels: Vec<String>,
 }
 
 pub struct Compiler {
@@ -180,7 +253,18 @@ fn s16(s: &str) -> JsStr {
 fn collect_vars(stmts: &[Stmt], out: &mut Vec<String>) {
     for s in stmts {
         match s {
-            Stmt::Var(VarKind::Var, ds) => out.extend(ds.iter().map(|(n, _)| n.clone())),
+            Stmt::Var(VarKind::Var, ds) => {
+                for (p, _) in ds {
+                    p.names(out);
+                }
+            }
+            Stmt::ForIn { left, body, .. } => {
+                if let ForLeft::Decl(VarKind::Var, p) = left {
+                    p.names(out);
+                }
+                collect_vars(std::slice::from_ref(body), out);
+            }
+            Stmt::Labeled(_, b) => collect_vars(std::slice::from_ref(b), out),
             Stmt::If(_, a, b) => {
                 collect_vars(std::slice::from_ref(a), out);
                 if let Some(b) = b {
@@ -224,11 +308,15 @@ fn lexical_decls(stmts: &[Stmt], fn_as_lexical: bool) -> Vec<(String, Kind)> {
     let mut out = vec![];
     for s in stmts {
         match s {
-            Stmt::Var(VarKind::Let, ds) => {
-                out.extend(ds.iter().map(|(n, _)| (n.clone(), Kind::Let)))
-            }
-            Stmt::Var(VarKind::Const, ds) => {
-                out.extend(ds.iter().map(|(n, _)| (n.clone(), Kind::Const)))
+            Stmt::Var(k @ (VarKind::Let | VarKind::Const), ds) => {
+                let kind = if *k == VarKind::Let {
+                    Kind::Let
+                } else {
+                    Kind::Const
+                };
+                for (p, _) in ds {
+                    out.extend(p.bound_names().into_iter().map(|n| (n, kind)));
+                }
             }
             Stmt::Function(f) if fn_as_lexical => out.push((f.name.clone().unwrap(), Kind::Let)),
             _ => {}
@@ -266,6 +354,7 @@ impl Fn {
             loops: vec![],
             arrow,
             is_script,
+            pending_labels: vec![],
         }
     }
 }
@@ -309,6 +398,8 @@ pub fn compile_script(p: &Program) -> CResult<Rc<FuncCode>> {
         nslots: n as usize,
         arrow: false,
         strict: p.strict,
+        length: 0,
+        rest_slot: None,
         self_slot: None,
         tdz_slots: (0..n).collect(),
         code: f.code,
@@ -337,7 +428,9 @@ impl Compiler {
             Op::JumpIfTrueKeep(_) => Op::JumpIfTrueKeep(target),
             Op::JumpIfNotNullishKeep(_) => Op::JumpIfNotNullishKeep(target),
             Op::EnterTry(_) => Op::EnterTry(target),
-            o => o,
+            Op::ForOfStep(_) => Op::ForOfStep(target),
+            Op::ForInStep(_) => Op::ForInStep(target),
+            o => panic!("patch target is not a jump: {o:?}"),
         };
     }
     fn konst(&mut self, s: &str) -> u32 {
@@ -485,10 +578,50 @@ impl Compiler {
             names.insert(n.to_string(), (order.len() as u16, k));
             order.push(n.to_string());
         };
-        for (p, _) in &f.params {
-            add(p, Kind::Var, &mut names, &mut order);
+        // Positional parameter slots come first (pattern parameters get a hidden slot).
+        for (i, (p, _)) in f.params.iter().enumerate() {
+            match p {
+                Pattern::Ident(n) => add(n, Kind::Var, &mut names, &mut order),
+                _ => add(&format!("%param{i}"), Kind::Var, &mut names, &mut order),
+            }
+        }
+        // Duplicate simple parameter names (sloppy mode) share one slot; keep positions aligned.
+        let positional = f.params.len();
+        while order.len() < positional {
+            let i = order.len();
+            add(&format!("%dup{i}"), Kind::Var, &mut names, &mut order);
         }
         let nparams = order.len();
+        let rest_slot = f.rest.as_ref().map(|r| {
+            match r {
+                Pattern::Ident(n) => add(n, Kind::Var, &mut names, &mut order),
+                _ => add("%rest", Kind::Var, &mut names, &mut order),
+            }
+            names[match r {
+                Pattern::Ident(n) => n.as_str(),
+                _ => "%rest",
+            }]
+            .0
+        });
+        for (p, _) in &f.params {
+            if !matches!(p, Pattern::Ident(_)) {
+                for n in p.bound_names() {
+                    add(&n, Kind::Var, &mut names, &mut order);
+                }
+            }
+        }
+        if let Some(r) = &f.rest {
+            if !matches!(r, Pattern::Ident(_)) {
+                for n in r.bound_names() {
+                    add(&n, Kind::Var, &mut names, &mut order);
+                }
+            }
+        }
+        let length = f
+            .params
+            .iter()
+            .position(|(_, d)| d.is_some())
+            .unwrap_or(f.params.len());
         let mut vars = vec![];
         collect_vars(&f.body, &mut vars);
         for v in &vars {
@@ -523,17 +656,28 @@ impl Compiler {
         tdz_slots.sort();
         fnc.scopes.push(Scope { names, env: true });
         self.fns.push(fnc);
-        // Default parameter values.
-        for (i, (_, d)) in f.params.iter().enumerate() {
-            if let Some(d) = d {
-                self.emit(Op::GetEnv(0, i as u16));
-                self.emit(Op::Undef);
-                self.emit(Op::Bin(Bin::StrictEq));
-                let j = self.emit(Op::JumpIfFalse(0));
-                self.expr(d)?;
-                self.emit(Op::InitEnv(0, i as u16));
-                let h = self.here();
-                self.patch(j, h);
+        // Default parameter values and parameter patterns, left to right.
+        for (i, (p, d)) in f.params.iter().enumerate() {
+            let slot = match p {
+                Pattern::Ident(n) => self.f().scopes[0].names[n.as_str()].0,
+                _ => i as u16,
+            };
+            if d.is_none() && matches!(p, Pattern::Ident(_)) {
+                continue;
+            }
+            self.emit(Op::GetEnv(0, slot));
+            self.default_value(d, Some(p))?;
+            match p {
+                Pattern::Ident(_) => {
+                    self.emit(Op::InitEnv(0, slot));
+                }
+                p => self.bind(p, BindMode::Init)?,
+            }
+        }
+        if let (Some(r), Some(slot)) = (&f.rest, rest_slot) {
+            if !matches!(r, Pattern::Ident(_)) {
+                self.emit(Op::GetEnv(0, slot));
+                self.bind(r, BindMode::Init)?;
             }
         }
         for s in &f.body {
@@ -553,6 +697,8 @@ impl Compiler {
             nslots,
             arrow: f.arrow,
             strict: f.strict,
+            length,
+            rest_slot,
             self_slot,
             tdz_slots,
             code: done.code,
@@ -570,14 +716,22 @@ impl Compiler {
         Ok(())
     }
 
-    /// Emit unwinding (PopEnv / LeaveTry + inline finally) down to `height`.
-    fn unwind_to(&mut self, height: usize) -> CResult<()> {
+    /// Emit unwinding (PopEnv / LeaveTry + inline finally / iterator close) down to `height`.
+    /// `carry`: a completion value sits on top of the operand stack and must be preserved.
+    fn unwind_to(&mut self, height: usize, carry: bool) -> CResult<()> {
         let mut i = self.f().unwind.len();
         while i > height {
             i -= 1;
             match &self.f().unwind[i] {
                 Unwind::Env => {
                     self.emit(Op::PopEnv);
+                }
+                Unwind::IterClose | Unwind::PopValue => {
+                    let close = matches!(self.f().unwind[i], Unwind::IterClose);
+                    if carry {
+                        self.emit(Op::Swap);
+                    }
+                    self.emit(if close { Op::IterClose } else { Op::Pop });
                 }
                 Unwind::Try(fin) => {
                     let fin = fin.clone();
@@ -620,26 +774,51 @@ impl Compiler {
                 self.emit(Op::Pop);
             }
             Stmt::Var(kind, ds) => {
-                for (n, init) in ds {
+                for (p, init) in ds {
                     match (kind, init) {
                         (VarKind::Var, None) => {}
                         (VarKind::Var, Some(e)) => {
-                            self.expr(e)?;
-                            self.set_var(n)?;
-                            self.emit(Op::Pop);
+                            self.named_expr(e, p)?;
+                            self.bind(p, BindMode::Var)?;
                         }
                         (_, init) => {
                             match init {
-                                Some(e) => self.expr(e)?,
+                                Some(e) => self.named_expr(e, p)?,
                                 None => {
                                     self.emit(Op::Undef);
                                 }
                             }
-                            self.init_var(n)?;
+                            self.bind(p, BindMode::Init)?;
                         }
                     }
                 }
             }
+            Stmt::Labeled(l, body) => {
+                let is_target = matches!(
+                    **body,
+                    Stmt::While(..)
+                        | Stmt::DoWhile(..)
+                        | Stmt::For { .. }
+                        | Stmt::ForIn { .. }
+                        | Stmt::Switch(..)
+                        | Stmt::Labeled(..)
+                );
+                self.f().pending_labels.push(l.clone());
+                if is_target {
+                    self.stmt(body)?;
+                } else {
+                    self.push_ctx(CtxKind::Block);
+                    self.stmt(body)?;
+                    let end = self.here();
+                    self.finish_loop(end);
+                }
+            }
+            Stmt::ForIn {
+                left,
+                right,
+                body,
+                of,
+            } => self.for_in_of(left, right, body, *of)?,
             Stmt::Function(_) => {
                 // Hoisted at function/block entry. Top-level script functions are hoisted too.
                 let _ = at_fn_top;
@@ -673,13 +852,7 @@ impl Compiler {
             }
             Stmt::DoWhile(b, c) => {
                 let start = self.here();
-                let h = self.f().unwind.len();
-                self.f().loops.push(LoopCtx {
-                    breaks: vec![],
-                    continues: vec![],
-                    unwind_height: h,
-                    is_switch: false,
-                });
+                self.push_ctx(CtxKind::Loop);
                 self.stmt(b)?;
                 let cont = self.here();
                 for p in std::mem::take(&mut self.f().loops.last_mut().unwrap().continues) {
@@ -696,12 +869,10 @@ impl Compiler {
                 update,
                 body,
             } => {
+                let labels = std::mem::take(&mut self.f().pending_labels);
                 let decls = match init.as_deref() {
-                    Some(Stmt::Var(VarKind::Let, ds)) => {
-                        ds.iter().map(|(n, _)| (n.clone(), Kind::Let)).collect()
-                    }
-                    Some(Stmt::Var(VarKind::Const, ds)) => {
-                        ds.iter().map(|(n, _)| (n.clone(), Kind::Const)).collect()
+                    Some(s @ Stmt::Var(VarKind::Let | VarKind::Const, _)) => {
+                        lexical_decls(std::slice::from_ref(s), false)
                     }
                     _ => vec![],
                 };
@@ -718,13 +889,8 @@ impl Compiler {
                     }
                     None => None,
                 };
-                let h = self.f().unwind.len();
-                self.f().loops.push(LoopCtx {
-                    breaks: vec![],
-                    continues: vec![],
-                    unwind_height: h,
-                    is_switch: false,
-                });
+                self.f().pending_labels = labels;
+                self.push_ctx(CtxKind::Loop);
                 self.stmt(body)?;
                 let cont = self.here();
                 for p in std::mem::take(&mut self.f().loops.last_mut().unwrap().continues) {
@@ -745,16 +911,15 @@ impl Compiler {
                 self.finish_loop(end);
                 self.pop_block_scope();
             }
-            Stmt::Break => {
-                let (h, _) = self.loop_target(false);
-                self.unwind_to(h)?;
+            Stmt::Break(l) => {
+                let (h, idx) = self.loop_target(false, l.as_deref());
+                self.unwind_to(h, false)?;
                 let j = self.emit(Op::Jump(0));
-                let l = self.f().loops.last_mut().unwrap();
-                l.breaks.push(j);
+                self.f().loops[idx].breaks.push(j);
             }
-            Stmt::Continue => {
-                let (h, idx) = self.loop_target(true);
-                self.unwind_to(h)?;
+            Stmt::Continue(l) => {
+                let (h, idx) = self.loop_target(true, l.as_deref());
+                self.unwind_to(h, false)?;
                 let j = self.emit(Op::Jump(0));
                 self.f().loops[idx].continues.push(j);
             }
@@ -765,7 +930,7 @@ impl Compiler {
                         self.emit(Op::Undef);
                     }
                 }
-                self.unwind_to(0)?;
+                self.unwind_to(0, true)?;
                 self.emit(Op::Return);
             }
             Stmt::Throw(v) => {
@@ -779,6 +944,7 @@ impl Compiler {
                 finalizer,
             } => self.try_stmt(block, param, handler, finalizer)?,
             Stmt::Switch(d, cases) => {
+                let labels = std::mem::take(&mut self.f().pending_labels);
                 self.expr(d)?;
                 let all: Vec<Stmt> = cases.iter().flat_map(|(_, b)| b.clone()).collect();
                 self.push_block_scope(lexical_decls(&all, true));
@@ -807,13 +973,8 @@ impl Compiler {
                 }
                 self.emit(Op::Pop);
                 let to_default = self.emit(Op::Jump(0));
-                let h = self.f().unwind.len();
-                self.f().loops.push(LoopCtx {
-                    breaks: vec![],
-                    continues: vec![],
-                    unwind_height: h,
-                    is_switch: true,
-                });
+                self.f().pending_labels = labels;
+                self.push_ctx(CtxKind::Switch);
                 let mut default_target = None;
                 for (i, (t, b)) in cases.iter().enumerate() {
                     let h = self.here();
@@ -835,14 +996,20 @@ impl Compiler {
         Ok(())
     }
 
-    fn loop_body(&mut self, b: &Stmt, cont: u32) -> CResult<()> {
+    fn push_ctx(&mut self, kind: CtxKind) {
         let h = self.f().unwind.len();
+        let labels = std::mem::take(&mut self.f().pending_labels);
         self.f().loops.push(LoopCtx {
             breaks: vec![],
             continues: vec![],
             unwind_height: h,
-            is_switch: false,
+            kind,
+            labels,
         });
+    }
+
+    fn loop_body(&mut self, b: &Stmt, cont: u32) -> CResult<()> {
+        self.push_ctx(CtxKind::Loop);
         self.stmt(b)?;
         for p in std::mem::take(&mut self.f().loops.last_mut().unwrap().continues) {
             self.patch(p, cont);
@@ -857,21 +1024,308 @@ impl Compiler {
         }
     }
 
-    /// Returns (unwind height, loop index) of the innermost break/continue target.
-    fn loop_target(&mut self, cont: bool) -> (usize, usize) {
+    /// Returns (unwind height, ctx index) of the break/continue target.
+    fn loop_target(&mut self, cont: bool, label: Option<&str>) -> (usize, usize) {
         let loops = &self.f().loops;
         for (i, l) in loops.iter().enumerate().rev() {
-            if !cont || !l.is_switch {
+            let ok = match label {
+                Some(lb) => l.labels.iter().any(|x| x == lb),
+                None => match l.kind {
+                    CtxKind::Loop => true,
+                    CtxKind::Switch => !cont,
+                    CtxKind::Block => false,
+                },
+            };
+            if ok {
                 return (l.unwind_height, i);
             }
         }
-        unreachable!("parser rejects break/continue outside loops")
+        unreachable!("parser rejects break/continue without a target")
+    }
+
+    /// for-in / for-of (14.7.5) with iterator close on abrupt exits.
+    fn for_in_of(&mut self, left: &ForLeft, right: &Expr, body: &Stmt, of: bool) -> CResult<()> {
+        let labels = std::mem::take(&mut self.f().pending_labels);
+        let (decls, pat, mode) = match left {
+            ForLeft::Decl(VarKind::Var, p) => (vec![], p, BindMode::Var),
+            ForLeft::Decl(k, p) => {
+                let kind = if *k == VarKind::Let {
+                    Kind::Let
+                } else {
+                    Kind::Const
+                };
+                let d: Vec<(String, Kind)> =
+                    p.bound_names().into_iter().map(|n| (n, kind)).collect();
+                (d, p, BindMode::Init)
+            }
+            ForLeft::Pattern(p) => (vec![], p, BindMode::Assign),
+        };
+        // TDZ environment for the bound names while evaluating the right-hand side.
+        if !decls.is_empty() {
+            self.push_block_scope(decls.clone());
+            self.expr(right)?;
+            self.pop_block_scope();
+        } else {
+            self.expr(right)?;
+        }
+        self.emit(if of { Op::GetIter } else { Op::ForInPrep });
+        // for-of: ForOfStep keeps the value in the record so the try below starts at [rec].
+        self.f().unwind.push(if of {
+            Unwind::IterClose
+        } else {
+            Unwind::PopValue
+        });
+        self.f().pending_labels = labels;
+        self.push_ctx(CtxKind::Loop);
+        let start = self.here();
+        let step = self.emit(if of {
+            Op::ForOfStep(0)
+        } else {
+            Op::ForInStep(0)
+        });
+        let enter = if of {
+            let e = self.emit(Op::EnterTry(0));
+            self.f().unwind.push(Unwind::Try(None));
+            Some(e)
+        } else {
+            None
+        };
+        if of {
+            self.emit(Op::IterCurrent);
+        }
+        let scoped = self.push_block_scope(decls);
+        self.bind(pat, mode)?;
+        self.stmt(body)?;
+        let _ = scoped;
+        self.pop_block_scope();
+        if of {
+            self.f().unwind.pop();
+            self.emit(Op::LeaveTry);
+        }
+        let cont = self.here();
+        for p in std::mem::take(&mut self.f().loops.last_mut().unwrap().continues) {
+            self.patch(p, cont);
+        }
+        self.emit(Op::Jump(start));
+        // break: close the iterator (for-of) / drop the state (for-in).
+        let brk = self.here();
+        self.emit(if of { Op::IterClose } else { Op::Pop });
+        let to_end = self.emit(Op::Jump(0));
+        let l = self.f().loops.pop().unwrap();
+        for p in l.breaks {
+            self.patch(p, brk);
+        }
+        if let Some(e) = enter {
+            let h = self.here();
+            self.patch(e, h);
+            self.emit(Op::IterCloseThrow);
+        }
+        let exit = self.here();
+        self.patch(step, exit);
+        self.emit(Op::Pop);
+        let end = self.here();
+        self.patch(to_end, end);
+        self.f().unwind.pop();
+        Ok(())
+    }
+
+    /// Evaluate an initializer, naming anonymous functions after a simple binding target.
+    fn named_expr(&mut self, e: &Expr, target: &Pattern) -> CResult<()> {
+        match (e, target) {
+            (Expr::Function(f), Pattern::Ident(n)) if f.name.is_none() => {
+                let mut g = (**f).clone();
+                g.name = Some(n.clone());
+                g.binds_self = false;
+                let idx = self.function(&g)?;
+                self.emit(Op::Closure(idx));
+                Ok(())
+            }
+            _ => self.expr(e),
+        }
+    }
+
+    /// [v] -> [v or default]: apply an initializer when v is undefined.
+    fn default_value(&mut self, d: &Option<Expr>, target: Option<&Pattern>) -> CResult<()> {
+        let Some(d) = d else { return Ok(()) };
+        self.emit(Op::Dup);
+        self.emit(Op::Undef);
+        self.emit(Op::Bin(Bin::StrictEq));
+        let j = self.emit(Op::JumpIfFalse(0));
+        self.emit(Op::Pop);
+        match target {
+            Some(t) => self.named_expr(d, t)?,
+            None => self.expr(d)?,
+        }
+        let h = self.here();
+        self.patch(j, h);
+        Ok(())
+    }
+
+    /// Push the reference parts of an assignment target; returns how many values were pushed.
+    fn prepare_target(&mut self, p: &Pattern) -> CResult<u8> {
+        match p {
+            Pattern::Target(t) => match &**t {
+                Expr::Member(o, _) => {
+                    self.expr(o)?;
+                    Ok(1)
+                }
+                Expr::Index(o, k) => {
+                    self.expr(o)?;
+                    self.expr(k)?;
+                    self.emit(Op::ToKey);
+                    Ok(2)
+                }
+                _ => unreachable!("parser validates targets"),
+            },
+            _ => Ok(0),
+        }
+    }
+
+    /// [prepared.., v] -> []: complete a binding started by prepare_target.
+    fn finish_target(&mut self, p: &Pattern, mode: BindMode) -> CResult<()> {
+        match p {
+            Pattern::Target(t) => {
+                match &**t {
+                    Expr::Member(_, name) => {
+                        let k = self.konst(name);
+                        self.emit(Op::SetProp(k));
+                    }
+                    _ => {
+                        self.emit(Op::SetIndex);
+                    }
+                }
+                self.emit(Op::Pop);
+                Ok(())
+            }
+            p => self.bind(p, mode),
+        }
+    }
+
+    /// [v] -> []: bind a value to a pattern (BindingInitialization / DestructuringAssignment).
+    fn bind(&mut self, p: &Pattern, mode: BindMode) -> CResult<()> {
+        match p {
+            Pattern::Ident(n) => match mode {
+                BindMode::Init => self.init_var(n)?,
+                _ => {
+                    self.set_var(n)?;
+                    self.emit(Op::Pop);
+                }
+            },
+            Pattern::Target(t) => {
+                match &**t {
+                    Expr::Member(o, name) => {
+                        self.expr(o)?;
+                        let k = self.konst(name);
+                        self.emit(Op::SetPropRev(k));
+                    }
+                    Expr::Index(o, k) => {
+                        self.expr(o)?;
+                        self.expr(k)?;
+                        self.emit(Op::ToKey);
+                        self.emit(Op::SetIndexRev);
+                    }
+                    _ => unreachable!("parser validates targets"),
+                }
+                self.emit(Op::Pop);
+            }
+            Pattern::Array { elems, rest } => {
+                self.emit(Op::GetIter);
+                let enter = self.emit(Op::EnterTry(0));
+                for e in elems {
+                    match e {
+                        None => {
+                            self.emit(Op::Dup);
+                            self.emit(Op::IterNextValue);
+                            self.emit(Op::Pop);
+                        }
+                        Some((p, d)) => {
+                            let n = self.prepare_target(p)?;
+                            self.emit(Op::Pick(n));
+                            self.emit(Op::IterNextValue);
+                            self.default_value(d, Some(p))?;
+                            self.finish_target(p, mode)?;
+                        }
+                    }
+                }
+                if let Some(r) = rest {
+                    let n = self.prepare_target(r)?;
+                    self.emit(Op::Pick(n));
+                    self.emit(Op::IterRest);
+                    self.finish_target(r, mode)?;
+                }
+                self.emit(Op::LeaveTry);
+                self.emit(Op::IterClose);
+                let j = self.emit(Op::Jump(0));
+                let h = self.here();
+                self.patch(enter, h);
+                self.emit(Op::IterCloseThrow);
+                let end = self.here();
+                self.patch(j, end);
+            }
+            Pattern::Object { props, rest } => {
+                self.emit(Op::RequireObjCoercible);
+                let holder = rest.is_some();
+                if holder {
+                    self.emit(Op::PatHolder);
+                }
+                for (key, p, d) in props {
+                    let computed = match key {
+                        PropKey::Computed(k) => {
+                            self.expr(k)?;
+                            self.emit(Op::ToKey);
+                            true
+                        }
+                        PropKey::Named(_) => false,
+                    };
+                    let n = self.prepare_target(p)?;
+                    let below = n + computed as u8;
+                    self.emit(Op::Pick(below));
+                    match key {
+                        PropKey::Named(k) => {
+                            let k = self.konst16(k.clone());
+                            if holder {
+                                self.emit(Op::Const(k));
+                                self.emit(Op::PatGet);
+                            } else {
+                                self.emit(Op::GetProp(k));
+                            }
+                        }
+                        PropKey::Computed(_) => {
+                            self.emit(Op::Pick(n + 1));
+                            self.emit(if holder { Op::PatGet } else { Op::GetIndex });
+                        }
+                    }
+                    self.default_value(d, Some(p))?;
+                    self.finish_target(p, mode)?;
+                    if computed {
+                        self.emit(Op::Pop);
+                    }
+                }
+                if let Some(r) = rest {
+                    let n = self.prepare_target(r)?;
+                    self.emit(Op::Pick(n));
+                    self.emit(Op::ObjRest);
+                    self.finish_target(r, mode)?;
+                }
+                self.emit(Op::Pop);
+            }
+        }
+        Ok(())
+    }
+
+    /// Finally body run while the exception being rethrown sits on the operand stack: an
+    /// abrupt exit from the finally (break/continue/return) must drop it.
+    fn finally_with_pending_throw(&mut self, f: &[Stmt]) -> CResult<()> {
+        self.f().unwind.push(Unwind::PopValue);
+        let r = self.block_stmts(f);
+        self.f().unwind.pop();
+        r
     }
 
     fn try_stmt(
         &mut self,
         block: &[Stmt],
-        param: &Option<String>,
+        param: &Option<Pattern>,
         handler: &Option<Vec<Stmt>>,
         fin: &Option<Vec<Stmt>>,
     ) -> CResult<()> {
@@ -897,8 +1351,13 @@ impl Compiler {
                 };
                 match param {
                     Some(p) => {
-                        self.push_block_scope(vec![(p.clone(), Kind::Let)]);
-                        self.emit(Op::InitEnv(0, 0));
+                        let names = p
+                            .bound_names()
+                            .into_iter()
+                            .map(|n| (n, Kind::Let))
+                            .collect();
+                        self.push_block_scope(names);
+                        self.bind(p, BindMode::Init)?;
                         self.block_stmts(h)?;
                         self.pop_block_scope();
                     }
@@ -917,14 +1376,14 @@ impl Compiler {
                     let h = self.here();
                     self.patch(e, h);
                     if let Some(f) = fin {
-                        self.block_stmts(f)?;
+                        self.finally_with_pending_throw(f)?;
                     }
                     self.emit(Op::Throw);
                 }
             }
             None => {
                 if let Some(f) = fin {
-                    self.block_stmts(f)?;
+                    self.finally_with_pending_throw(f)?;
                 }
                 self.emit(Op::Throw);
             }
@@ -969,7 +1428,10 @@ impl Compiler {
             Expr::This => {
                 self.emit(Op::This);
             }
-            Expr::Array(xs) => {
+            Expr::Array(xs, _) if xs.iter().any(|x| matches!(x, Some(Expr::Spread(_)))) => {
+                self.spread_list(xs.iter().map(|x| x.as_ref()))?;
+            }
+            Expr::Array(xs, _) => {
                 for x in xs {
                     match x {
                         Some(x) => self.expr(x)?,
@@ -984,9 +1446,20 @@ impl Compiler {
                 self.emit(Op::Object);
                 for p in ps {
                     let getter = p.kind == PropKind::Get;
+                    if p.kind == PropKind::Spread {
+                        self.expr(&p.value)?;
+                        self.emit(Op::CopyDataProps);
+                        continue;
+                    }
                     match (&p.key, p.kind) {
                         (PropKey::Named(k), PropKind::Init) => {
-                            self.expr(&p.value)?;
+                            match &p.value {
+                                Expr::Function(f) if f.name.is_none() => {
+                                    let n = String::from_utf16_lossy(k);
+                                    self.named_expr(&p.value, &Pattern::Ident(n))?
+                                }
+                                v => self.expr(v)?,
+                            }
                             let k = self.konst16(k.clone());
                             self.emit(Op::DefineField(k));
                         }
@@ -1165,18 +1638,36 @@ impl Compiler {
                         self.emit(Op::Undef);
                     }
                 }
-                for a in args {
-                    self.expr(a)?;
+                if args.iter().any(|a| matches!(a, Expr::Spread(_))) {
+                    self.spread_list(args.iter().map(Some))?;
+                    self.emit(Op::CallArray(desc));
+                } else {
+                    for a in args {
+                        self.expr(a)?;
+                    }
+                    self.emit(Op::Call(args.len() as u16, desc));
                 }
-                self.emit(Op::Call(args.len() as u16, desc));
             }
             Expr::New(f, args) => {
                 let desc = self.konst(&describe(f));
                 self.expr(f)?;
-                for a in args {
-                    self.expr(a)?;
+                if args.iter().any(|a| matches!(a, Expr::Spread(_))) {
+                    self.spread_list(args.iter().map(Some))?;
+                    self.emit(Op::NewArray(desc));
+                } else {
+                    for a in args {
+                        self.expr(a)?;
+                    }
+                    self.emit(Op::New(args.len() as u16, desc));
                 }
-                self.emit(Op::New(args.len() as u16, desc));
+            }
+            Expr::AssignPattern(p, v) => {
+                self.expr(v)?;
+                self.emit(Op::Dup);
+                self.bind(p, BindMode::Assign)?;
+            }
+            Expr::Spread(_) | Expr::CoverInit(..) => {
+                unreachable!("parser only produces these inside literals/arguments")
             }
             Expr::Member(o, p) => {
                 self.expr(o)?;
@@ -1200,6 +1691,27 @@ impl Compiler {
         Ok(())
     }
 
+    /// Build an Array from elements that may include spreads and holes.
+    fn spread_list<'a>(&mut self, xs: impl Iterator<Item = Option<&'a Expr>>) -> CResult<()> {
+        self.emit(Op::Array(0));
+        for x in xs {
+            match x {
+                None => {
+                    self.emit(Op::ArrayHole);
+                }
+                Some(Expr::Spread(e)) => {
+                    self.expr(e)?;
+                    self.emit(Op::ArraySpread);
+                }
+                Some(e) => {
+                    self.expr(e)?;
+                    self.emit(Op::ArrayPush);
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn assign(&mut self, op: &str, t: &Expr, v: &Expr) -> CResult<()> {
         let logical = matches!(op, "&&=" | "||=" | "??=");
         let bin = if op == "=" || logical {
@@ -1217,7 +1729,7 @@ impl Compiler {
         match t {
             Expr::Ident(n) => {
                 if op == "=" {
-                    self.expr(v)?;
+                    self.named_expr(v, &Pattern::Ident(n.clone()))?;
                     self.set_var(n)?;
                 } else if logical {
                     self.get_var(n)?;
@@ -1310,5 +1822,19 @@ fn bin_of(op: &str) -> Bin {
         ">=" => Bin::Ge,
         "instanceof" => Bin::InstanceOf,
         _ => Bin::In,
+    }
+}
+
+/// Human-readable bytecode listing (debugging aid for `aeris-js --disasm`).
+pub fn disassemble(f: &FuncCode, out: &mut dyn FnMut(String)) {
+    out(format!(
+        "function {:?} (params {}, slots {})",
+        f.name, f.nparams, f.nslots
+    ));
+    for (i, op) in f.code.ops.iter().enumerate() {
+        out(format!("  {i:4} {op:?}"));
+    }
+    for g in &f.code.functions {
+        disassemble(g, out);
     }
 }
