@@ -299,6 +299,12 @@ fn wall_clock_budget_terminates() {
 
 #[test]
 fn strict_scripts_hoist_global_functions() {
-    assert_eq!(run("'use strict'; console.log(f()); function f() { return 'ok' }"), "ok");
-    assert_eq!(run("'use strict'; try { undeclared = 1 } catch (e) { console.log(e.name) }"), "ReferenceError");
+    assert_eq!(
+        run("'use strict'; console.log(f()); function f() { return 'ok' }"),
+        "ok"
+    );
+    assert_eq!(
+        run("'use strict'; try { undeclared = 1 } catch (e) { console.log(e.name) }"),
+        "ReferenceError"
+    );
 }

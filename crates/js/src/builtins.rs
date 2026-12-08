@@ -272,12 +272,12 @@ pub fn install(vm: &mut Vm) {
             let n = vm.get(&t, &key("name"))?;
             let m = vm.get(&t, &key("message"))?;
             let n = if matches!(n, Value::Undefined) {
-                key("Error")
+                jstr("Error")
             } else {
                 vm.to_string(&n)?
             };
             let m = if matches!(m, Value::Undefined) {
-                key("")
+                jstr("")
             } else {
                 vm.to_string(&m)?
             };
@@ -541,7 +541,7 @@ fn list_from_keys(vm: &mut Vm, v: &Value, mode: u8) -> Result<Value, Abrupt> {
         let val = if mode == 0 {
             Value::Undefined
         } else {
-            vm.get(&Value::Obj(o), &k)?
+            vm.get(&Value::Obj(o), &PKey::S(k.clone()))?
         };
         out.push(match mode {
             0 => Value::Str(k),
@@ -583,7 +583,7 @@ fn object_define_property(vm: &mut Vm, _t: Value, a: &[Value]) -> Result<Value, 
         throw!(vm, TypeError, "Property description must be an object");
     }
     if matches!(vm.heap.get(o).kind, Kind::Array(_))
-        && (array_index(&k).is_some() || *k == *key("length"))
+        && (k.as_str().is_some_and(|s| array_index(s).is_some()) || k.is_str(LENGTH))
     {
         throw!(
             vm,
@@ -608,12 +608,7 @@ fn object_define_property(vm: &mut Vm, _t: Value, a: &[Value]) -> Result<Value, 
     }
     let existing = vm.heap.get(o).props.flags(&k);
     if existing.is_some_and(|f| f & CONFIGURABLE == 0) {
-        throw!(
-            vm,
-            TypeError,
-            "Cannot redefine property: {}",
-            rust_string(&k)
-        );
+        throw!(vm, TypeError, "Cannot redefine property: {}", k.display());
     }
     let old = existing.unwrap_or(0);
     let bit = |v: &Option<Value>, b: u8, vm: &Vm| match v {
@@ -672,7 +667,7 @@ fn object_get_own_property_descriptor(
                 .unwrap_or(Value::Undefined),
             f,
         ),
-        None if is_array && *k == *key("length") => (vm.get(&Value::Obj(o), &k)?, WRITABLE),
+        None if is_array && k.is_str(LENGTH) => (vm.get(&Value::Obj(o), &k)?, WRITABLE),
         None if is_array && vm.has_own(o, &k) => (vm.get(&Value::Obj(o), &k)?, DEFAULT_FLAGS),
         None => return Ok(Value::Undefined),
     };
@@ -700,27 +695,33 @@ fn object_assign(vm: &mut Vm, _t: Value, a: &[Value]) -> Result<Value, Abrupt> {
     for src in a.iter().skip(1) {
         let Value::Obj(s) = src else { continue };
         for k in vm.own_keys(*s) {
-            let v = vm.get(src, &k)?;
-            vm.set(&Value::Obj(target), k, v)?;
+            let v = vm.get(src, &PKey::S(k.clone()))?;
+            vm.set_strict(&Value::Obj(target), PKey::S(k), v)?;
         }
     }
     Ok(Value::Obj(target))
 }
 
+/// Object.prototype.toString (20.1.3.6), including @@toStringTag.
 fn object_to_string(vm: &mut Vm, t: Value, _a: &[Value]) -> Result<Value, Abrupt> {
-    let tag = match &t {
-        Value::Undefined => "Undefined",
-        Value::Null => "Null",
-        Value::Bool(_) => "Boolean",
-        Value::Num(_) => "Number",
-        Value::Str(_) => "String",
-        Value::Obj(o) => match vm.heap.get(*o).kind {
-            Kind::Array(_) => "Array",
-            Kind::Closure(_) | Kind::Native { .. } | Kind::Bound { .. } => "Function",
-            Kind::Error => "Error",
-            _ => "Object",
-        },
-        Value::Empty => "Undefined",
+    let o = match &t {
+        Value::Undefined | Value::Empty => return Ok(js("[object Undefined]")),
+        Value::Null => return Ok(js("[object Null]")),
+        v => vm.to_object(v)?,
+    };
+    let builtin = match &vm.heap.get(o).kind {
+        Kind::Array(_) => "Array",
+        Kind::Closure(_) | Kind::Native { .. } | Kind::Bound { .. } => "Function",
+        Kind::Error => "Error",
+        Kind::Primitive(Value::Bool(_)) => "Boolean",
+        Kind::Primitive(Value::Num(_)) => "Number",
+        Kind::Primitive(Value::Str(_)) => "String",
+        _ => "Object",
+    };
+    let tag = vm.get(&Value::Obj(o), &PKey::Y(vm.wks.to_string_tag.clone()))?;
+    let tag = match tag {
+        Value::Str(s) => rust_string(&s),
+        _ => builtin.to_string(),
     };
     Ok(js(&format!("[object {tag}]")))
 }
@@ -1006,7 +1007,7 @@ fn install_array_proto(vm: &mut Vm, ap: ObjRef) {
         |vm, t, a| {
             let o = this_array(vm, &t, "join")?;
             let sep = match arg(a, 0) {
-                Value::Undefined => key(","),
+                Value::Undefined => jstr(","),
                 s => vm.to_string(&s)?,
             };
             join(vm, o, &sep)
@@ -1018,7 +1019,7 @@ fn install_array_proto(vm: &mut Vm, ap: ObjRef) {
         "toString",
         |vm, t, _| {
             let o = this_array(vm, &t, "toString")?;
-            join(vm, o, &key(","))
+            join(vm, o, &jstr(","))
         },
         0,
     );
@@ -1744,7 +1745,7 @@ fn pad(vm: &mut Vm, t: Value, a: &[Value], start: bool) -> Result<Value, Abrupt>
         throw!(vm, RangeError, "Invalid string length");
     }
     let fill = match arg(a, 1) {
-        Value::Undefined => key(" "),
+        Value::Undefined => jstr(" "),
         v => vm.to_string(&v)?,
     };
     if target <= s.len() || fill.is_empty() {
@@ -1776,7 +1777,7 @@ fn replace(vm: &mut Vm, t: Value, a: &[Value], all: bool) -> Result<Value, Abrup
     let pat = vm.to_string(&pat)?;
     let rep = arg(a, 1);
     let func = vm.is_callable(&rep);
-    let rep_s = if func { key("") } else { vm.to_string(&rep)? };
+    let rep_s = if func { jstr("") } else { vm.to_string(&rep)? };
     if !func && rep_s.contains(&36) {
         throw!(
             vm,
@@ -2307,7 +2308,7 @@ fn json_ser(
             "null".into()
         }),
         Value::Str(s) => json_quote(s, out),
-        Value::Undefined | Value::Empty => return Ok(false),
+        Value::Undefined | Value::Empty | Value::Sym(_) => return Ok(false),
         Value::Obj(o) => {
             if vm.is_callable(&v) {
                 return Ok(false);
@@ -2347,7 +2348,7 @@ fn json_ser(
                     }
                 } else {
                     for k in vm.own_keys(*o) {
-                        let pv = vm.get(&v, &k)?;
+                        let pv = vm.get(&v, &PKey::S(k.clone()))?;
                         let mut piece = String::new();
                         if json_ser(vm, &pv, &mut piece, gap, &inner, stack)? {
                             if !first {
@@ -2431,7 +2432,10 @@ fn json_value(vm: &mut Vm, p: &mut JsonP, depth: usize) -> Result<Value, Abrupt>
                     p.i += 1;
                     p.ws();
                     let v = json_value(vm, p, depth + 1)?;
-                    vm.heap.get_mut(o).props.set(k.into(), v, DEFAULT_FLAGS);
+                    vm.heap
+                        .get_mut(o)
+                        .props
+                        .set(PKey::S(k.into()), v, DEFAULT_FLAGS);
                     p.ws();
                     match p.peek() {
                         Some(44) => p.i += 1,
@@ -2592,6 +2596,13 @@ fn json_string(vm: &mut Vm, p: &mut JsonP) -> Result<JsStr, Abrupt> {
 
 pub fn inspect(vm: &mut Vm, v: &Value, depth: usize, top: bool, seen: &mut Vec<ObjRef>) -> String {
     match v {
+        Value::Sym(y) => format!(
+            "Symbol({})",
+            y.0.description
+                .as_deref()
+                .map(rust_string)
+                .unwrap_or_default()
+        ),
         Value::Str(s) if top => rust_string(s),
         Value::Str(s) => format!("'{}'", rust_string(s)),
         Value::Num(n) if *n == 0.0 && n.is_sign_negative() => "-0".into(),
@@ -2663,7 +2674,7 @@ pub fn inspect(vm: &mut Vm, v: &Value, depth: usize, top: bool, seen: &mut Vec<O
                 if is_arr && array_index(&k).is_some() {
                     continue;
                 }
-                let pv = vm.get(v, &k).unwrap_or(Value::Undefined);
+                let pv = vm.get(v, &PKey::S(k.clone())).unwrap_or(Value::Undefined);
                 let ks = rust_string(&k);
                 let simple = ks
                     .chars()
