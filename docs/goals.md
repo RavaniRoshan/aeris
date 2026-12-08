@@ -16,7 +16,11 @@ Status values: DONE (evidence in logs), IN-PROGRESS, TODO, BLOCKED(reason). "Lau
 | G-M2d | System fonts, shaping, CPU raster, PNG CLI | M2 | DONE (Linux) |
 | G-M2e | Native desktop window showing a fixture | M0/M2 | DONE (Linux X11 only, ADR 0004) |
 | G-M2f | WPT reftests with denominator | M2 | BLOCKED (network) |
-| G-M3 | JS lexer/parser/bytecode/VM/GC + Test262 | M3 | TODO |
+| G-M3a | JS lexer + parser (declared subset) | M3 | DONE (subset) |
+| G-M3b | Bytecode compiler, interpreter, precise GC | M3 | DONE (subset) |
+| G-M3c | Builtins subset + standalone shell | M3 | DONE (subset) |
+| G-M3d | Test262 harness with published denominator | M3 | BLOCKED (network) |
+| G-M3e | Classes, destructuring, spread, iterators, generators, Promise/jobs, RegExp, Symbol, Map/Set | M3/M10 | TODO |
 | G-M4 | Processes, IPC, sandbox per OS | M4 | TODO |
 | G-M5 | Web bindings, event loop | M5 | TODO |
 | G-M6 | Network, TLS, security policy, online gate | M6 | TODO (online stays disabled) |

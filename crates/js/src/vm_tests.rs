@@ -1,0 +1,260 @@
+use crate::{run_script, Limits, Outcome};
+
+/// Run and return console output lines joined by '\n', or the error. Every script is also run
+/// in GC stress mode (collection every 7 instructions) and must produce identical results.
+fn run(src: &str) -> String {
+    let normal = run_once(src, Limits::default());
+    let stress = run_once(
+        src,
+        Limits {
+            gc_interval: Some(7),
+            ..Limits::default()
+        },
+    );
+    assert_eq!(
+        normal, stress,
+        "GC stress mode changed the result of: {src}"
+    );
+    normal
+}
+
+fn run_once(src: &str, limits: Limits) -> String {
+    let r = run_script(src, limits);
+    match r.outcome {
+        Outcome::Normal => r.output.join("\n"),
+        Outcome::Threw(e) => format!("{}|THROW {e}", r.output.join("\n")),
+        Outcome::SyntaxError(e) => format!("SYNTAX {e}"),
+        Outcome::Unsupported(e) => format!("UNSUPPORTED {e}"),
+        Outcome::Terminated(e) => format!("TERMINATED {e}"),
+    }
+}
+
+#[test]
+fn arithmetic_and_coercion() {
+    assert_eq!(
+        run("console.log(1 + 2 * 3, 7 % 3, 2 ** 10, -7 / 2)"),
+        "7 1 1024 -3.5"
+    );
+    assert_eq!(
+        run("console.log('a' + 1, 1 + '2', '3' * '4', true + 1, null + 1, undefined + 1)"),
+        "a1 12 12 2 1 NaN"
+    );
+    assert_eq!(
+        run("console.log(0.1 + 0.2, 1 / 0, -1 / 0, 0 / 0)"),
+        "0.30000000000000004 Infinity -Infinity NaN"
+    );
+    assert_eq!(
+        run("console.log(5 & 3, 5 | 3, 5 ^ 3, ~5, 1 << 31, -1 >>> 0, -16 >> 2)"),
+        "1 7 6 -6 -2147483648 4294967295 -4"
+    );
+    assert_eq!(
+        run("console.log(' 12 ' * 1, '0x1f' - 0, '' - 0, 'abc' - 0, '1e3' * 1)"),
+        "12 31 0 NaN 1000"
+    );
+}
+
+#[test]
+fn equality_and_comparison() {
+    assert_eq!(
+        run("console.log(1 == '1', 1 === '1', null == undefined, null === undefined, NaN == NaN, 'b' > 'a', '10' < '9', 10 < 9, '10' < 9)"),
+        "true false true false false true true false false"
+    );
+    assert_eq!(run("var o = {}; console.log(o == o, o === {}, typeof o, typeof 1, typeof 'x', typeof undefined, typeof null, typeof function(){}, typeof nope)"), "true false object number string undefined object function undefined");
+}
+
+#[test]
+fn variables_scoping_and_tdz() {
+    assert_eq!(
+        run("let a = 1; { let a = 2; console.log(a) } console.log(a)"),
+        "2\n1"
+    );
+    assert_eq!(
+        run("console.log(v); var v = 3; console.log(v)"),
+        "undefined\n3"
+    );
+    assert_eq!(
+        run("try { x; let x = 1 } catch (e) { console.log(e.name + ': ' + e.message) }"),
+        "ReferenceError: Cannot access 'x' before initialization"
+    );
+    assert_eq!(
+        run("const c = 1; try { c = 2 } catch (e) { console.log(e.name) } console.log(c)"),
+        "TypeError\n1"
+    );
+    assert_eq!(
+        run("try { undefinedVar } catch (e) { console.log(e.message) }"),
+        "undefinedVar is not defined"
+    );
+}
+
+#[test]
+fn functions_closures_recursion() {
+    assert_eq!(
+        run("function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2) } console.log(fib(20))"),
+        "6765"
+    );
+    assert_eq!(run("function counter() { let c = 0; return () => ++c } const f = counter(); f(); f(); console.log(f())"), "3");
+    assert_eq!(run("var fs = []; for (let i = 0; i < 3; i++) fs.push(() => i); console.log(fs[0](), fs[1](), fs[2]())"), "0 1 2");
+    assert_eq!(
+        run("function d(a, b = a * 2) { return a + b } console.log(d(1), d(1, 5), d())"),
+        "3 6 NaN"
+    );
+    assert_eq!(
+        run("console.log(hoisted()); function hoisted() { return 'ok' }"),
+        "ok"
+    );
+}
+
+#[test]
+fn objects_and_this() {
+    assert_eq!(run("const o = { x: 1, get2() { return this.x + 1 }, ['k' + 1]: 5 }; console.log(o.get2(), o.k1, o['x'], o.missing)"), "2 5 1 undefined");
+    assert_eq!(run("const o = {a: 1}; o.b = 2; delete o.a; console.log(Object.keys(o).join(','), 'b' in o, 'a' in o, o.hasOwnProperty('b'))"), "b true false true");
+    assert_eq!(run("function P(n) { this.n = n } P.prototype.hi = function () { return 'hi ' + this.n }; const p = new P('x'); console.log(p.hi(), p instanceof P, p.constructor === P)"), "hi x true true");
+    assert_eq!(
+        run("const o = {2: 'b', a: 'x', 1: 'a'}; console.log(Object.keys(o).join())"),
+        "1,2,a"
+    );
+    assert_eq!(
+        run("const o = { f: function () { return () => this.v }, v: 7 }; console.log(o.f()())"),
+        "7"
+    );
+}
+
+#[test]
+fn arrays() {
+    assert_eq!(run("const a = [1, 2, 3]; a.push(4); console.log(a.length, a.join('-'), a.indexOf(3), a.pop(), a.length)"), "4 1-2-3-4 2 4 3");
+    assert_eq!(
+        run("console.log([1, 2, 3].map(x => x * 2).filter(x => x > 2).join())"),
+        "4,6"
+    );
+    assert_eq!(
+        run("console.log([1, 2, 3, 4].reduce((s, x) => s + x, 0), [3, 1, 2].slice(1).join())"),
+        "10 1,2"
+    );
+    assert_eq!(run("const a = []; a[3] = 'x'; console.log(a.length, a[0], String(a)); a.length = 1; console.log(a.length)"), "4 undefined ,,,x\n1");
+    assert_eq!(run("let s = 0; [1, 2, 3].forEach(function (x) { s += x }); console.log(s, Array.isArray([]), Array.isArray({}))"), "6 true false");
+}
+
+#[test]
+fn strings() {
+    assert_eq!(run("const s = 'Hello'; console.log(s.length, s[1], s.charCodeAt(0), s.toUpperCase(), s.slice(1, 3), s.indexOf('l'), s.split('l').join('|'))"), "5 e 72 HELLO el 2 He||o");
+    assert_eq!(
+        run("console.log('\\u{1F600}'.length, '\\uD83D'.length, `a${1 + 1}b`, 'x'.concat('y', 1))"),
+        "2 1 a2b xy1"
+    );
+    assert_eq!(run("console.log(String(123), String(null), String([1, [2, 3]]), String({}), 'abc'.substring(2, 0))"), "123 null 1,2,3 [object Object] ab");
+}
+
+#[test]
+fn control_flow_and_exceptions() {
+    assert_eq!(run("let s = ''; for (let i = 0; i < 5; i++) { if (i === 1) continue; if (i === 4) break; s += i } console.log(s)"), "023");
+    assert_eq!(
+        run("let i = 0; do { i++ } while (i < 3); while (i < 10) { i += 2 } console.log(i)"),
+        "11"
+    );
+    assert_eq!(run("function f(x) { switch (x) { case 1: return 'one'; case 2: case 3: return 'two-three'; default: return 'other' } } console.log(f(1), f(3), f(9))"), "one two-three other");
+    assert_eq!(run("function f() { try { return 'try' } finally { console.log('finally') } } console.log(f())"), "finally\ntry");
+    assert_eq!(
+        run("try { null.x } catch (e) { console.log(e instanceof TypeError, e.message) }"),
+        "true Cannot read properties of null (reading 'x')"
+    );
+    assert_eq!(run("try { throw {code: 42} } catch (e) { console.log(e.code) } finally { console.log('f') }"), "42\nf");
+    assert_eq!(run("for (let i = 0; i < 3; i++) { try { if (i == 1) break } finally { console.log('fin', i) } }"), "fin 0\nfin 1");
+    assert_eq!(run("throw new RangeError('bad')"), "|THROW RangeError: bad");
+    assert_eq!(
+        run("(function () { 'x'() })()"),
+        "|THROW TypeError: \"x\" is not a function"
+    );
+}
+
+#[test]
+fn builtins_math_json_number() {
+    assert_eq!(run("console.log(Math.max(1, 5, 3), Math.min(), Math.floor(-1.5), Math.abs(-2), Math.sqrt(16), Math.PI > 3)"), "5 Infinity -2 2 4 true");
+    assert_eq!(run("console.log(parseInt('42px'), parseInt('ff', 16), parseFloat('3.5e1x'), isNaN('x'), Number('12'), Number(''), (255).toString(16), (3.14159).toFixed(2))"), "42 255 35 true 12 0 ff 3.14");
+    assert_eq!(
+        run("console.log(JSON.stringify({a: [1, 'x', true, null], b: {c: undefined}}))"),
+        "{\"a\":[1,\"x\",true,null],\"b\":{}}"
+    );
+    let r = run("const r = Math.random(); console.log(r >= 0 && r < 1)");
+    assert_eq!(r, "true");
+}
+
+#[test]
+fn gc_collects_garbage_and_keeps_live_objects() {
+    let src = "let keep = {v: 'alive'}; for (let i = 0; i < 200000; i++) { let t = {i: i, next: {i: i}}; } console.log(keep.v, gcStats().collections > 0)";
+    let r = run_script(src, Limits::default());
+    assert_eq!(r.output.join("\n"), "alive true");
+    assert!(r.stats.collections > 0);
+    assert!(
+        r.stats.peak_objects < 100_000,
+        "peak {}",
+        r.stats.peak_objects
+    );
+    // Cycles are collected.
+    let r = run_script("for (let i = 0; i < 100000; i++) { let a = {}; let b = {a: a}; a.b = b } console.log('ok')", Limits::default());
+    assert_eq!(r.output, vec!["ok"]);
+    assert!(r.stats.peak_objects < 100_000);
+}
+
+#[test]
+fn resource_limits_terminate() {
+    let l = Limits {
+        max_steps: 100_000,
+        ..Limits::default()
+    };
+    assert_eq!(
+        run_script("while (true) {}", l).outcome,
+        Outcome::Terminated("execution budget exhausted".into())
+    );
+    let l = Limits {
+        max_heap_objects: 10_000,
+        ..Limits::default()
+    };
+    assert_eq!(
+        run_script("const a = []; while (true) a.push({})", l).outcome,
+        Outcome::Terminated("heap limit exceeded".into())
+    );
+    assert_eq!(
+        run("function r() { return r() } r()"),
+        "|THROW RangeError: Maximum call stack size exceeded"
+    );
+}
+
+#[test]
+fn unsupported_reports() {
+    assert_eq!(run("class A {}"), "UNSUPPORTED class declarations");
+    assert_eq!(
+        run("function f() { return arguments.length } f()"),
+        "UNSUPPORTED arguments object"
+    );
+    assert_eq!(
+        run("let x = 1 +"),
+        "SYNTAX unexpected end of input (line 1)"
+    );
+}
+
+#[test]
+fn gc_safety_in_native_callbacks() {
+    assert_eq!(
+        run("const a = []; for (let i = 0; i < 300; i++) a.push({i}); const b = a.map(o => { for (let j = 0; j < 5; j++) ({x: [j]}); a[o.i] = null; return o.i }); console.log(b.length, b[299], a[5])"),
+        "300 299 null"
+    );
+    assert_eq!(run("const s = [5, 3, 9, 1, 7].map(n => ({n})).sort((x, y) => { ({}); return x.n - y.n }).map(o => o.n).join(); console.log(s)"), "1,3,5,7,9");
+    assert_eq!(run("try { [1, 2, 3].forEach(x => { if (x == 2) throw new Error('stop ' + x) }) } catch (e) { console.log(e.message) }"), "stop 2");
+    assert_eq!(run("const r = [1, 2, 3, 4].reduce((acc, x) => { acc.push({x}); return acc }, []); console.log(r.length, r[3].x)"), "4 4");
+    assert_eq!(run("const o = JSON.parse('{\"a\": [1, {\"b\": \"c\"}], \"d\": null}'); console.log(JSON.stringify(o), JSON.stringify([1, [2]], null, 2).length)"), "{\"a\":[1,{\"b\":\"c\"}],\"d\":null} 22");
+    assert_eq!(run("function mk(n) { return n ? {n, next: mk(n - 1)} : null } let l = mk(50); let c = 0; while (l) { c += l.n; l = l.next } console.log(c)"), "1275");
+}
+
+#[test]
+fn errors_and_misc_semantics() {
+    assert_eq!(run("console.log(new Error('x') instanceof Error, Error('y').message, String(new TypeError('t')), new RangeError() instanceof Error)"), "true y TypeError: t true");
+    assert_eq!(run("const f = function fact(n) { return n <= 1 ? 1 : n * fact(n - 1) }; console.log(f(5), typeof fact)"), "120 undefined");
+    assert_eq!(run("const b = function () { return this.v }.bind({v: 3}); console.log(b(), Math.max.apply(null, [1, 9, 2]), [].concat([1], 2, [3, 4]).length)"), "3 9 4");
+    assert_eq!(run("let x = 0; x ||= 5; let y = 1; y &&= 7; let z = null; z ??= 'd'; const o = {}; o.p ??= 1; o.p ??= 2; console.log(x, y, z, o.p)"), "5 7 d 1");
+    assert_eq!(
+        run("console.log([1, [2, [3]]], {a: {b: {c: {d: 1}}}}, [ , 1], 'q')"),
+        "[ 1, [ 2, [ 3 ] ] ] { a: { b: { c: [Object] } } } [ <1 empty item>, 1 ] q"
+    );
+    assert_eq!(run("console.log((0.5).toFixed(0), (1.005).toFixed(2), (-1.5).toFixed(0), (1e21).toFixed(2), Math.round(-2.5), Math.round(2.5))"), "1 1.00 -2 1e+21 -2 3");
+    assert_eq!(run("label: for (;;) {}"), "UNSUPPORTED labeled statements");
+}

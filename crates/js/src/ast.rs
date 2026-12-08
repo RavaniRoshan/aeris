@@ -28,6 +28,8 @@ pub struct Function {
     pub body: Vec<Stmt>,
     pub arrow: bool,
     pub strict: bool,
+    /// Named function expressions bind their own name inside the body.
+    pub binds_self: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

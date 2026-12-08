@@ -15,6 +15,7 @@ run fmt-check cargo fmt --all -- --check
 run clippy cargo clippy --offline --workspace --all-targets -- -D warnings
 run tests cargo test --offline --workspace
 run deny-engines tools/check-deps.sh
+run js-shell sh -c "cargo run --offline -q -p aeris-js-shell -- tests/js/bench-objects.js | grep -q '89999700000 3000 true'"
 run render cargo run --offline -q -p aeris-headless -- render tests/fixtures/m2-render.html artifacts/m2-render.png
 if [ -n "${DISPLAY:-}" ]; then
   run desktop-smoke timeout 60 cargo run --offline -q -p aeris-desktop -- --smoke tests/fixtures/m2-render.html

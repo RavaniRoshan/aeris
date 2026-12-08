@@ -636,10 +636,11 @@ impl Parser {
         } else {
             return self.err("function declaration requires a name");
         };
-        self.method_rest(name)
+        let binds_self = expr && name.is_some();
+        self.method_rest(name, binds_self)
     }
 
-    fn method_rest(&mut self, name: Option<String>) -> PResult<Rc<Function>> {
+    fn method_rest(&mut self, name: Option<String>, binds_self: bool) -> PResult<Rc<Function>> {
         let params = self.params()?;
         let (body, strict) = self.function_body(&params)?;
         Ok(Rc::new(Function {
@@ -648,6 +649,7 @@ impl Parser {
             body,
             arrow: false,
             strict,
+            binds_self,
         }))
     }
 
@@ -703,6 +705,7 @@ impl Parser {
             body,
             arrow: true,
             strict,
+            binds_self: false,
         })))
     }
 
@@ -1148,7 +1151,7 @@ impl Parser {
                     PropKey::Named(k) => Some(String::from_utf16_lossy(k)),
                     _ => None,
                 };
-                Expr::Function(self.method_rest(name)?)
+                Expr::Function(self.method_rest(name, false)?)
             } else if let Some(id) = ident.filter(|i| !RESERVED.contains(&i.as_str())) {
                 if self.is("=") {
                     return Err(ParseError::Unsupported("destructuring patterns"));

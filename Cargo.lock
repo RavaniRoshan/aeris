@@ -53,6 +53,13 @@ name = "aeris-js"
 version = "0.0.1"
 
 [[package]]
+name = "aeris-js-shell"
+version = "0.0.1"
+dependencies = [
+ "aeris-js",
+]
+
+[[package]]
 name = "aeris-layout"
 version = "0.0.1"
 dependencies = [

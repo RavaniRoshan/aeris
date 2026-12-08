@@ -21,9 +21,10 @@ This is a local, offline prototype. It is **not** a browser for real websites an
 | aeris-layout | 11 | 11 pass |
 | aeris-text | 2 | 2 pass (needs at least one system font; fails, not skips, without one) |
 | aeris-raster | 2 | 2 pass |
-| **total** | **53** | **53 pass, 0 fail, 0 ignored** |
+| aeris-js | 23 | 23 pass (every VM test also re-run in GC stress mode: collection every 7 instructions, identical output required) |
+| **total** | **76** | **76 pass, 0 fail, 0 ignored** |
 
-Upstream suites: html5lib 0/N, WPT 0/N, Test262 0/N (not run). **No conformance or compatibility claim is made.**
+Upstream suites: html5lib 0/N, WPT 0/N, Test262 0/N (not run; network blocked). **No conformance or compatibility claim is made.**
 
 ## Supported (subset; see per-crate docs)
 **aeris-html tokenizer** (`crates/html`): data, tag open/name, attributes (quoted/unquoted, lowercased names, duplicates dropped), end tags, comments (`<!-->`, `--!>`), bogus comments, DOCTYPE name, named character references (full 2231-entry table, longest match, attribute legacy rule), numeric references (C1 remap, surrogates/out of range -> U+FFFD), RCDATA (title, textarea), RAWTEXT (style, xmp, iframe, noembed, noframes), script data with escaped/double-escaped states, plaintext, limits (input, tokens, token length), NUL -> U+FFFD.
@@ -40,6 +41,17 @@ Upstream suites: html5lib 0/N, WPT 0/N, Test262 0/N (not run). **No conformance 
 
 **aeris-raster** (`crates/raster`): tiny-skia CPU raster of rects and glyph outlines, PNG output, size limits (16384 px per side, 64 Mpx).
 
+**aeris-js** (`crates/js`, shell `apps/aeris-js`): independent ECMAScript engine, not connected to the browser (M5). No third-party JS engine.
+- Lexer: identifiers (Unicode letters, no escapes), decimal/hex/octal/binary numbers with separators, strings with all escapes (UTF-16, lone surrogates preserved), templates, comments, ASI line tracking.
+- Parser: var/let/const, functions (declarations, expressions, arrows, defaults), if/while/do-while/for(;;), switch, break/continue (unlabeled), return, throw, try/catch/finally (optional catch binding), object literals (shorthand, methods, computed keys), arrays with holes, templates, all binary/logical/assignment operators including `**`, `??`, logical assignment; early errors: redeclaration, const without initializer, break/continue/return placement, invalid assignment targets, `??` mixing; nesting depth limit 256.
+- Compiler: stack bytecode; static resolution of bindings to (env depth, slot); TDZ; per-iteration `for (let ...)` environments; inline `finally` on break/continue/return.
+- VM: interpreter loop without native recursion for JS->JS calls; precise non-moving mark/sweep GC with generational handles, safepoints at instruction boundaries; limits: step budget, heap object cap (uncatchable termination), call depth 2000 (RangeError), string length 2^28 (RangeError).
+- Builtins: Object (keys, values, entries, assign, create(proto), getPrototypeOf, setPrototypeOf; prototype hasOwnProperty/isPrototypeOf/toString/valueOf), Function.prototype call/apply/bind/toString, Error + Type/Range/Reference/SyntaxError, Array (isArray, of; push pop shift unshift slice splice concat join toString reverse indexOf lastIndexOf includes fill forEach map filter some every find findIndex reduce sort(stable)), String (fromCharCode; charAt charCodeAt codePointAt indexOf lastIndexOf includes startsWith endsWith slice substring toUpperCase toLowerCase trim trimStart trimEnd split(string) concat repeat padStart padEnd at replace/replaceAll(string patterns, function replacers)), Number (constants, isInteger, isSafeInteger, isFinite, isNaN; toString(radix), toFixed exact), Boolean, Math (all common functions, random = xorshift64*), JSON.stringify (indent, toJSON, cycle detection) and JSON.parse, parseInt, parseFloat, isNaN, isFinite, globalThis, console.log/info/warn/error/debug, gcStats (test hook).
+- Explicitly unsupported (SyntaxError-free `unsupported` outcome or TypeError with "unsupported:"): classes, generators, async/await, modules, destructuring, spread/rest, regular expressions, labels, for-in/for-of, optional chaining, tagged templates, getters/setters, `arguments`, `with`, BigInt, Symbol, Map/Set/WeakMap/WeakRef/FinalizationRegistry, Proxy/Reflect, typed arrays, Date, Intl, Promise and the job queue, `eval`/Function constructor, primitive wrapper objects, property descriptors API, Object.freeze, sparse arrays beyond 2^24, legacy octal, Annex B block-function hoisting, strict-mode-only restrictions beyond `this`/global assignment.
+- Known deviations: Number.prototype.toString(radix) fraction digits approximate; error objects have no stack; console.log formatting approximates Node/Chrome inspection; function `name` inference for anonymous functions not done.
+- Local micro-benchmarks (release, this machine only, not compared with other engines): fib(25) 0.10 s; 300k-object allocation loop 0.61 s (`logs/m3-bench-local.log`).
+- GC verification: stress mode plus mutation runs (removing closure-env marking or temp roots makes tests fail with stale-reference panics) in `logs/m3b-gc-mutation.log`.
+
 **aeris-platform / aeris-desktop** (`crates/platform`, `apps/aeris-desktop`): minimal safe-Rust X11 client (no auth cookies, 24-bit TrueColor only), window with title, scrolling (wheel, arrows, PgUp/PgDn, Home/End, Space), re-layout on resize, Esc/q/close to quit. Smoke: `aeris-desktop --smoke` reads the window back with GetImage; result 480000/480000 pixels match (`logs/m0-desktop-smoke.log`). No HiDPI, IME, clipboard, accessibility, Wayland, Windows or macOS.
 
 **aeris-headless** CLI: `tokens`, `dom`, `layout`, `render <file> <out.png>`; local files only, 16 MB input cap, unsupported features printed to stderr. Evidence: `logs/m2-render.log`, `artifacts/m2-render.png` (visually checked).
@@ -49,12 +61,12 @@ Upstream suites: html5lib 0/N, WPT 0/N, Test262 0/N (not run). **No conformance 
 - CSS: at-rules (@media, @import, @font-face, ...), pseudo-elements, functional pseudo-classes, attribute operators other than `=`, namespaces, custom properties, `font` shorthand, background images, external stylesheets (`<link rel=stylesheet>`).
 - Layout: floats, positioning, flex, grid, tables, inline-block (laid out as block, reported), list markers, replaced elements (img, video, canvas, iframe, form controls), inline box margins/borders/padding, percentage heights, min/max sizes, overflow/scrolling, transforms, bidi reordering, UAX #14 line breaking (spaces only), justify, vertical writing modes, non-solid border styles (painted solid, reported).
 - Paint: tree-order painting equals CSS 2.2 Appendix E only for non-overlapping normal flow; underline offset/thickness approximated.
-- Everything after M2: JavaScript, IPC, processes, sandbox, network, storage, governor, desktop UI.
+- Not started: JavaScript in the browser (bindings, event loop: M5), IPC, processes, sandbox (M4), network (M6), storage, resource governor (M9), browser UI (tabs, address bar: M7).
 
 ## Checks
 | Check | Result | Log |
 |---|---|---|
-| `cargo test --workspace` | 53/53 pass | logs/m2-tests.log |
+| `cargo test --workspace` | 76/76 pass | logs/acceptance-*/tests.log |
 | `cargo clippy --workspace --all-targets -D warnings` | pass | logs/m2-clippy.log |
 | `tools/check-deps.sh` (ADR 0001 denylist) | clean | console |
 | render fixture | 800x600 PNG | logs/m2-render.log |

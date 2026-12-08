@@ -1,0 +1,8 @@
+# M3 local micro-benchmarks (release build, 2026-12-08T15:49:16Z, Linux 6.18.58.1-microsoft-standard-WSL2 x86_64, rustc 1.99.0)
+# Single machine, single run each; NOT a performance claim and not compared with any other engine.
+tests/js/bench-fib.js run1: .101489138 s :: 75025 gc: collections=24 live=3071 peak=10169 
+tests/js/bench-fib.js run2: .100738822 s :: 75025 gc: collections=24 live=3071 peak=10169 
+tests/js/bench-fib.js run3: .102050024 s :: 75025 gc: collections=24 live=3071 peak=10169 
+tests/js/bench-objects.js run1: .610579007 s :: 89999700000 3000 true gc: collections=121 live=6147 peak=16098 
+tests/js/bench-objects.js run2: .609082195 s :: 89999700000 3000 true gc: collections=121 live=6147 peak=16098 
+tests/js/bench-objects.js run3: .601185601 s :: 89999700000 3000 true gc: collections=121 live=6147 peak=16098 

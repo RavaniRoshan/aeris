@@ -1,0 +1,50 @@
+   Compiling aeris-js v0.0.1 (/home/shiva/Rustanium/crates/js)
+warning: field `nslots` is never read
+   --> crates/js/src/compiler.rs:141:5
+    |
+138 | struct Scope {
+    |        ----- field in this struct
+...
+141 |     nslots: u16,
+    |     ^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `aeris-js` (lib) generated 1 warning
+warning: `aeris-js` (lib test) generated 1 warning (1 duplicate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.56s
+     Running unittests src/lib.rs (target/debug/deps/aeris_js-65375212e84f34a1)
+
+running 23 tests
+test parser_tests::asi ... ok
+test parser_tests::early_errors ... ok
+test parser_tests::declarations_functions_and_closures ... ok
+test parser_tests::control_flow ... ok
+test parser_tests::objects_arrays_templates ... ok
+test parser_tests::unsupported_is_explicit ... ok
+test parser_tests::literals_and_precedence ... ok
+test value::tests::number_to_string_cases ... ok
+test vm_tests::unsupported_reports ... ok
+test vm_tests::equality_and_comparison ... ok
+test vm_tests::builtins_math_json_number ... ok
+test vm_tests::strings ... ok
+test vm_tests::arithmetic_and_coercion ... ok
+test vm_tests::variables_scoping_and_tdz ... ok
+test vm_tests::arrays ... ok
+test vm_tests::objects_and_this ... ok
+test vm_tests::errors_and_misc_semantics ... ok
+test vm_tests::control_flow_and_exceptions ... ok
+test vm_tests::resource_limits_terminate ... ok
+test vm_tests::gc_safety_in_native_callbacks ... ok
+test vm_tests::functions_closures_recursion ... ok
+test vm_tests::gc_collects_garbage_and_keeps_live_objects ... ok
+test parser_tests::limits_and_garbage ... ok
+
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.63s
+
+   Doc-tests aeris_js
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
