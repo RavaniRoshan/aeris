@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/html", "crates/dom", "apps/aeris-headless"]
+members = ["crates/html", "crates/dom", "crates/css", "apps/aeris-headless"]
 
 [workspace.package]
 edition = "2021"

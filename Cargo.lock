@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "aeris-css"
+version = "0.0.1"
+
+[[package]]
 name = "aeris-dom"
 version = "0.0.1"
 dependencies = [

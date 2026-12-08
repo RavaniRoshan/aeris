@@ -1,0 +1,21 @@
+   Compiling aeris-css v0.0.1 (/home/shiva/Rustanium/crates/css)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.48s
+     Running unittests src/lib.rs (target/debug/deps/aeris_css-b40d93f0595456da)
+
+running 7 tests
+test tests::invalid_declarations_and_rules_are_dropped ... ok
+test tests::parses_rules_and_declarations ... ok
+test tests::specificity ... ok
+test tests::style_attribute ... ok
+test tests::tokenizer_edge_cases ... ok
+test tests::unsupported_selectors_drop_rule ... ok
+test tests::never_panics ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+   Doc-tests aeris_css
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

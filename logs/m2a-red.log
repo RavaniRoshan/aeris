@@ -1,0 +1,70 @@
+   Compiling aeris-css v0.0.1 (/home/shiva/Rustanium/crates/css)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.41s
+     Running unittests src/lib.rs (target/debug/deps/aeris_css-b40d93f0595456da)
+
+running 7 tests
+test tests::invalid_declarations_and_rules_are_dropped ... FAILED
+test tests::parses_rules_and_declarations ... FAILED
+test tests::specificity ... FAILED
+test tests::style_attribute ... FAILED
+test tests::tokenizer_edge_cases ... FAILED
+test tests::unsupported_selectors_drop_rule ... FAILED
+test tests::never_panics ... ok
+
+failures:
+
+---- tests::invalid_declarations_and_rules_are_dropped stdout ----
+
+thread 'tests::invalid_declarations_and_rules_are_dropped' (9111) panicked at crates/css/src/tests.rs:30:5:
+assertion `left == right` failed
+  left: 0
+ right: 2
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- tests::parses_rules_and_declarations stdout ----
+
+thread 'tests::parses_rules_and_declarations' (9113) panicked at crates/css/src/tests.rs:6:5:
+assertion `left == right` failed
+  left: 0
+ right: 2
+
+---- tests::specificity stdout ----
+
+thread 'tests::specificity' (9114) panicked at crates/css/src/tests.rs:24:5:
+assertion `left == right` failed
+  left: []
+ right: [(0, 0, 0), (0, 0, 1), (0, 2, 0), (1, 2, 1), (0, 1, 2)]
+
+---- tests::style_attribute stdout ----
+
+thread 'tests::style_attribute' (9115) panicked at crates/css/src/tests.rs:77:5:
+assertion `left == right` failed
+  left: 0
+ right: 2
+
+---- tests::tokenizer_edge_cases stdout ----
+
+thread 'tests::tokenizer_edge_cases' (9116) panicked at crates/css/src/tests.rs:48:5:
+assertion `left == right` failed
+  left: []
+ right: [Hash("fff"), Ws, Dimension(1.5, "em"), Ws, Number(-2.0), Ws, Percentage(50.0), Ws, Url("x"), Ws, Str("s\"q"), Ws, Function("rgb"), Number(1.0), Comma, Number(2.0), Comma, Number(3.0), Close(')')]
+
+---- tests::unsupported_selectors_drop_rule stdout ----
+
+thread 'tests::unsupported_selectors_drop_rule' (9117) panicked at crates/css/src/tests.rs:42:5:
+assertion `left == right` failed
+  left: 0
+ right: 2
+
+
+failures:
+    tests::invalid_declarations_and_rules_are_dropped
+    tests::parses_rules_and_declarations
+    tests::specificity
+    tests::style_attribute
+    tests::tokenizer_edge_cases
+    tests::unsupported_selectors_drop_rule
+
+test result: FAILED. 1 passed; 6 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aeris-css --lib`
