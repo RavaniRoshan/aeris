@@ -146,12 +146,18 @@ struct Doc {
     quirks: bool,
 }
 
-struct T<'a> {
+pub struct Tokenizer {
     c: Vec<char>,
     i: usize,
     state: State,
     ret: State,
-    out: Vec<Token>,
+    out: std::collections::VecDeque<Token>,
+    emitted: usize,
+    done: bool,
+    /// See `Options::auto_raw_text`.
+    pub auto_raw_text: bool,
+    /// See `Options::cdata_allowed`; the tree builder updates it before each token.
+    pub cdata_allowed: bool,
     text: String,
     tag: Tag,
     comment: String,
@@ -161,7 +167,6 @@ struct T<'a> {
     pi_target: String,
     pi_data: String,
     last_start: Option<String>,
-    opts: &'a Options,
     limits: Limits,
 }
 
@@ -169,7 +174,7 @@ fn ws(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\x0c' | ' ')
 }
 
-impl T<'_> {
+impl Tokenizer {
     fn next(&mut self) -> Option<char> {
         let c = self.c.get(self.i).copied();
         self.i += 1;
@@ -193,10 +198,11 @@ impl T<'_> {
         Ok(())
     }
     fn push(&mut self, t: Token) -> Result<(), Error> {
-        if self.out.len() >= self.limits.max_tokens {
+        if self.emitted >= self.limits.max_tokens {
             return Err(Error::LimitExceeded("tokens"));
         }
-        self.out.push(t);
+        self.emitted += 1;
+        self.out.push_back(t);
         Ok(())
     }
     fn flush_text(&mut self) -> Result<(), Error> {
@@ -258,7 +264,7 @@ impl T<'_> {
             }
         }
         self.last_start = Some(t.name.clone());
-        if self.opts.auto_raw_text {
+        if self.auto_raw_text {
             self.state = match t.name.as_str() {
                 "title" | "textarea" => State::Rcdata,
                 "style" | "xmp" | "iframe" | "noembed" | "noframes" => State::Rawtext,
@@ -363,12 +369,56 @@ impl T<'_> {
     }
 
     fn eof(&mut self) -> Result<(), Error> {
+        self.done = true;
         self.flush_text()
+    }
+
+    /// Switch state (tree builder control, e.g. RCDATA after `<title>`).
+    pub fn set_state(&mut self, s: State) {
+        self.state = s;
+    }
+
+    /// Next token, or None at end of input.
+    pub fn next_token(&mut self) -> Result<Option<Token>, Error> {
+        if self.out.is_empty() && !self.done {
+            self.run()?;
+        }
+        Ok(self.out.pop_front())
+    }
+
+    pub fn new(input: &str, limits: Limits, opts: &Options) -> Result<Self, Error> {
+        if input.len() > limits.max_input {
+            return Err(Error::LimitExceeded("input"));
+        }
+        Ok(Tokenizer {
+            c: preprocess(input),
+            i: 0,
+            state: opts.initial.unwrap_or(State::Data),
+            ret: State::Data,
+            out: Default::default(),
+            emitted: 0,
+            done: false,
+            auto_raw_text: opts.auto_raw_text,
+            cdata_allowed: opts.cdata_allowed,
+            text: String::new(),
+            tag: Tag { end: false, name: String::new(), attrs: vec![], self_closing: false },
+            comment: String::new(),
+            doc: Doc { name: None, public: None, system: None, quirks: false },
+            tmp: String::new(),
+            code: 0,
+            pi_target: String::new(),
+            pi_data: String::new(),
+            last_start: opts.last_start_tag.clone(),
+            limits,
+        })
     }
 
     fn run(&mut self) -> Result<(), Error> {
         use State::*;
         loop {
+            if !self.out.is_empty() || self.done {
+                return Ok(());
+            }
             match self.state {
                 Data => match self.next() {
                     Some('&') => {
@@ -786,7 +836,7 @@ impl T<'_> {
                         self.state = Doctype;
                     } else if self.starts_with("[CDATA[") {
                         self.i += 7;
-                        if self.opts.cdata_allowed {
+                        if self.cdata_allowed {
                             self.state = CdataSection;
                         } else {
                             self.comment = "[CDATA[".into();
@@ -1370,37 +1420,10 @@ fn preprocess(input: &str) -> Vec<char> {
 }
 
 pub fn tokenize_with(input: &str, limits: Limits, opts: &Options) -> Result<Vec<Token>, Error> {
-    if input.len() > limits.max_input {
-        return Err(Error::LimitExceeded("input"));
+    let mut t = Tokenizer::new(input, limits, opts)?;
+    let mut out = vec![];
+    while let Some(tok) = t.next_token()? {
+        out.push(tok);
     }
-    let mut t = T {
-        c: preprocess(input),
-        i: 0,
-        state: opts.initial.unwrap_or(State::Data),
-        ret: State::Data,
-        out: vec![],
-        text: String::new(),
-        tag: Tag {
-            end: false,
-            name: String::new(),
-            attrs: vec![],
-            self_closing: false,
-        },
-        comment: String::new(),
-        doc: Doc {
-            name: None,
-            public: None,
-            system: None,
-            quirks: false,
-        },
-        tmp: String::new(),
-        code: 0,
-        pi_target: String::new(),
-        pi_data: String::new(),
-        last_start: opts.last_start_tag.clone(),
-        opts,
-        limits,
-    };
-    t.run()?;
-    Ok(t.out)
+    Ok(out)
 }

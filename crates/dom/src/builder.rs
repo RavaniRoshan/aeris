@@ -549,7 +549,7 @@ impl Builder {
                     );
                     let d = self
                         .doc
-                        .new_node(NodeData::Doctype(name.clone().unwrap_or_default()));
+                        .new_node(NodeData::Doctype { name: name.clone().unwrap_or_default(), public_id: public_id.clone().unwrap_or_default(), system_id: system_id.clone().unwrap_or_default() });
                     let r = self.doc.root;
                     self.doc.append(r, d);
                     self.mode = Mode::BeforeHtml;

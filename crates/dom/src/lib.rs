@@ -10,7 +10,7 @@ pub struct NodeId {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NodeData {
     Document,
-    Doctype(String),
+    Doctype { name: String, public_id: String, system_id: String },
     Element {
         name: String,
         attrs: Vec<(String, String)>,
@@ -308,7 +308,7 @@ impl Document {
         match self.node(id).map(|n| &n.data) {
             Some(NodeData::Text(t)) | Some(NodeData::Comment(t)) => t.clone(),
             Some(NodeData::ProcessingInstruction { data, .. }) => data.clone(),
-            Some(NodeData::Document) | Some(NodeData::Doctype(_)) | None => String::new(),
+            Some(NodeData::Document) | Some(NodeData::Doctype { .. }) | None => String::new(),
             Some(NodeData::Element { .. }) => self
                 .descendants(id)
                 .into_iter()
@@ -386,7 +386,7 @@ impl Document {
                 out.push_str(c);
                 out.push_str("-->");
             }
-            NodeData::Doctype(d) => {
+            NodeData::Doctype { name: d, .. } => {
                 out.push_str("<!DOCTYPE ");
                 out.push_str(d);
                 out.push('>');
@@ -435,7 +435,7 @@ impl Document {
             }
             match &n.data {
                 NodeData::Document => out.push_str("#document"),
-                NodeData::Doctype(name) => out.push_str(&format!("<!DOCTYPE {name}>")),
+                NodeData::Doctype { name, .. } => out.push_str(&format!("<!DOCTYPE {name}>")),
                 NodeData::ProcessingInstruction { target, data } => {
                     out.push_str(&format!("<?{target} {data}>"))
                 }

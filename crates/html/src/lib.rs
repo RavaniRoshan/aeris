@@ -50,7 +50,7 @@ impl Default for Limits {
 mod entities;
 mod tokenizer;
 
-pub use tokenizer::{tokenize_with, Options, State};
+pub use tokenizer::{tokenize_with, Options, State, Tokenizer};
 
 /// Tokenize a complete document for the tree builder: raw-text states are entered after the
 /// corresponding start tags (HTML namespace approximation of tree-builder control).

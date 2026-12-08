@@ -287,7 +287,7 @@ fn install_node(vm: &mut Vm, p: ObjRef) {
                 NodeData::ProcessingInstruction { .. } => 7.0,
                 NodeData::Comment(_) => 8.0,
                 NodeData::Document => 9.0,
-                NodeData::Doctype(_) => 10.0,
+                NodeData::Doctype { .. } => 10.0,
             }))
         })
     });
@@ -300,7 +300,7 @@ fn install_node(vm: &mut Vm, p: ObjRef) {
                 NodeData::ProcessingInstruction { target, .. } => target.clone(),
                 NodeData::Comment(_) => "#comment".into(),
                 NodeData::Document => "#document".into(),
-                NodeData::Doctype(n) => n.clone(),
+                NodeData::Doctype { name, .. } => name.clone(),
             }))
         })
     });
@@ -369,7 +369,7 @@ fn install_node(vm: &mut Vm, p: ObjRef) {
                 let id = this_node(vm, h, &t)?;
                 if matches!(
                     h.doc.node(id).unwrap().data,
-                    NodeData::Document | NodeData::Doctype(_)
+                    NodeData::Document | NodeData::Doctype { .. }
                 ) {
                     return Ok(Value::Null);
                 }
