@@ -173,3 +173,34 @@ fn flex_row_reverse_places_first_item_at_main_end() {
         "{d:?}"
     );
 }
+
+#[test]
+fn relative_atomic_inlines_are_offset() {
+    let l = lay("<body style='margin:0;font:10px/1 Ahem'><span style='display:inline-block;width:20px;height:10px'></span><span style='display:inline-block;width:20px;height:10px;position:relative;left:2px;top:3px'></span><span style='display:inline-block;width:5px;height:5px;vertical-align:top;position:relative;top:4px'></span>");
+    let d = lines(&l);
+    assert!(
+        d.iter().any(|x| x.starts_with("block <span> 22,3 20x10")),
+        "{d:?}"
+    );
+    assert!(
+        d.iter().any(|x| x.starts_with("block <span> 40,4 5x5")),
+        "{d:?}"
+    );
+}
+
+#[test]
+fn float_in_nowrap_line_moves_below_unbreakable_content() {
+    let l = lay("<body style='margin:0;font:10px/1 Ahem'><div style='width:100px;white-space:nowrap'>xxxx <span style='float:right;width:50px;height:5px'></span>yyyy</div>");
+    let d = lines(&l);
+    // "xxxx " (50px) + float (50px) fits, but "yyyy" cannot break away: float goes below.
+    assert!(
+        d.iter().any(|x| x.starts_with("block <span> 50,10 50x5")),
+        "{d:?}"
+    );
+    let l = lay("<body style='margin:0;font:10px/1 Ahem'><div style='width:100px'>xxxx <span style='float:right;width:50px;height:5px'></span>yy</div>");
+    let d = lines(&l);
+    assert!(
+        d.iter().any(|x| x.starts_with("block <span> 50,0 50x5")),
+        "{d:?}"
+    );
+}

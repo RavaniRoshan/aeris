@@ -1,4 +1,4 @@
-# PASS 4120, FAIL 2131, ERROR 17, CRASH 0
+# PASS 4212, FAIL 2039, ERROR 17, CRASH 0
 PASS css/CSS2/abspos/abspos-containing-block-initial-004e.xht
 PASS css/CSS2/abspos/abspos-containing-block-initial-004f.xht
 PASS css/CSS2/abspos/abspos-containing-block-initial-005a.xht
@@ -382,8 +382,11 @@ PASS css/CSS2/borders/border-bottom-width-072.xht
 PASS css/CSS2/borders/border-bottom-width-073.xht
 PASS css/CSS2/borders/border-bottom-width-078.xht
 PASS css/CSS2/borders/border-bottom-width-079.xht
+PASS css/CSS2/borders/border-bottom-width-080.xht
 PASS css/CSS2/borders/border-bottom-width-081.xht
 PASS css/CSS2/borders/border-bottom-width-082.xht
+PASS css/CSS2/borders/border-bottom-width-083.xht
+PASS css/CSS2/borders/border-bottom-width-084.xht
 PASS css/CSS2/borders/border-bottom-width-089.xht
 PASS css/CSS2/borders/border-bottom-width-090.xht
 PASS css/CSS2/borders/border-bottom-width-091.xht
@@ -482,8 +485,11 @@ PASS css/CSS2/borders/border-left-width-072.xht
 PASS css/CSS2/borders/border-left-width-073.xht
 PASS css/CSS2/borders/border-left-width-078.xht
 PASS css/CSS2/borders/border-left-width-079.xht
+PASS css/CSS2/borders/border-left-width-080.xht
 PASS css/CSS2/borders/border-left-width-081.xht
 PASS css/CSS2/borders/border-left-width-082.xht
+PASS css/CSS2/borders/border-left-width-083.xht
+PASS css/CSS2/borders/border-left-width-084.xht
 PASS css/CSS2/borders/border-left-width-089.xht
 PASS css/CSS2/borders/border-left-width-090.xht
 PASS css/CSS2/borders/border-left-width-091.xht
@@ -569,8 +575,11 @@ PASS css/CSS2/borders/border-right-width-072.xht
 PASS css/CSS2/borders/border-right-width-073.xht
 PASS css/CSS2/borders/border-right-width-078.xht
 PASS css/CSS2/borders/border-right-width-079.xht
+PASS css/CSS2/borders/border-right-width-080.xht
 PASS css/CSS2/borders/border-right-width-081.xht
 PASS css/CSS2/borders/border-right-width-082.xht
+PASS css/CSS2/borders/border-right-width-083.xht
+PASS css/CSS2/borders/border-right-width-084.xht
 PASS css/CSS2/borders/border-right-width-089.xht
 PASS css/CSS2/borders/border-right-width-090.xht
 PASS css/CSS2/borders/border-right-width-091.xht
@@ -667,8 +676,11 @@ PASS css/CSS2/borders/border-top-width-072.xht
 PASS css/CSS2/borders/border-top-width-073.xht
 PASS css/CSS2/borders/border-top-width-078.xht
 PASS css/CSS2/borders/border-top-width-079.xht
+PASS css/CSS2/borders/border-top-width-080.xht
 PASS css/CSS2/borders/border-top-width-081.xht
 PASS css/CSS2/borders/border-top-width-082.xht
+PASS css/CSS2/borders/border-top-width-083.xht
+PASS css/CSS2/borders/border-top-width-084.xht
 PASS css/CSS2/borders/border-top-width-089.xht
 PASS css/CSS2/borders/border-top-width-090.xht
 PASS css/CSS2/borders/border-top-width-091.xht
@@ -736,7 +748,9 @@ PASS css/CSS2/box-display/containing-block-004.xht
 PASS css/CSS2/box-display/containing-block-005.xht
 PASS css/CSS2/box-display/containing-block-006.xht
 PASS css/CSS2/box-display/containing-block-007.xht
+PASS css/CSS2/box-display/containing-block-008.xht
 PASS css/CSS2/box-display/containing-block-009.xht
+PASS css/CSS2/box-display/containing-block-010.xht
 PASS css/CSS2/box-display/containing-block-019.xht
 PASS css/CSS2/box-display/containing-block-021.xht
 PASS css/CSS2/box-display/containing-block-023.xht
@@ -780,6 +794,7 @@ PASS css/CSS2/box/negative-margin-end-inline-block-no-wrap.html
 PASS css/CSS2/box/negative-margin-inline-001.html
 PASS css/CSS2/box/negative-margin-inline-002.html
 PASS css/CSS2/box/negative-margin-inline-003.html
+PASS css/CSS2/box/negative-margin-inline-004.html
 PASS css/CSS2/cascade-import/cascade-import-dynamic-001.xht
 PASS css/CSS2/cascade-import/cascade-import-dynamic-002.xht
 PASS css/CSS2/cascade-import/cascade-import-dynamic-003.xht
@@ -853,6 +868,8 @@ PASS css/CSS2/css1/c532-bgcolor-000.xht
 PASS css/CSS2/css1/c532-bgcolor-001.xht
 PASS css/CSS2/css1/c533-bgimage-000.xht
 PASS css/CSS2/css1/c533-bgimage-001.xht
+PASS css/CSS2/css1/c541-word-sp-000.xht
+PASS css/CSS2/css1/c547-indent-000.xht
 PASS css/CSS2/css1/c547-indent-001.xht
 PASS css/CSS2/css1/c5502-imrgn-r-000.xht
 PASS css/CSS2/css1/c5502-mrgn-r-003.xht
@@ -900,6 +917,7 @@ PASS css/CSS2/css21-errata/s-11-1-1b-006.html
 PASS css/CSS2/floats-clear/adjacent-floats-001.xht
 PASS css/CSS2/floats-clear/adjoining-float-nested-forced-clearance-004.html
 PASS css/CSS2/floats-clear/clear-001.xht
+PASS css/CSS2/floats-clear/clear-002.xht
 PASS css/CSS2/floats-clear/clear-003.xht
 PASS css/CSS2/floats-clear/clear-004.xht
 PASS css/CSS2/floats-clear/clear-005.xht
@@ -926,6 +944,7 @@ PASS css/CSS2/floats-clear/clear-default-inheritance-001.xht
 PASS css/CSS2/floats-clear/clear-float-001.xht
 PASS css/CSS2/floats-clear/clear-float-002.xht
 PASS css/CSS2/floats-clear/clear-float-004.xht
+PASS css/CSS2/floats-clear/clear-float-005.xht
 PASS css/CSS2/floats-clear/clear-float-006.xht
 PASS css/CSS2/floats-clear/clear-float-007.xht
 PASS css/CSS2/floats-clear/clear-float-008.xht
@@ -1068,6 +1087,7 @@ PASS css/CSS2/floats/float-nowrap-2.html
 PASS css/CSS2/floats/float-nowrap-3.html
 PASS css/CSS2/floats/float-nowrap-5.html
 PASS css/CSS2/floats/float-nowrap-6.html
+PASS css/CSS2/floats/float-nowrap-7.html
 PASS css/CSS2/floats/float-nowrap-8.html
 PASS css/CSS2/floats/float-nowrap-9.html
 PASS css/CSS2/floats/float-table-align-left-quirk.html
@@ -1075,6 +1095,7 @@ PASS css/CSS2/floats/float-under-flatten-under-preserve-3d.html
 PASS css/CSS2/floats/float-wider-than-containing-block-next-to-float-taking-no-room.html
 PASS css/CSS2/floats/float-with-absolutely-positioned-child-with-static-inset.html
 PASS css/CSS2/floats/floats-in-table-caption-001.html
+PASS css/CSS2/floats/floats-line-wrap-shifted-001.html
 PASS css/CSS2/floats/floats-placement-001.html
 PASS css/CSS2/floats/floats-placement-002.html
 PASS css/CSS2/floats/floats-placement-003.html
@@ -1204,6 +1225,7 @@ PASS css/CSS2/fonts/font-size-101.xht
 PASS css/CSS2/fonts/font-size-102.xht
 PASS css/CSS2/fonts/font-size-119.xht
 PASS css/CSS2/fonts/font-size-123.xht
+PASS css/CSS2/fonts/font-size-124.xht
 PASS css/CSS2/fonts/font-size-applies-to-016.xht
 PASS css/CSS2/fonts/font-style-applies-to-001.xht
 PASS css/CSS2/fonts/font-style-applies-to-002.xht
@@ -1465,6 +1487,26 @@ PASS css/CSS2/linebox/inline-formatting-context-012.xht
 PASS css/CSS2/linebox/inline-formatting-context-015.xht
 PASS css/CSS2/linebox/line-box-height-002.xht
 PASS css/CSS2/linebox/line-breaking-font-size-zero-001.html
+PASS css/CSS2/linebox/line-height-006.xht
+PASS css/CSS2/linebox/line-height-007.xht
+PASS css/CSS2/linebox/line-height-017.xht
+PASS css/CSS2/linebox/line-height-018.xht
+PASS css/CSS2/linebox/line-height-028.xht
+PASS css/CSS2/linebox/line-height-029.xht
+PASS css/CSS2/linebox/line-height-039.xht
+PASS css/CSS2/linebox/line-height-040.xht
+PASS css/CSS2/linebox/line-height-050.xht
+PASS css/CSS2/linebox/line-height-051.xht
+PASS css/CSS2/linebox/line-height-058.xht
+PASS css/CSS2/linebox/line-height-061.xht
+PASS css/CSS2/linebox/line-height-062.xht
+PASS css/CSS2/linebox/line-height-072.xht
+PASS css/CSS2/linebox/line-height-073.xht
+PASS css/CSS2/linebox/line-height-083.xht
+PASS css/CSS2/linebox/line-height-084.xht
+PASS css/CSS2/linebox/line-height-105.xht
+PASS css/CSS2/linebox/line-height-106.xht
+PASS css/CSS2/linebox/line-height-112.xht
 PASS css/CSS2/linebox/line-height-121.xht
 PASS css/CSS2/linebox/line-height-125.xht
 PASS css/CSS2/linebox/line-height-126.xht
@@ -1667,6 +1709,8 @@ PASS css/CSS2/margin-padding-clear/margin-bottom-080.xht
 PASS css/CSS2/margin-padding-clear/margin-bottom-088.xht
 PASS css/CSS2/margin-padding-clear/margin-bottom-089.xht
 PASS css/CSS2/margin-padding-clear/margin-bottom-090.xht
+PASS css/CSS2/margin-padding-clear/margin-bottom-091.xht
+PASS css/CSS2/margin-padding-clear/margin-bottom-092.xht
 PASS css/CSS2/margin-padding-clear/margin-bottom-100.xht
 PASS css/CSS2/margin-padding-clear/margin-bottom-101.xht
 PASS css/CSS2/margin-padding-clear/margin-bottom-102.xht
@@ -1757,6 +1801,8 @@ PASS css/CSS2/margin-padding-clear/margin-left-080.xht
 PASS css/CSS2/margin-padding-clear/margin-left-088.xht
 PASS css/CSS2/margin-padding-clear/margin-left-089.xht
 PASS css/CSS2/margin-padding-clear/margin-left-090.xht
+PASS css/CSS2/margin-padding-clear/margin-left-091.xht
+PASS css/CSS2/margin-padding-clear/margin-left-092.xht
 PASS css/CSS2/margin-padding-clear/margin-left-100.xht
 PASS css/CSS2/margin-padding-clear/margin-left-101.xht
 PASS css/CSS2/margin-padding-clear/margin-left-102.xht
@@ -1861,6 +1907,8 @@ PASS css/CSS2/margin-padding-clear/margin-top-080.xht
 PASS css/CSS2/margin-padding-clear/margin-top-088.xht
 PASS css/CSS2/margin-padding-clear/margin-top-089.xht
 PASS css/CSS2/margin-padding-clear/margin-top-090.xht
+PASS css/CSS2/margin-padding-clear/margin-top-091.xht
+PASS css/CSS2/margin-padding-clear/margin-top-092.xht
 PASS css/CSS2/margin-padding-clear/margin-top-100.xht
 PASS css/CSS2/margin-padding-clear/margin-top-101.xht
 PASS css/CSS2/margin-padding-clear/margin-top-102.xht
@@ -1955,8 +2003,11 @@ PASS css/CSS2/margin-padding-clear/padding-bottom-072.xht
 PASS css/CSS2/margin-padding-clear/padding-bottom-073.xht
 PASS css/CSS2/margin-padding-clear/padding-bottom-078.xht
 PASS css/CSS2/margin-padding-clear/padding-bottom-079.xht
+PASS css/CSS2/margin-padding-clear/padding-bottom-080.xht
 PASS css/CSS2/margin-padding-clear/padding-bottom-081.xht
 PASS css/CSS2/margin-padding-clear/padding-bottom-082.xht
+PASS css/CSS2/margin-padding-clear/padding-bottom-083.xht
+PASS css/CSS2/margin-padding-clear/padding-bottom-084.xht
 PASS css/CSS2/margin-padding-clear/padding-bottom-089.xht
 PASS css/CSS2/margin-padding-clear/padding-bottom-090.xht
 PASS css/CSS2/margin-padding-clear/padding-bottom-091.xht
@@ -2030,8 +2081,11 @@ PASS css/CSS2/margin-padding-clear/padding-left-072.xht
 PASS css/CSS2/margin-padding-clear/padding-left-073.xht
 PASS css/CSS2/margin-padding-clear/padding-left-078.xht
 PASS css/CSS2/margin-padding-clear/padding-left-079.xht
+PASS css/CSS2/margin-padding-clear/padding-left-080.xht
 PASS css/CSS2/margin-padding-clear/padding-left-081.xht
 PASS css/CSS2/margin-padding-clear/padding-left-082.xht
+PASS css/CSS2/margin-padding-clear/padding-left-083.xht
+PASS css/CSS2/margin-padding-clear/padding-left-084.xht
 PASS css/CSS2/margin-padding-clear/padding-left-089.xht
 PASS css/CSS2/margin-padding-clear/padding-left-090.xht
 PASS css/CSS2/margin-padding-clear/padding-left-091.xht
@@ -2105,8 +2159,11 @@ PASS css/CSS2/margin-padding-clear/padding-right-071.xht
 PASS css/CSS2/margin-padding-clear/padding-right-072.xht
 PASS css/CSS2/margin-padding-clear/padding-right-078.xht
 PASS css/CSS2/margin-padding-clear/padding-right-079.xht
+PASS css/CSS2/margin-padding-clear/padding-right-080.xht
 PASS css/CSS2/margin-padding-clear/padding-right-081.xht
 PASS css/CSS2/margin-padding-clear/padding-right-082.xht
+PASS css/CSS2/margin-padding-clear/padding-right-083.xht
+PASS css/CSS2/margin-padding-clear/padding-right-084.xht
 PASS css/CSS2/margin-padding-clear/padding-right-089.xht
 PASS css/CSS2/margin-padding-clear/padding-right-090.xht
 PASS css/CSS2/margin-padding-clear/padding-right-091.xht
@@ -2183,8 +2240,11 @@ PASS css/CSS2/margin-padding-clear/padding-top-072.xht
 PASS css/CSS2/margin-padding-clear/padding-top-073.xht
 PASS css/CSS2/margin-padding-clear/padding-top-078.xht
 PASS css/CSS2/margin-padding-clear/padding-top-079.xht
+PASS css/CSS2/margin-padding-clear/padding-top-080.xht
 PASS css/CSS2/margin-padding-clear/padding-top-081.xht
 PASS css/CSS2/margin-padding-clear/padding-top-082.xht
+PASS css/CSS2/margin-padding-clear/padding-top-083.xht
+PASS css/CSS2/margin-padding-clear/padding-top-084.xht
 PASS css/CSS2/margin-padding-clear/padding-top-089.xht
 PASS css/CSS2/margin-padding-clear/padding-top-090.xht
 PASS css/CSS2/margin-padding-clear/padding-top-091.xht
@@ -2330,8 +2390,11 @@ PASS css/CSS2/normal-flow/height-072.xht
 PASS css/CSS2/normal-flow/height-073.xht
 PASS css/CSS2/normal-flow/height-078.xht
 PASS css/CSS2/normal-flow/height-079.xht
+PASS css/CSS2/normal-flow/height-080.xht
 PASS css/CSS2/normal-flow/height-081.xht
 PASS css/CSS2/normal-flow/height-082.xht
+PASS css/CSS2/normal-flow/height-083.xht
+PASS css/CSS2/normal-flow/height-084.xht
 PASS css/CSS2/normal-flow/height-089.xht
 PASS css/CSS2/normal-flow/height-090.xht
 PASS css/CSS2/normal-flow/height-091.xht
@@ -2466,8 +2529,11 @@ PASS css/CSS2/normal-flow/max-height-072.xht
 PASS css/CSS2/normal-flow/max-height-073.xht
 PASS css/CSS2/normal-flow/max-height-078.xht
 PASS css/CSS2/normal-flow/max-height-079.xht
+PASS css/CSS2/normal-flow/max-height-080.xht
 PASS css/CSS2/normal-flow/max-height-081.xht
 PASS css/CSS2/normal-flow/max-height-082.xht
+PASS css/CSS2/normal-flow/max-height-083.xht
+PASS css/CSS2/normal-flow/max-height-084.xht
 PASS css/CSS2/normal-flow/max-height-089.xht
 PASS css/CSS2/normal-flow/max-height-090.xht
 PASS css/CSS2/normal-flow/max-height-091.xht
@@ -2545,8 +2611,11 @@ PASS css/CSS2/normal-flow/max-width-072.xht
 PASS css/CSS2/normal-flow/max-width-073.xht
 PASS css/CSS2/normal-flow/max-width-078.xht
 PASS css/CSS2/normal-flow/max-width-079.xht
+PASS css/CSS2/normal-flow/max-width-080.xht
 PASS css/CSS2/normal-flow/max-width-081.xht
 PASS css/CSS2/normal-flow/max-width-082.xht
+PASS css/CSS2/normal-flow/max-width-083.xht
+PASS css/CSS2/normal-flow/max-width-084.xht
 PASS css/CSS2/normal-flow/max-width-089.xht
 PASS css/CSS2/normal-flow/max-width-090.xht
 PASS css/CSS2/normal-flow/max-width-091.xht
@@ -2618,6 +2687,9 @@ PASS css/CSS2/normal-flow/min-height-062.xht
 PASS css/CSS2/normal-flow/min-height-069.xht
 PASS css/CSS2/normal-flow/min-height-072.xht
 PASS css/CSS2/normal-flow/min-height-073.xht
+PASS css/CSS2/normal-flow/min-height-080.xht
+PASS css/CSS2/normal-flow/min-height-083.xht
+PASS css/CSS2/normal-flow/min-height-084.xht
 PASS css/CSS2/normal-flow/min-height-089.xht
 PASS css/CSS2/normal-flow/min-height-090.xht
 PASS css/CSS2/normal-flow/min-height-091.xht
@@ -2693,8 +2765,11 @@ PASS css/CSS2/normal-flow/min-width-072.xht
 PASS css/CSS2/normal-flow/min-width-073.xht
 PASS css/CSS2/normal-flow/min-width-078.xht
 PASS css/CSS2/normal-flow/min-width-079.xht
+PASS css/CSS2/normal-flow/min-width-080.xht
 PASS css/CSS2/normal-flow/min-width-081.xht
 PASS css/CSS2/normal-flow/min-width-082.xht
+PASS css/CSS2/normal-flow/min-width-083.xht
+PASS css/CSS2/normal-flow/min-width-084.xht
 PASS css/CSS2/normal-flow/min-width-089.xht
 PASS css/CSS2/normal-flow/min-width-090.xht
 PASS css/CSS2/normal-flow/min-width-091.xht
@@ -2776,8 +2851,11 @@ PASS css/CSS2/normal-flow/width-072.xht
 PASS css/CSS2/normal-flow/width-073.xht
 PASS css/CSS2/normal-flow/width-078.xht
 PASS css/CSS2/normal-flow/width-079.xht
+PASS css/CSS2/normal-flow/width-080.xht
 PASS css/CSS2/normal-flow/width-081.xht
 PASS css/CSS2/normal-flow/width-082.xht
+PASS css/CSS2/normal-flow/width-083.xht
+PASS css/CSS2/normal-flow/width-084.xht
 PASS css/CSS2/normal-flow/width-089.xht
 PASS css/CSS2/normal-flow/width-090.xht
 PASS css/CSS2/normal-flow/width-091.xht
@@ -2922,6 +3000,8 @@ PASS css/CSS2/positioning/abspos-016.xht
 PASS css/CSS2/positioning/abspos-017.xht
 PASS css/CSS2/positioning/abspos-018.xht
 PASS css/CSS2/positioning/abspos-022.xht
+PASS css/CSS2/positioning/abspos-025.xht
+PASS css/CSS2/positioning/abspos-026.xht
 PASS css/CSS2/positioning/abspos-027.xht
 PASS css/CSS2/positioning/abspos-028.xht
 PASS css/CSS2/positioning/abspos-029.html
@@ -2990,6 +3070,8 @@ PASS css/CSS2/positioning/bottom-080.xht
 PASS css/CSS2/positioning/bottom-088.xht
 PASS css/CSS2/positioning/bottom-089.xht
 PASS css/CSS2/positioning/bottom-090.xht
+PASS css/CSS2/positioning/bottom-091.xht
+PASS css/CSS2/positioning/bottom-092.xht
 PASS css/CSS2/positioning/bottom-100.xht
 PASS css/CSS2/positioning/bottom-101.xht
 PASS css/CSS2/positioning/bottom-102.xht
@@ -3054,6 +3136,8 @@ PASS css/CSS2/positioning/left-080.xht
 PASS css/CSS2/positioning/left-088.xht
 PASS css/CSS2/positioning/left-089.xht
 PASS css/CSS2/positioning/left-090.xht
+PASS css/CSS2/positioning/left-091.xht
+PASS css/CSS2/positioning/left-092.xht
 PASS css/CSS2/positioning/left-100.xht
 PASS css/CSS2/positioning/left-101.xht
 PASS css/CSS2/positioning/left-102.xht
@@ -3170,6 +3254,8 @@ PASS css/CSS2/positioning/right-080.xht
 PASS css/CSS2/positioning/right-088.xht
 PASS css/CSS2/positioning/right-089.xht
 PASS css/CSS2/positioning/right-090.xht
+PASS css/CSS2/positioning/right-091.xht
+PASS css/CSS2/positioning/right-092.xht
 PASS css/CSS2/positioning/right-109.xht
 PASS css/CSS2/positioning/right-110.xht
 PASS css/CSS2/positioning/right-111.xht
@@ -3189,6 +3275,7 @@ PASS css/CSS2/positioning/right-applies-to-015.xht
 PASS css/CSS2/positioning/right-offset-001.xht
 PASS css/CSS2/positioning/right-offset-002.xht
 PASS css/CSS2/positioning/right-offset-003.xht
+PASS css/CSS2/positioning/right-offset-004.xht
 PASS css/CSS2/positioning/right-offset-percentage-001.xht
 PASS css/CSS2/positioning/top-004.xht
 PASS css/CSS2/positioning/top-005.xht
@@ -4052,6 +4139,10 @@ PASS css/CSS2/values/numbers-units-005.xht
 PASS css/CSS2/values/numbers-units-006.xht
 PASS css/CSS2/values/numbers-units-016.xht
 PASS css/CSS2/values/numbers-units-017.xht
+PASS css/CSS2/values/numbers-units-018.xht
+PASS css/CSS2/values/numbers-units-019.xht
+PASS css/CSS2/values/units-001.xht
+PASS css/CSS2/values/units-004.xht
 PASS css/CSS2/values/units-005.xht
 PASS css/CSS2/visudet/content-height-001.html
 PASS css/CSS2/visudet/content-height-002.html
@@ -4077,6 +4168,7 @@ PASS css/CSS2/visufx/overflow-propagation-001b.html
 PASS css/CSS2/visufx/overflow-propagation-001c.html
 PASS css/CSS2/visufx/visibility-block-001.xht
 PASS css/CSS2/visuren/anonymous-boxes-001b.xht
+PASS css/CSS2/visuren/box-offsets-rel-pos-002.xht
 PASS css/CSS2/visuren/clear-applies-to-016.xht
 PASS css/CSS2/visuren/clear-applies-to-017.xht
 PASS css/CSS2/visuren/emptyspan-1.html

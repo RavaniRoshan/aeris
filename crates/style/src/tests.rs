@@ -192,3 +192,26 @@ fn logical_properties_map_to_physical_sides() {
     assert_eq!(p.margin[3], Lpa::Px(2.0));
     assert_eq!(p.inset[1], Lpa::Px(3.0));
 }
+
+#[test]
+fn ex_and_ch_use_font_metrics() {
+    struct M;
+    impl StyleLoader for M {
+        fn load(&self, _: Option<&str>, _: &str) -> Option<(String, String)> {
+            None
+        }
+        fn font_ratios(&self, f: &[String], _: u16, _: bool) -> Option<(f32, f32)> {
+            (f.first().map(|s| s.as_str()) == Some("Ahem")).then_some((0.8, 1.0))
+        }
+    }
+    let d = doc("<style>body{font:10px serif} div{font:20px Ahem; width:2ex; height:3ch; font-size:2ex}</style><body><div></div>");
+    let s = compute_with(&d, ctx(), &M);
+    let div = s.get(find(&d, "div", 0)).unwrap();
+    // font-size ex uses the parent's font (serif: 0.5 fallback): 2 * 0.5 * 10 = 10.
+    assert_eq!(div.font_size, 10.0);
+    assert_eq!(div.width, Lpa::Px(16.0));
+    assert_eq!(div.height, Lpa::Px(30.0));
+    // Without metrics: 0.5em.
+    let s = compute(&d, ctx());
+    assert_eq!(s.get(find(&d, "div", 0)).unwrap().width, Lpa::Px(10.0));
+}

@@ -939,27 +939,7 @@ impl<'a> Engine<'a> {
     /// Relative positioning offset (CSS 2.2 9.4.3).
     pub fn apply_relative(&mut self, b: BoxId, f: &mut Fragment, cbw: f32, cbh: Option<f32>) {
         let s = self.style(b);
-        if !matches!(s.position, Position::Relative) {
-            return;
-        }
-        let [t, r, btm, l] = s.inset;
-        let dx = match (l.resolve(Some(cbw)), r.resolve(Some(cbw))) {
-            (Some(l), Some(r)) => {
-                if s.rtl {
-                    -r
-                } else {
-                    l
-                }
-            }
-            (Some(l), None) => l,
-            (None, Some(r)) => -r,
-            (None, None) => 0.0,
-        };
-        let dy = match (t.resolve(cbh), btm.resolve(cbh)) {
-            (Some(t), _) => t,
-            (None, Some(b)) => -b,
-            (None, None) => 0.0,
-        };
+        let (dx, dy) = rel_offset(&s, cbw, cbh);
         f.x += dx;
         f.y += dy;
     }
@@ -1162,4 +1142,30 @@ impl<'a> Engine<'a> {
         f.y = y;
         f
     }
+}
+
+/// Relative positioning offset (CSS 2.2 9.4.3) for a style; zero unless position: relative.
+pub(crate) fn rel_offset(s: &ComputedStyle, cbw: f32, cbh: Option<f32>) -> (f32, f32) {
+    if !matches!(s.position, Position::Relative) {
+        return (0.0, 0.0);
+    }
+    let [t, r, btm, l] = s.inset;
+    let dx = match (l.resolve(Some(cbw)), r.resolve(Some(cbw))) {
+        (Some(l), Some(r)) => {
+            if s.rtl {
+                -r
+            } else {
+                l
+            }
+        }
+        (Some(l), None) => l,
+        (None, Some(r)) => -r,
+        (None, None) => 0.0,
+    };
+    let dy = match (t.resolve(cbh), btm.resolve(cbh)) {
+        (Some(t), _) => t,
+        (None, Some(b)) => -b,
+        (None, None) => 0.0,
+    };
+    (dx, dy)
 }

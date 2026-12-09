@@ -170,6 +170,10 @@ struct Face {
     data: Arc<Vec<u8>>,
     index: u32,
     upem: f32,
+    /// OS/2 sxHeight, or the height of the 'x' glyph's bounding box, in font units.
+    x_height: Option<f32>,
+    /// Advance width of '0' in font units.
+    zero_advance: Option<f32>,
     ascent: f32,
     descent: f32,
 }
@@ -229,6 +233,29 @@ pub fn match_weight(cands: &[(u32, u16)], w: u16) -> Option<u32> {
 }
 
 impl<S: FontSource> Fonts<S> {
+    /// (x-height / em, '0' advance / em) of the primary font for the families, for the CSS
+    /// `ex` and `ch` units. Missing metrics fall back to 0.5em (CSS Values 4).
+    pub fn font_ratios(
+        &self,
+        families: &[String],
+        weight: u16,
+        italic: bool,
+    ) -> Option<(f32, f32)> {
+        let key = FontKey {
+            families: families.to_vec(),
+            size: 16.0,
+            weight,
+            italic,
+        };
+        let i = self.primary(&key)?;
+        self.with_face(i, |f| {
+            (
+                f.x_height.map_or(0.5, |h| h / f.upem),
+                f.zero_advance.map_or(0.5, |a| a / f.upem),
+            )
+        })
+    }
+
     pub fn new(source: S) -> Self {
         Fonts {
             source,
@@ -246,10 +273,25 @@ impl<S: FontSource> Fonts<S> {
                     p.ascender() as f32,
                     -(p.descender() as f32),
                 );
+                let glyph = |c: char| p.glyph_index(c);
+                let x_height = p
+                    .x_height()
+                    .filter(|h| *h > 0)
+                    .map(|h| h as f32)
+                    .or_else(|| {
+                        glyph('x')
+                            .and_then(|g| p.glyph_bounding_box(g))
+                            .map(|b| b.y_max as f32)
+                    });
+                let zero_advance = glyph('0')
+                    .and_then(|g| p.glyph_hor_advance(g))
+                    .map(|a| a as f32);
                 Some(Face {
                     data: data.clone(),
                     index,
                     upem,
+                    x_height,
+                    zero_advance,
                     ascent,
                     descent,
                 })

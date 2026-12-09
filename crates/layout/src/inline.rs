@@ -413,7 +413,11 @@ impl<'a> Engine<'a> {
                     Tok::Word { b: wb, text } => {
                         let s = self.style(*wb).clone();
                         let (w, _) = self.word_width(&s, text);
-                        if x + w > avail + 0.01 && line_has_content && last_break.is_some() {
+                        // Content glued to the word up to the next break opportunity (other
+                        // text runs, inline box edges; a negative end margin can make it fit).
+                        let trail = self.unbreakable_width(&toks, j + 1, b, cb.w, cb.h);
+                        if x + w + trail > avail + 0.01 && line_has_content && last_break.is_some()
+                        {
                             break;
                         }
                         if x + w > avail + 0.01
@@ -537,7 +541,15 @@ impl<'a> Engine<'a> {
                     }
                     Tok::Float(fb) => {
                         let (_, ow) = self.intrinsic_outer(*fb);
-                        let fits = x + ow.min(avail) <= avail + 0.01 || !line_has_content;
+                        // Without an earlier break opportunity on this line (e.g. nowrap), the
+                        // content up to the next one stays on this line, so the float must
+                        // leave room for it too.
+                        let glued = if last_break.is_none() {
+                            self.unbreakable_width(&toks, j + 1, b, cb.w, cb.h)
+                        } else {
+                            0.0
+                        };
+                        let fits = x + ow.min(avail) + glued <= avail + 0.01 || !line_has_content;
                         if fits && deferred_floats.is_empty() {
                             let f = self.layout_float(*fb, cb, y, floats);
                             out.push(f);
@@ -874,6 +886,10 @@ impl<'a> Engine<'a> {
                     // Fragment x/y: margin offsets already in f.x/f.y; position margin box.
                     f.x += p.x;
                     f.y += base - base_off;
+                    // Relative positioning of atomic inlines (CSS 2.2 9.4.3).
+                    let (dx, dy) = crate::flow::rel_offset(&s, cb.w, cb.h);
+                    f.x += dx;
+                    f.y += dy;
                     let _ = ow;
                     let is_tb =
                         matches!(s.vertical_align, VerticalAlign::Top | VerticalAlign::Bottom);
@@ -957,6 +973,9 @@ impl<'a> Engine<'a> {
                     _ => 0.0,
                 };
                 f.y = if is_top { mt } else { lh - st_h - mt };
+                if let FragKind::Box { style, .. } = &f.kind {
+                    f.y += crate::flow::rel_offset(style, cb.w, cb.h).1;
+                }
                 f.x += shift;
                 line.children.push(f);
                 continue;
@@ -1009,6 +1028,44 @@ impl<'a> Engine<'a> {
             if content { lh } else { 0.0 },
             y + baseline_in_line,
         )
+    }
+
+    /// Width of the inline content starting at `toks[from]` up to the next break
+    /// opportunity (a wrapping space, a forced break, or after a wrapping atomic inline).
+    fn unbreakable_width(
+        &mut self,
+        toks: &[Tok],
+        from: usize,
+        root: BoxId,
+        cbw: f32,
+        cbh: Option<f32>,
+    ) -> f32 {
+        // Bounded scan: long nowrap runs would otherwise make line breaking quadratic.
+        // Beyond the bound the remaining glued content is ignored (approximation).
+        const MAX_SCAN: usize = 64;
+        let mut w = 0.0;
+        for t in toks[from.min(toks.len())..].iter().take(MAX_SCAN) {
+            match t {
+                Tok::Word { b, text } => w += self.word_width(&self.style(*b), text).0,
+                Tok::Space { b, text, .. } => {
+                    if wraps(self.style(*b).white_space) {
+                        break;
+                    }
+                    w += self.space_width(*b, text);
+                }
+                Tok::Start(sb) => w += self.edge_w(*sb, cbw, true),
+                Tok::End(eb) => w += self.edge_w(*eb, cbw, false),
+                Tok::Atomic(ab) => {
+                    if wraps(self.style(root).white_space) {
+                        break;
+                    }
+                    w += self.atomic_size_hint(*ab, cbw, cbh).1;
+                }
+                Tok::Break => break,
+                Tok::Float(_) | Tok::Abs(_) | Tok::Marker(_) => {}
+            }
+        }
+        w
     }
 
     #[allow(clippy::too_many_arguments)]

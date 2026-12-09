@@ -36,6 +36,12 @@ pub trait StyleLoader {
         let _ = base;
         href.to_string()
     }
+    /// (x-height / em, advance of '0' / em) of the primary font for a family list, used by
+    /// the `ex` and `ch` units. None = no font information (0.5em fallback).
+    fn font_ratios(&self, families: &[String], weight: u16, italic: bool) -> Option<(f32, f32)> {
+        let _ = (families, weight, italic);
+        None
+    }
 }
 
 /// The default loader: no external resources (reported as unsupported).
@@ -846,7 +852,7 @@ pub fn compute_with(doc: &Document, ctx: Context, loader: &dyn StyleLoader) -> S
         let parent = parent.unwrap_or_else(ComputedStyle::initial);
         let won = cascade(&mut entries, &mut unsupported, &rules, loader, parent.rtl);
         let mut s = ComputedStyle::inherit_from(&parent);
-        apply_all(&mut s, &parent, &won, ctx, root_font);
+        apply_all(&mut s, &parent, &won, ctx, root_font, loader);
         fixup(&mut s, has_parent, doc, el, &parent);
         if doc.name(el) == Some("html") && !has_parent {
             root_font = s.font_size;
@@ -862,7 +868,7 @@ pub fn compute_with(doc: &Document, ctx: Context, loader: &dyn StyleLoader) -> S
             }
             let won = cascade(&mut es, &mut unsupported, &rules, loader, s.rtl);
             let mut ps = ComputedStyle::inherit_from(&s);
-            apply_all(&mut ps, &s, &won, ctx, root_font);
+            apply_all(&mut ps, &s, &won, ctx, root_font, loader);
             if matches!(p, PseudoElement::Before | PseudoElement::After) {
                 if ps.content.is_none() || ps.display == Display::None {
                     continue;
@@ -1156,6 +1162,7 @@ fn apply_all(
     won: &HashMap<String, Sv>,
     ctx: Context,
     root_font: f32,
+    loader: &dyn StyleLoader,
 ) {
     let init = ComputedStyle::initial();
     // Ok(value) or Err(true = take parent, false = take initial).
@@ -1168,10 +1175,11 @@ fn apply_all(
             x => Ok(x.clone()),
         })
     };
-    let unit_px = |u: Unit, font: f32| -> f32 {
+    let unit_px_r = |u: Unit, font: f32, r: Option<(f32, f32)>| -> f32 {
         match u {
             Unit::Em => font,
-            Unit::Ex | Unit::Ch => font * 0.5,
+            Unit::Ex => font * r.map_or(0.5, |r| r.0),
+            Unit::Ch => font * r.map_or(0.5, |r| r.1),
             Unit::Rem => root_font,
             Unit::Vw => ctx.viewport_w / 100.0,
             Unit::Vh => ctx.viewport_h / 100.0,
@@ -1180,7 +1188,7 @@ fn apply_all(
             _ => 1.0,
         }
     };
-    let len_px = |l: Len, font: f32| -> Lpa {
+    let len_px_r = |l: Len, font: f32, r: Option<(f32, f32)>| -> Lpa {
         match l.1 {
             Unit::Calc(c) => {
                 let mut px = 0.0;
@@ -1189,7 +1197,7 @@ fn apply_all(
                     if *u == Unit::Percent {
                         pct += c[k];
                     } else {
-                        px += c[k] * unit_px(*u, font);
+                        px += c[k] * unit_px_r(*u, font, r);
                     }
                 }
                 if pct == 0.0 {
@@ -1200,8 +1208,7 @@ fn apply_all(
             }
             Unit::Px => Lpa::Px(l.0),
             Unit::Em => Lpa::Px(l.0 * font),
-            Unit::Ex => Lpa::Px(l.0 * font * 0.5),
-            Unit::Ch => Lpa::Px(l.0 * font * 0.5),
+            Unit::Ex | Unit::Ch => Lpa::Px(l.0 * unit_px_r(l.1, font, r)),
             Unit::Rem => Lpa::Px(l.0 * root_font),
             Unit::Percent => Lpa::Percent(l.0),
             Unit::Vw => Lpa::Px(l.0 * ctx.viewport_w / 100.0),
@@ -1232,6 +1239,46 @@ fn apply_all(
         _ => None,
     };
 
+    match resolve("font-weight") {
+        Some(Err(true)) => s.font_weight = parent.font_weight,
+        Some(Err(false)) => s.font_weight = init.font_weight,
+        Some(Ok(Sv::Weight(w))) => s.font_weight = w,
+        Some(Ok(Sv::Bolder)) => {
+            let p = parent.font_weight;
+            s.font_weight = if p < 350 {
+                400
+            } else if p < 550 {
+                700
+            } else {
+                900
+            };
+        }
+        Some(Ok(Sv::Lighter)) => {
+            let p = parent.font_weight;
+            s.font_weight = if p < 100 {
+                p
+            } else if p < 550 {
+                100
+            } else if p < 750 {
+                400
+            } else {
+                700
+            };
+        }
+        _ => {}
+    }
+    prop!("font-style", italic, |v: Sv| kwv(v).map(|k| k != "normal"));
+    prop!("font-variant", small_caps, |v: Sv| kwv(v)
+        .map(|k| k == "small-caps"));
+    prop!("font-family", font_family, |v: Sv| match v {
+        Sv::Family(f) => Some(f),
+        _ => None,
+    });
+    // ex/ch need the primary font's x-height and '0' advance (CSS Values 4); without a
+    // font provider they fall back to 0.5em.
+    let own_r = loader.font_ratios(&s.font_family, s.font_weight, s.italic);
+    let parent_r = loader.font_ratios(&parent.font_family, parent.font_weight, parent.italic);
+    let len_px = |l: Len, font: f32| len_px_r(l, font, own_r);
     // font-size first: em/percent are relative to the parent's font size.
     match resolve("font-size") {
         Some(Err(true)) => s.font_size = parent.font_size,
@@ -1240,7 +1287,7 @@ fn apply_all(
         Some(Ok(Sv::Larger)) => s.font_size = parent.font_size * 1.2,
         Some(Ok(Sv::Smaller)) => s.font_size = parent.font_size / 1.2,
         Some(Ok(Sv::Len(l))) => {
-            s.font_size = match len_px(l, parent.font_size) {
+            s.font_size = match len_px_r(l, parent.font_size, parent_r) {
                 Lpa::Px(p) => p,
                 Lpa::Percent(p) => parent.font_size * p / 100.0,
                 Lpa::Calc(px, p) => px + parent.font_size * p / 100.0,
@@ -1427,41 +1474,6 @@ fn apply_all(
     prop!("z-index", z_index, |v: Sv| match v {
         Sv::Int(i) => Some(Some(i)),
         Sv::Auto => Some(None),
-        _ => None,
-    });
-    match resolve("font-weight") {
-        Some(Err(true)) => s.font_weight = parent.font_weight,
-        Some(Err(false)) => s.font_weight = init.font_weight,
-        Some(Ok(Sv::Weight(w))) => s.font_weight = w,
-        Some(Ok(Sv::Bolder)) => {
-            let p = parent.font_weight;
-            s.font_weight = if p < 350 {
-                400
-            } else if p < 550 {
-                700
-            } else {
-                900
-            };
-        }
-        Some(Ok(Sv::Lighter)) => {
-            let p = parent.font_weight;
-            s.font_weight = if p < 100 {
-                p
-            } else if p < 550 {
-                100
-            } else if p < 750 {
-                400
-            } else {
-                700
-            };
-        }
-        _ => {}
-    }
-    prop!("font-style", italic, |v: Sv| kwv(v).map(|k| k != "normal"));
-    prop!("font-variant", small_caps, |v: Sv| kwv(v)
-        .map(|k| k == "small-caps"));
-    prop!("font-family", font_family, |v: Sv| match v {
-        Sv::Family(f) => Some(f),
         _ => None,
     });
     match resolve("line-height") {

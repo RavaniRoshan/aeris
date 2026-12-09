@@ -119,7 +119,7 @@ fn render_document(
         viewport_h: h as f32,
         scripting: true,
     };
-    let styles = aeris_style::compute(&doc, ctx);
+    let styles = aeris_style::compute_with(&doc, ctx, &FontMetricsOnly(fonts));
     let lay = aeris_layout::layout(&doc, &styles, fonts, ctx);
     let mut unsupported = run.unsupported.clone();
     unsupported.extend(styles.unsupported.iter().cloned());
@@ -129,6 +129,18 @@ fn render_document(
         unsupported,
         console,
     })
+}
+
+/// Style loader that loads no external resources (the renderer has no network or file
+/// access) but supplies font metrics for the `ex`/`ch` units.
+struct FontMetricsOnly<'a, 'b>(&'a Fonts<BrokeredFonts<'b>>);
+impl aeris_style::StyleLoader for FontMetricsOnly<'_, '_> {
+    fn load(&self, _: Option<&str>, _: &str) -> Option<(String, String)> {
+        None
+    }
+    fn font_ratios(&self, families: &[String], weight: u16, italic: bool) -> Option<(f32, f32)> {
+        self.0.font_ratios(families, weight, italic)
+    }
 }
 
 /// Entry point of a renderer process. The IPC channel is the process's stdin (a Unix socket).

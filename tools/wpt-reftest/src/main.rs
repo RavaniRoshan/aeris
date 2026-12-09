@@ -128,6 +128,7 @@ fn reftest_meta(doc: &Document, test: &Path) -> (Vec<(bool, PathBuf)>, (u8, u64)
 struct Local<'a> {
     root: &'a Path,
     doc: &'a Path,
+    fonts: &'a aeris_text::SystemFonts,
 }
 
 impl Local<'_> {
@@ -162,6 +163,9 @@ impl aeris_style::StyleLoader for Local<'_> {
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_else(|| href.to_string())
     }
+    fn font_ratios(&self, families: &[String], weight: u16, italic: bool) -> Option<(f32, f32)> {
+        self.fonts.font_ratios(families, weight, italic)
+    }
 }
 
 impl aeris_layout::ImageSource for Local<'_> {
@@ -192,6 +196,7 @@ fn render(p: &Path, fonts: &aeris_text::SystemFonts) -> Result<Image, String> {
     let local = Local {
         root: &root,
         doc: p,
+        fonts,
     };
     let styles = aeris_style::compute_with(&doc, ctx, &local);
     let lay = aeris_layout::layout_with(&doc, &styles, fonts, ctx, &local);
