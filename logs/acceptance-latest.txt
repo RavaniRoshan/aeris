@@ -4,7 +4,9 @@ PASS    tests
 PASS    deny-engines
 PASS    js-shell
 PASS    test262
+PASS    wpt-css2
+PASS    wpt-flexbox
 PASS    render-scripts
 PASS    render
 PASS    desktop-smoke
-tests: 122 passed, 0 failed, 0 ignored
+tests: 137 passed, 0 failed, 0 ignored

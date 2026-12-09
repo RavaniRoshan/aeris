@@ -204,3 +204,24 @@ fn float_in_nowrap_line_moves_below_unbreakable_content() {
         "{d:?}"
     );
 }
+
+#[test]
+fn first_letter_wraps_punctuation_and_letter() {
+    let l = lay("<style>div::first-letter{font-size:20px} p::first-letter{float:left;width:30px;height:30px}</style><body style='margin:0;font:10px/1 Ahem'><div> \"(T)\"est</div><p style='margin:0'><span>-ab</span></p>");
+    let d = lines(&l);
+    assert!(
+        d.iter().any(|x| x == "text \"\\\"(T)\\\"\" 0,16 100"),
+        "{d:?}"
+    );
+    assert!(
+        d.iter().any(|x| x.starts_with("text \"est\" 100,16")),
+        "{d:?}"
+    );
+    // '-' is dash punctuation: it is the first letter itself; 'a' is not included.
+    assert!(
+        d.iter().any(|x| x == "block <anonymous> 0,20 30x30"),
+        "{d:?}"
+    );
+    assert!(d.iter().any(|x| x == "text \"-\" 0,28 10"), "{d:?}");
+    assert!(d.iter().any(|x| x == "text \"ab\" 30,28 20"), "{d:?}");
+}

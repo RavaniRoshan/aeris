@@ -1,0 +1,9 @@
+[package]
+name = "aeris-unicode"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# ADR 0009: Unicode character properties from ICU4X compiled data.
+[dependencies]
+icu_properties = { version = "=2.1.2", default-features = false, features = ["compiled_data"] }

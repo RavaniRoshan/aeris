@@ -106,6 +106,8 @@ struct Builder<'a> {
     counters: Vec<(String, i32)>,
     quote_depth: i32,
     unsupported: Vec<String>,
+    /// Inside list markers (not part of ::first-letter).
+    inside_markers: Vec<BoxId>,
 }
 
 const REPLACED: &[&str] = &[
@@ -377,10 +379,156 @@ impl Builder<'_> {
                 None,
             );
             self.t.boxes[b].children.push(t);
+            self.inside_markers.push(b);
             b
         } else {
             self.new_box(BoxKind::Marker(text), st, None)
         }
+    }
+
+    // ---------- ::first-letter (CSS Pseudo-Elements 4 section 2.1) ----------
+
+    /// Wrap the first letter of every block container that has a `::first-letter` style.
+    /// Runs after anonymous box fixup. Boxes are visited in creation order (ancestors
+    /// first), so a descendant's first letter nests inside the ancestor's.
+    fn first_letters(&mut self) {
+        let n = self.t.boxes.len();
+        for b in 0..n {
+            let x = &self.t.boxes[b];
+            if !matches!(
+                x.kind,
+                BoxKind::Block | BoxKind::TableCell | BoxKind::TableCaption
+            ) {
+                continue;
+            }
+            let Some(el) = x.node else { continue };
+            if self.styles.pseudo(el, PseudoElement::FirstLine).is_some() {
+                self.note("::first-line (styles not applied)");
+            }
+            let Some(fl) = self.styles.pseudo(el, PseudoElement::FirstLetter) else {
+                continue;
+            };
+            let fl = fl.clone();
+            if let Some((parent, idx)) = self.first_text(b, 0) {
+                self.split_first_letter(parent, idx, fl);
+            }
+        }
+    }
+
+    /// The first text box on the first line of `b`: (parent, child index).
+    fn first_text(&self, b: BoxId, depth: u32) -> Option<(BoxId, usize)> {
+        if depth > 64 {
+            return None;
+        }
+        for (i, &k) in self.t.boxes[b].children.iter().enumerate() {
+            if self.t.is_out_of_flow(k) || self.inside_markers.contains(&k) {
+                continue;
+            }
+            let kb = &self.t.boxes[k];
+            match &kb.kind {
+                BoxKind::Text(t) => {
+                    let collapsible = !matches!(
+                        kb.style.white_space,
+                        aeris_style::WhiteSpace::Pre
+                            | aeris_style::WhiteSpace::PreWrap
+                            | aeris_style::WhiteSpace::BreakSpaces
+                    );
+                    if collapsible
+                        && t.chars()
+                            .all(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}'))
+                    {
+                        continue;
+                    }
+                    return Some((b, i));
+                }
+                BoxKind::Marker(_) => continue,
+                BoxKind::Inline => {
+                    if let Some(r) = self.first_text(k, depth + 1) {
+                        return Some(r);
+                    }
+                }
+                BoxKind::Block if self.t.is_block_level(k) => {
+                    if let Some(r) = self.first_text(k, depth + 1) {
+                        return Some(r);
+                    }
+                    // A block with no line boxes does not end the search; one with
+                    // content that is not text (e.g. an image) does.
+                    if self.has_inflow_content(k) {
+                        return None;
+                    }
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    fn has_inflow_content(&self, b: BoxId) -> bool {
+        self.t.boxes[b].children.iter().any(|&k| {
+            !self.t.is_out_of_flow(k)
+                && match &self.t.boxes[k].kind {
+                    BoxKind::Text(t) => !t.trim().is_empty(),
+                    BoxKind::Inline | BoxKind::Block => self.has_inflow_content(k),
+                    BoxKind::Marker(_) => false,
+                    _ => true,
+                }
+        })
+    }
+
+    fn split_first_letter(&mut self, parent: BoxId, idx: usize, fl: ComputedStyle) {
+        let k = self.t.boxes[parent].children[idx];
+        let BoxKind::Text(text) = self.t.boxes[k].kind.clone() else {
+            return;
+        };
+        let chars: Vec<(usize, char)> = text.char_indices().collect();
+        let mut i = 0;
+        while i < chars.len() && chars[i].1.is_whitespace() {
+            i += 1;
+        }
+        let start = i;
+        while i < chars.len() && aeris_unicode::is_first_letter_punctuation(chars[i].1) {
+            i += 1;
+        }
+        // The letter: the next character that is not a space (with its combining marks).
+        if i >= chars.len() || chars[i].1.is_whitespace() {
+            return;
+        }
+        i += 1;
+        while i < chars.len() && is_mark(chars[i].1) {
+            i += 1;
+        }
+        while i < chars.len() && aeris_unicode::is_first_letter_punctuation(chars[i].1) {
+            i += 1;
+        }
+        let byte = |j: usize| chars.get(j).map_or(text.len(), |c| c.0);
+        let (lead, letter, rest) = (
+            &text[..byte(start)],
+            &text[byte(start)..byte(i)],
+            &text[byte(i)..],
+        );
+        let text_style = self.t.boxes[k].style.clone();
+        let kind = if fl.floats() {
+            BoxKind::Block
+        } else {
+            BoxKind::Inline
+        };
+        let fls = Rc::new(fl);
+        let flb = self.new_box(kind, fls.clone(), None);
+        let lt = self.new_box(
+            BoxKind::Text(letter.to_string()),
+            Rc::new(fls.anonymous_child(Display::Inline)),
+            None,
+        );
+        self.t.boxes[flb].children.push(lt);
+        let mut repl = vec![];
+        if !lead.is_empty() {
+            repl.push(self.new_box(BoxKind::Text(lead.to_string()), text_style.clone(), None));
+        }
+        repl.push(flb);
+        if !rest.is_empty() {
+            repl.push(self.new_box(BoxKind::Text(rest.to_string()), text_style, None));
+        }
+        self.t.boxes[parent].children.splice(idx..idx + 1, repl);
     }
 
     fn replaced_size(&mut self, el: NodeId, name: &str) -> (Option<(f32, f32)>, Option<usize>) {
@@ -904,6 +1052,7 @@ pub(crate) fn build(
         counters: vec![],
         quote_depth: 0,
         unsupported: vec![],
+        inside_markers: vec![],
     };
     let root_el = doc
         .node(doc.root)
@@ -918,8 +1067,18 @@ pub(crate) fn build(
         b.node(r, &mut out, &init);
         if let Some(&root) = out.first() {
             b.fixup(root);
+            b.first_letters();
             b.t.root = Some(root);
         }
     }
     (b.t, b.unsupported)
+}
+
+/// Unicode combining marks (Mn, Mc, Me) stay with the preceding letter.
+fn is_mark(c: char) -> bool {
+    use aeris_unicode::GeneralCategory as G;
+    matches!(
+        aeris_unicode::general_category(c),
+        G::NonspacingMark | G::SpacingMark | G::EnclosingMark
+    )
 }
