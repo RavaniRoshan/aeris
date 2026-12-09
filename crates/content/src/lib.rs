@@ -160,9 +160,45 @@ impl aeris_layout::ImageSource for ResourceBroker {
     }
 }
 
-/// External classic scripts through the broker.
-struct BrokerScripts(Rc<ResourceBroker>);
-impl aeris_webapi::ScriptSource for BrokerScripts {
+/// Maximum fetch() calls per page.
+const MAX_FETCHES: u32 = 1000;
+
+/// External classic scripts and fetch() through the broker.
+struct BrokerScripts(Rc<ResourceBroker>, u32);
+impl aeris_webapi::PageLoader for BrokerScripts {
+    fn fetch(&mut self, url: &str, method: &str) -> Result<aeris_webapi::FetchResponse, String> {
+        if self.1 >= MAX_FETCHES {
+            return Err("too many fetch() requests".into());
+        }
+        self.1 += 1;
+        let b = &self.0;
+        let req = b.next.get();
+        b.next.set(req.wrapping_add(1));
+        send(
+            &b.chan,
+            &ToBrowser::Fetch {
+                req,
+                url: url.to_string(),
+                method: method.to_string(),
+            },
+        );
+        let page_origin = b.base.as_ref().map(|u| u.origin());
+        match recv(&b.chan) {
+            ToRenderer::FetchResult { req: r, result } if r == req => result.map(|f| {
+                let same = url::Url::parse(&f.url).ok().map(|u| u.origin()) == page_origin;
+                aeris_webapi::FetchResponse {
+                    url: f.url,
+                    status: f.status,
+                    status_text: f.status_text,
+                    headers: f.headers,
+                    body: f.body,
+                    redirected: f.redirected,
+                    kind: if same { "basic" } else { "cors" },
+                }
+            }),
+            m => panic!("renderer: unexpected reply to Fetch: {m:?}"),
+        }
+    }
     fn fetch_script(&mut self, src: &str) -> Result<String, String> {
         let u = self.0.resolve(None, src).ok_or("invalid script URL")?;
         let (_, mime, bytes) = self.0.get(&u, aeris_ipc::ResourceKind::Script)?;
@@ -455,7 +491,7 @@ fn load_page(
         doc,
         js_limits,
         Box::new(layout.clone()),
-        &mut BrokerScripts(res),
+        Box::new(BrokerScripts(res, 0)),
         doc_url,
     );
     let lines: Vec<String> = run
@@ -984,6 +1020,11 @@ pub trait ResourceFetcher {
         kind: aeris_ipc::ResourceKind,
         url: &str,
     ) -> Result<(String, String, Vec<u8>), String>;
+    /// `fetch()` from page script: policy, same-origin/CORS and header filtering applied.
+    fn fetch_api(&self, url: &str, method: &str) -> Result<aeris_ipc::FetchResponse, String> {
+        let _ = (url, method);
+        Err("network access is not available".into())
+    }
 }
 
 /// No network: every subresource request fails.
@@ -1253,6 +1294,14 @@ impl RendererHost {
                     let face = char::from_u32(ch).and_then(|c| fonts.fallback(c));
                     self.send(&ToRenderer::FallbackReply { ch, face })?;
                 }
+                ToBrowser::Fetch { req, url, method } => {
+                    let result = match fetcher.fetch_api(&url, &method) {
+                        Ok(r) if r.body.len() + 4096 < aeris_ipc::MAX_MESSAGE => Ok(r),
+                        Ok(_) => Err("response too large".to_string()),
+                        Err(e) => Err(e),
+                    };
+                    self.send(&ToRenderer::FetchResult { req, result })?;
+                }
                 ToBrowser::NeedResource { req, kind, url } => {
                     let result = match fetcher.fetch(kind, &url) {
                         Ok((u, m, data))
@@ -1341,7 +1390,64 @@ pub struct NetFetcher {
     pub document: aeris_net::Url,
 }
 
+/// CORS-safelisted response header names (Fetch Standard).
+const SAFELISTED: &[&str] = &[
+    "cache-control",
+    "content-language",
+    "content-length",
+    "content-type",
+    "expires",
+    "last-modified",
+    "pragma",
+];
+
 impl ResourceFetcher for NetFetcher {
+    fn fetch_api(&self, url: &str, method: &str) -> Result<aeris_ipc::FetchResponse, String> {
+        let u = aeris_net::parse_url(url, None).map_err(|e| e.to_string())?;
+        if !matches!(u.scheme(), "http" | "https" | "data") {
+            return Err(format!("fetch() of {} URLs is not allowed", u.scheme()));
+        }
+        if self.document.scheme() == "https" && u.scheme() == "http" {
+            return Err("blocked: mixed content".into());
+        }
+        let r = aeris_net::fetch(&u, &self.policy).map_err(|e| e.to_string())?;
+        let doc_origin = self.document.origin();
+        let same = r.url.scheme() == "data" || r.url.origin() == doc_origin;
+        let mut headers: Vec<(String, String)> = r
+            .headers
+            .iter()
+            .filter(|(k, _)| k != "set-cookie" && k != "set-cookie2")
+            .cloned()
+            .collect();
+        if !same {
+            // CORS check (no credentials mode: `*` or an exact origin match).
+            let allow = r.header("access-control-allow-origin").map(str::trim);
+            let origin = doc_origin.ascii_serialization();
+            if !(allow == Some("*") || allow == Some(origin.as_str())) {
+                return Err(
+                    "blocked by CORS policy (no matching Access-Control-Allow-Origin)".into(),
+                );
+            }
+            let exposed: Vec<String> = r
+                .header("access-control-expose-headers")
+                .unwrap_or("")
+                .split(',')
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty() && s != "*")
+                .collect();
+            headers.retain(|(k, _)| SAFELISTED.contains(&k.as_str()) || exposed.contains(k));
+        }
+        let body = if method == "HEAD" { vec![] } else { r.body };
+        Ok(aeris_ipc::FetchResponse {
+            url: r.url.to_string(),
+            status: r.status,
+            status_text: String::new(),
+            headers,
+            body,
+            redirected: r.redirected,
+        })
+    }
+
     fn fetch(
         &self,
         _kind: aeris_ipc::ResourceKind,

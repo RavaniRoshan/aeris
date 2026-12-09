@@ -14,6 +14,7 @@ use aeris_js::vm::{
 use std::collections::HashMap;
 
 mod cssom;
+mod fetch;
 pub mod forms;
 mod location;
 pub use cssom::{BoxGeom, LayoutQueries, NoLayout};
@@ -99,6 +100,8 @@ struct DomHost {
     url: String,
     /// Navigation requested by script (absolute URL), taken by the embedder.
     navigation: Option<String>,
+    /// Embedder network access (external scripts, fetch()).
+    loader: Box<dyn PageLoader>,
 }
 
 fn pack(id: NodeId) -> u64 {
@@ -1881,7 +1884,13 @@ fn run_event_loop(vm: &mut Vm, errors: &mut Vec<String>) -> Result<(), Abrupt> {
 
 // ---------- realm setup ----------
 
-fn install(vm: &mut Vm, doc: Document, layout: Box<dyn LayoutQueries>, url: &str) {
+fn install(
+    vm: &mut Vm,
+    doc: Document,
+    layout: Box<dyn LayoutQueries>,
+    url: &str,
+    loader: Box<dyn PageLoader>,
+) {
     let op = vm.intr.object_proto;
     let ep = vm.intr.error_proto;
     let et = vm.alloc(Some(op), Kind::Ordinary);
@@ -1931,6 +1940,7 @@ fn install(vm: &mut Vm, doc: Document, layout: Box<dyn LayoutQueries>, url: &str
     cssom::install_window_cssom(vm, computed_style);
     location::install_location(vm, document);
     forms::install_forms(vm, element, document);
+    fetch::install_fetch(vm);
     interface(vm, "EventTarget", et, illegal_ctor);
     let nc = interface(vm, "Node", node, illegal_ctor);
     for (n, v) in [
@@ -2035,6 +2045,7 @@ fn install(vm: &mut Vm, doc: Document, layout: Box<dyn LayoutQueries>, url: &str
         layout,
         url: url.to_string(),
         navigation: None,
+        loader,
     };
     let root = host.doc.root;
     let dw = wrap(vm, &mut host, root);
@@ -2060,21 +2071,40 @@ pub fn run_page_scripts(doc: Document, limits: aeris_js::Limits) -> (Document, S
         doc,
         limits,
         Box::new(NoLayout),
-        &mut NoScripts,
+        Box::new(NoScripts),
         "about:blank",
     );
     (page.into_document(), run)
 }
 
-/// Fetches classic external scripts (`<script src>`); `src` is the attribute value (the
-/// implementation resolves it against the document URL and applies its network policy).
-pub trait ScriptSource {
-    fn fetch_script(&mut self, src: &str) -> Result<String, String>;
+/// A `fetch()` response as delivered by the embedder (already policy- and CORS-filtered).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FetchResponse {
+    pub url: String,
+    pub status: u16,
+    pub status_text: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    pub redirected: bool,
+    /// "basic" (same-origin) or "cors".
+    pub kind: &'static str,
 }
 
-/// No network: external scripts are reported unsupported.
+/// Network access for a page, provided by the embedder (which applies its network policy).
+pub trait PageLoader {
+    /// Classic external scripts (`<script src>`); `src` is the attribute value. An empty
+    /// error means "no network available" (reported as unsupported).
+    fn fetch_script(&mut self, src: &str) -> Result<String, String>;
+    /// `fetch()`: absolute URL, method GET or HEAD.
+    fn fetch(&mut self, url: &str, method: &str) -> Result<FetchResponse, String> {
+        let _ = (url, method);
+        Err("network access is not available".into())
+    }
+}
+
+/// No network: external scripts are reported unsupported and `fetch()` rejects.
 pub struct NoScripts;
-impl ScriptSource for NoScripts {
+impl PageLoader for NoScripts {
     fn fetch_script(&mut self, _: &str) -> Result<String, String> {
         Err(String::new())
     }
@@ -2102,7 +2132,7 @@ impl Page {
         doc: Document,
         limits: aeris_js::Limits,
         layout: Box<dyn LayoutQueries>,
-        scripts_src: &mut dyn ScriptSource,
+        loader: Box<dyn PageLoader>,
         url: &str,
     ) -> (Page, ScriptRun) {
         let mut run = ScriptRun::default();
@@ -2121,7 +2151,7 @@ impl Page {
             );
         }
         let mut vm = Vm::new(limits);
-        install(&mut vm, doc, layout, url);
+        install(&mut vm, doc, layout, url, loader);
         let mut terminated = false;
         for s in scripts {
             let (src, ty, text) = with_host(&mut vm, |_, h| {
@@ -2146,18 +2176,20 @@ impl Page {
             }
             let text = match src {
                 None => text,
-                Some(src) => match scripts_src.fetch_script(&src) {
-                    Ok(t) => t,
-                    Err(e) if e.is_empty() => {
-                        note(&mut run, "external scripts (no network)");
-                        continue;
+                Some(src) => {
+                    match with_host(&mut vm, |_, h| Ok(h.loader.fetch_script(&src))).unwrap() {
+                        Ok(t) => t,
+                        Err(e) if e.is_empty() => {
+                            note(&mut run, "external scripts (no network)");
+                            continue;
+                        }
+                        Err(e) => {
+                            // HTML fires `error` at the script element; we report it instead.
+                            run.errors.push(format!("Failed to load script {src}: {e}"));
+                            continue;
+                        }
                     }
-                    Err(e) => {
-                        // HTML fires `error` at the script element; we report it instead.
-                        run.errors.push(format!("Failed to load script {src}: {e}"));
-                        continue;
-                    }
-                },
+                }
             };
             match aeris_js::eval_in(&mut vm, &text) {
                 aeris_js::Outcome::Normal => {}

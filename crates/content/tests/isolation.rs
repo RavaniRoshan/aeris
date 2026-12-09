@@ -103,7 +103,7 @@ fn scripts_run_inside_the_sandboxed_renderer() {
         document.body.style.backgroundColor = 'rgb(10, 20, 30)';
         document.getElementById('p').textContent = 'changed by script';
         console.log('hello from page', 1 + 1);
-        let fsOk = typeof require === 'undefined' && typeof fetch === 'undefined';
+        let fsOk = typeof require === 'undefined' && typeof process === 'undefined';
         console.log('no fs/network APIs:', fsOk);
         null.boom;
     </script><noscript>hidden when scripting</noscript>";
@@ -612,5 +612,71 @@ fn forms_focus_typing_toggles_and_get_submission() {
         f.unsupported.iter().any(|u| u.contains("POST")),
         "{:?}",
         f.unsupported
+    );
+}
+
+fn tiny_server(conns: usize, respond: fn(&str) -> String) -> u16 {
+    use std::io::{BufRead, BufReader, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in l.incoming().take(conns) {
+            let mut s = s.unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut first = String::new();
+            r.read_line(&mut first).unwrap();
+            loop {
+                let mut x = String::new();
+                if r.read_line(&mut x).unwrap() == 0 || x == "\r\n" {
+                    break;
+                }
+            }
+            let path = first.split(' ').nth(1).unwrap_or("").to_string();
+            let _ = s.write_all(respond(&path).as_bytes());
+        }
+    });
+    port
+}
+
+#[test]
+fn fetch_same_origin_and_cors() {
+    let a = tiny_server(1, |_| {
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Secret: 1\r\nSet-Cookie: s=1\r\nContent-Length: 9\r\n\r\n{\"v\":42}\n".into()
+    });
+    let b = tiny_server(2, |p| {
+        if p == "/open" {
+            "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nContent-Type: text/plain\r\nX-Hidden: 1\r\nContent-Length: 4\r\n\r\nopen".into()
+        } else {
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 6\r\n\r\nsecret".into()
+        }
+    });
+    let fonts = LocalFonts::load().unwrap();
+    let mut h = RendererHost::spawn(exe(), &[], fonts.catalog()).unwrap();
+    let doc_url = format!("http://127.0.0.1:{a}/index.html");
+    let fetcher = aeris_content::NetFetcher {
+        policy: aeris_net::Policy::default(),
+        document: aeris_net::parse_url(&doc_url, None).unwrap(),
+    };
+    let html = format!(
+        "<script>\
+         fetch('/data.json').then(r => {{ console.log('same', r.type, r.headers.get('x-secret'), r.headers.get('set-cookie')); return r.json(); }}).then(j => console.log('v', j.v));\
+         fetch('http://127.0.0.1:{b}/open').then(r => {{ console.log('cors', r.type, r.headers.get('content-type'), r.headers.get('x-hidden')); return r.text(); }}).then(t => console.log('text', t));\
+         fetch('http://127.0.0.1:{b}/closed').then(r => r.text()).then(t => console.log('LEAK', t), e => console.log('blocked', e.name));\
+         </script>"
+    );
+    let f = h
+        .load_with(&fonts, &fetcher, DocId(11), 1, &doc_url, &html, 200, 100)
+        .unwrap();
+    let mut c = f.console.clone();
+    c.sort();
+    assert_eq!(
+        c,
+        vec![
+            "blocked TypeError",
+            "cors cors text/plain null",
+            "same basic 1 null",
+            "text open",
+            "v 42",
+        ]
     );
 }

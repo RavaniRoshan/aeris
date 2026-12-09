@@ -244,7 +244,7 @@ fn layout_queries_and_input_events() {
         doc,
         aeris_js::Limits::default(),
         Box::new(FakeLayout),
-        &mut NoScripts,
+        Box::new(NoScripts),
         "about:blank",
     );
     assert_eq!(run.errors, Vec::<String>::new());
@@ -296,7 +296,7 @@ fn location_reports_url_and_records_navigation() {
         doc,
         aeris_js::Limits::default(),
         Box::new(NoLayout),
-        &mut NoScripts,
+        Box::new(NoScripts),
         "http://127.0.0.1:8000/dir/page.html?q=1#frag",
     );
     assert_eq!(run.errors, Vec::<String>::new());
@@ -306,4 +306,63 @@ fn location_reports_url_and_records_navigation() {
         Some("http://127.0.0.1:8000/other.html")
     );
     assert_eq!(page.take_navigation(), None);
+}
+
+struct FakeNet;
+impl PageLoader for FakeNet {
+    fn fetch_script(&mut self, _: &str) -> Result<String, String> {
+        Err(String::new())
+    }
+    fn fetch(&mut self, url: &str, method: &str) -> Result<FetchResponse, String> {
+        if url.ends_with("/down") {
+            return Err("connection refused".into());
+        }
+        Ok(FetchResponse {
+            url: url.to_string(),
+            status: if url.ends_with("/missing") { 404 } else { 200 },
+            status_text: "OK".into(),
+            headers: vec![
+                ("Content-Type".into(), "application/json".into()),
+                ("x-a".into(), "1".into()),
+                ("x-a".into(), "2".into()),
+            ],
+            body: format!("{{\"m\":\"{method}\",\"n\":[1,2]}}").into_bytes(),
+            redirected: false,
+            kind: "basic",
+        })
+    }
+}
+
+#[test]
+fn fetch_text_json_headers_and_errors() {
+    let html = "<script>
+        fetch('api').then(r => { console.log(r.status, r.ok, r.url, r.type, r.headers.get('content-type'), r.headers.get('X-A'), r.headers.has('nope'), r.bodyUsed); return r.json(); })
+          .then(j => console.log('json', j.m, j.n.length));
+        fetch('/missing', {method: 'head'}).then(r => r.text()).then(t => console.log('head', JSON.stringify(t)));
+        fetch('/down').catch(e => console.log(e.name, e.message));
+        fetch('/x', {method: 'POST'}).catch(e => console.log(e.name, e.message));
+        fetch('api').then(r => { r.text(); return r.text(); }).catch(e => console.log('reuse', e.name));
+        </script>";
+    let doc = aeris_dom::parse(html, aeris_html::Limits::default()).unwrap();
+    let (_, run) = Page::load(
+        doc,
+        aeris_js::Limits::default(),
+        Box::new(NoLayout),
+        Box::new(FakeNet),
+        "http://127.0.0.1:8000/app/index.html",
+    );
+    assert_eq!(run.errors, Vec::<String>::new());
+    let mut c = run.console.clone();
+    c.sort();
+    assert_eq!(
+        c,
+        vec![
+            "200 true http://127.0.0.1:8000/app/api basic application/json 1, 2 false false",
+            "TypeError Failed to fetch: connection refused",
+            "TypeError fetch: method POST is not supported",
+            "head \"\"",
+            "json GET 2",
+            "reuse TypeError",
+        ]
+    );
 }

@@ -9,7 +9,7 @@ use aeris_layout::{DisplayList, Glyph, Item, Rgba};
 use aeris_text::{FaceInfo, FontCatalog};
 use std::io::{Read, Write};
 
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;
 pub const MAX_MESSAGE: usize = 64 << 20;
 pub const MAX_ITEMS: usize = 2_000_000;
 pub const MAX_GLYPHS: usize = 8_000_000;
@@ -51,6 +51,11 @@ pub enum ToRenderer {
         /// Document URL (base for subresources); `about:blank` for none.
         url: String,
         html: String,
+    },
+    /// Reply to `Fetch`.
+    FetchResult {
+        req: u32,
+        result: Result<FetchResponse, String>,
     },
     /// Reply to `NeedResource`: Ok((final URL, MIME essence, bytes)) or an error message.
     Resource {
@@ -109,6 +114,17 @@ pub const MAX_KEY_LEN: usize = 64;
 pub const MAX_URL_LEN: usize = 8192;
 pub const MAX_TITLE_LEN: usize = 1024;
 
+/// A filtered `fetch()` response (headers already restricted for cross-origin responses).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FetchResponse {
+    pub url: String,
+    pub status: u16,
+    pub status_text: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    pub redirected: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResourceKind {
     Stylesheet,
@@ -145,6 +161,13 @@ pub enum ToBrowser {
     },
     NeedFallback {
         ch: u32,
+    },
+    /// `fetch()` from page script (absolute URL; GET or HEAD). The browser applies its
+    /// network policy, same-origin/CORS checks and response header filtering.
+    Fetch {
+        req: u32,
+        url: String,
+        method: String,
     },
     /// Subresource request from the renderer (absolute URL; the browser applies its network
     /// policy). `kind`: see [`ResourceKind`].
@@ -523,6 +546,29 @@ impl ToRenderer {
                 e.str(url);
                 e.str(html);
             }
+            ToRenderer::FetchResult { req, result } => {
+                e.u8(11);
+                e.u32(*req);
+                match result {
+                    Ok(r) => {
+                        e.bool(true);
+                        e.str(&r.url);
+                        e.u16(r.status);
+                        e.str(&r.status_text);
+                        e.u32(r.headers.len() as u32);
+                        for (k, v) in &r.headers {
+                            e.str(k);
+                            e.str(v);
+                        }
+                        e.bytes(&r.body);
+                        e.bool(r.redirected);
+                    }
+                    Err(m) => {
+                        e.bool(false);
+                        e.str(m);
+                    }
+                }
+            }
             ToRenderer::Resource { req, result } => {
                 e.u8(10);
                 e.u32(*req);
@@ -604,6 +650,32 @@ impl ToRenderer {
                 url: d.str()?,
                 html: d.str()?,
             },
+            11 => {
+                let req = d.u32()?;
+                let result = if d.bool()? {
+                    let url = d.str()?;
+                    let status = d.u16()?;
+                    let status_text = d.str()?;
+                    let n = d.count(8, 1000)?;
+                    let mut headers = vec![];
+                    for _ in 0..n {
+                        headers.push((d.str()?, d.str()?));
+                    }
+                    let body = d.bytes()?;
+                    let redirected = d.bool()?;
+                    Ok(FetchResponse {
+                        url,
+                        status,
+                        status_text,
+                        headers,
+                        body,
+                        redirected,
+                    })
+                } else {
+                    Err(d.str()?)
+                };
+                ToRenderer::FetchResult { req, result }
+            }
             10 => {
                 let req = d.u32()?;
                 let result = if d.bool()? {
@@ -727,6 +799,12 @@ impl ToBrowser {
                 e.u8(6);
                 e.bool(*file_read_allowed);
             }
+            ToBrowser::Fetch { req, url, method } => {
+                e.u8(8);
+                e.u32(*req);
+                e.str(url);
+                e.str(method);
+            }
             ToBrowser::NeedResource { req, kind, url } => {
                 e.u8(7);
                 e.u32(*req);
@@ -787,6 +865,15 @@ impl ToBrowser {
             6 => ToBrowser::ProbeResult {
                 file_read_allowed: d.bool()?,
             },
+            8 => {
+                let req = d.u32()?;
+                let url = d.str()?;
+                let method = d.str()?;
+                if url.len() > MAX_URL_LEN || !matches!(method.as_str(), "GET" | "HEAD") {
+                    return Err(IpcError::Malformed("fetch request"));
+                }
+                ToBrowser::Fetch { req, url, method }
+            }
             7 => {
                 let req = d.u32()?;
                 let kind = match d.u8()? {
@@ -973,6 +1060,21 @@ mod tests {
                 req: 5,
                 result: Err("blocked".into()),
             },
+            ToRenderer::FetchResult {
+                req: 6,
+                result: Ok(FetchResponse {
+                    url: "http://127.0.0.1/a".into(),
+                    status: 404,
+                    status_text: "Not Found".into(),
+                    headers: vec![("content-type".into(), "text/plain".into())],
+                    body: b"x".to_vec(),
+                    redirected: true,
+                }),
+            },
+            ToRenderer::FetchResult {
+                req: 7,
+                result: Err("CORS".into()),
+            },
             ToRenderer::FontData {
                 face: 2,
                 file_index: 0,
@@ -1048,6 +1150,11 @@ mod tests {
                 req: 9,
                 kind: ResourceKind::Image,
                 url: "data:,x".into(),
+            },
+            ToBrowser::Fetch {
+                req: 10,
+                url: "http://127.0.0.1/api".into(),
+                method: "GET".into(),
             },
         ];
         for m in to_b {

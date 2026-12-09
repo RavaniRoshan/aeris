@@ -254,7 +254,7 @@ All section 8 gates. No license chosen (owner decision). No platform except Linu
   - `<img>` and `background-image` (PNG/GIF decoders per ADR 0008);
   - classic `<script src>`, refused for image/audio/video/csv MIME types.
   - Rules: no `http:` subresources in `https:` documents (mixed content); no `file:` subresources from non-file documents. Failed script loads are reported as console errors.
-- Not implemented (release blockers for the online gate): cookies, HTTP cache, HTTP/2, CORS (no `fetch()`/XHR API yet), CSP, Referrer-Policy, HSTS, certificate error UI, download handling, encoding sniffing, `<iframe>` documents, process-per-site assignment, permissions.
+- Not implemented (release blockers for the online gate): cookies, HTTP cache, HTTP/2, XMLHttpRequest, CORS preflight (only simple GET/HEAD requests exist), CSP, Referrer-Policy, HSTS, certificate error UI, download handling, encoding sniffing, `<iframe>` documents, process-per-site assignment, permissions.
 - Tests:
   - `aeris-net` unit tests against in-process loopback HTTP and HTTPS servers, using a test CA in `crates/net/src/testdata` that is trusted only via `extra_roots`. HTTPS without the CA fails with a certificate error.
   - Content integration test `subresources_are_fetched_by_the_browser_with_policy`: a real sandboxed renderer, with the stylesheet, script and image fetched over loopback, and an Internet script blocked.
@@ -292,4 +292,14 @@ All section 8 gates. No license chosen (owner decision). No platform except Linu
   - CSS decoding (BOM, then `@charset`, then the environment); XML encoding declarations.
 - Known WHATWG labels for unimplemented encodings (Shift_JIS, EUC-JP, ISO-2022-JP, GBK, gb18030, Big5, EUC-KR, KOI8-R, windows-1251, ISO-8859-2/15) produce an explicit "not supported" error rather than mojibake.
 - Used by desktop navigation (HTTP charset), the headless CLI, the WPT runner (`.headers` files, XML declarations) and renderer stylesheets and scripts (the script `charset` attribute is not honored). Errors in WPT css/CSS2 went from 17 to 6, and passes from 4568 to 4586.
+
+### fetch() (2026-12-09)
+- `fetch(url, {method})` for GET and HEAD, `Response` (status, ok, statusText (empty), url, redirected, type basic/cors, headers, bodyUsed, `text()`, `json()`), and `Headers` (`get` with comma-joined duplicates, `has`, `forEach`). The renderer has no network: requests go over IPC (`Fetch`/`FetchResult`, protocol v6, at most 1000 per page). The browser's `NetFetcher` applies:
+  - the network policy (loopback only) and mixed-content blocking;
+  - `fetch()` of `file:` is refused;
+  - same-origin responses are "basic"; cross-origin responses need `Access-Control-Allow-Origin: *` or the exact document origin (no credentials mode), otherwise the promise rejects with `TypeError("Failed to fetch: blocked by CORS policy ...")`;
+  - cross-origin headers are filtered to the CORS-safelisted names plus `Access-Control-Expose-Headers`; `Set-Cookie` is never exposed.
+- The request is performed synchronously inside the `fetch()` call; promise reactions still run asynchronously (deviation: no network concurrency, and a slow server blocks the page's script).
+- Explicitly rejected or unsupported: other methods, request bodies, `Request` objects, credentials/cookies, preflight, `arrayBuffer()`/`blob()`/`formData()`, streams, AbortSignal. HEAD is sent as a GET and the body is dropped.
+- Tests: webapi `fetch_text_json_headers_and_errors`; content `fetch_same_origin_and_cors` (real renderer, two loopback origins: same-origin JSON, allowed CORS with header filtering, blocked CORS).
 
