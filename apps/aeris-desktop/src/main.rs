@@ -26,6 +26,9 @@ fn main() -> ExitCode {
     if args.first().map(String::as_str) == Some("--type=renderer") {
         aeris_content::renderer_main();
     }
+    if args.first().map(String::as_str) == Some("--smoke-governor") {
+        return smoke_governor(args.get(1).map(String::as_str).unwrap_or(""));
+    }
     let mut click: Option<(i16, i16)> = None;
     let (smoke, target) = match args.as_slice() {
         [] => (false, None),
@@ -90,13 +93,29 @@ fn main() -> ExitCode {
     let mut click_sent = false;
     let step = 40;
     loop {
-        let ev = match win.next_event() {
-            Ok(e) => e,
+        // Wake up every 2 s for the resource governor when idle.
+        let ev = match win.next_event_timeout(2000) {
+            Ok(Some(e)) => e,
+            Ok(None) => {
+                if b.tick() {
+                    if let Ok(img) = b.compose() {
+                        let (ww, wh) = (b.ww, b.wh);
+                        let _ = win.present(&img, ww, wh);
+                    }
+                }
+                continue;
+            }
             Err(e) => {
                 eprintln!("error: {e:?}");
                 return ExitCode::from(5);
             }
         };
+        if matches!(
+            ev,
+            Event::Button { .. } | Event::Key(_) | Event::Scroll { .. }
+        ) {
+            b.touch();
+        }
         let mods = win.modifiers();
         let page_h = b.page_h();
         let mut redraw = false;
@@ -112,8 +131,10 @@ fn main() -> ExitCode {
                 if *down && *button == 1 {
                     match b.hit_chrome(*x, *y) {
                         ChromeHit::Tab(i) if i < b.tabs.len() => {
-                            b.active = i;
                             b.editing = None;
+                            if let Err(e) = b.activate(i) {
+                                eprintln!("error: {e}");
+                            }
                         }
                         ChromeHit::NewTab => {
                             b.tabs.push(Tab::new());
@@ -185,18 +206,23 @@ fn main() -> ExitCode {
                             if b.tabs.is_empty() {
                                 return ExitCode::SUCCESS;
                             }
-                            b.active = b.active.min(b.tabs.len() - 1);
                             b.editing = None;
+                            if let Err(e) = b.activate(b.active) {
+                                eprintln!("error: {e}");
+                            }
                             redraw = true;
                         }
                         0xff09 | 0xfe20 => {
                             let n = b.tabs.len();
-                            b.active = if mods.shift || sym == 0xfe20 {
+                            let next = if mods.shift || sym == 0xfe20 {
                                 (b.active + n - 1) % n
                             } else {
                                 (b.active + 1) % n
                             };
                             b.editing = None;
+                            if let Err(e) = b.activate(next) {
+                                eprintln!("error: {e}");
+                            }
                             redraw = true;
                         }
                         0x6c | 0x4c => {
@@ -443,6 +469,74 @@ fn smoke_check(win: &mut Window, img: &[u8], w: u32, h: u32, status: &str) -> Ex
         ExitCode::SUCCESS
     } else {
         println!("smoke: FAIL");
+        ExitCode::from(6)
+    }
+}
+
+/// Governor smoke test (no window): three tabs with real renderers, simulated critical
+/// pressure; background tabs must hibernate (renderer processes gone), the foreground tab
+/// and a tab with edited forms must not, and a hibernated tab must restore on activation.
+fn smoke_governor(file: &str) -> ExitCode {
+    let fonts = match aeris_text::SystemFonts::load() {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("error: {e:?}");
+            return ExitCode::from(4);
+        }
+    };
+    let mut b = Browser::new(fonts, 800, 600);
+    let url = match ui::resolve_input(file) {
+        Ok(u) => u,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    b.tabs = vec![Tab::new(), Tab::new(), Tab::new()];
+    for i in 0..3 {
+        b.active = i;
+        b.tab().navigate(url.clone());
+        if let Err(e) = b.load_active() {
+            eprintln!("error: {e}");
+            return ExitCode::from(3);
+        }
+    }
+    b.active = 0;
+    b.tabs[2].edited = true; // simulated unsaved form input
+    let pids: Vec<Option<u32>> = b.tabs.iter().map(|t| t.pid()).collect();
+    b.governor.cfg.warm_after_ms = 0;
+    b.governor.cfg.hibernate_after_ms = 0;
+    b.simulate_pressure = Some(aeris_governor::PressureLevel::Critical);
+    b.tick();
+    let after: Vec<Option<u32>> = b.tabs.iter().map(|t| t.pid()).collect();
+    let gone = |pid: Option<u32>| {
+        pid.is_some_and(|p| !std::path::Path::new(&format!("/proc/{p}")).exists())
+    };
+    println!("smoke-governor: pids before {pids:?} after {after:?}");
+    for l in &b.journal {
+        println!("smoke-governor: journal {l}");
+    }
+    let ok_fg = after[0].is_some();
+    let ok_bg = after[1].is_none() && gone(pids[1]);
+    let ok_protected = after[2].is_some();
+    if let Err(e) = b.activate(1) {
+        eprintln!("error: {e}");
+        return ExitCode::from(3);
+    }
+    let restored = b.tabs[1].pid().is_some() && !b.tabs[1].surface.rgba.is_empty();
+    println!(
+        "smoke-governor: restored tab pid {:?} surface {} lifecycle {:?} live {}",
+        b.tabs[1].pid(),
+        b.tabs[1].surface.rgba.len(),
+        b.tabs[1].lifecycle,
+        b.tabs[1].live
+    );
+    println!("smoke-governor: foreground kept {ok_fg}, background hibernated {ok_bg}, protected kept {ok_protected}, restored {restored}");
+    if ok_fg && ok_bg && ok_protected && restored {
+        println!("smoke-governor: PASS");
+        ExitCode::SUCCESS
+    } else {
+        println!("smoke-governor: FAIL");
         ExitCode::from(6)
     }
 }

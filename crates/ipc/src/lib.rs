@@ -9,7 +9,7 @@ use aeris_layout::{DisplayList, Glyph, Item, Rgba};
 use aeris_text::{FaceInfo, FontCatalog};
 use std::io::{Read, Write};
 
-pub const PROTOCOL_VERSION: u32 = 8;
+pub const PROTOCOL_VERSION: u32 = 9;
 pub const MAX_MESSAGE: usize = 64 << 20;
 pub const MAX_ITEMS: usize = 2_000_000;
 pub const MAX_GLYPHS: usize = 8_000_000;
@@ -226,6 +226,9 @@ pub enum ToBrowser {
         /// Navigation requested by the page (link activation, `location` assignment): an
         /// absolute URL the browser must validate against its policy before following.
         navigate: Option<String>,
+        /// The user has edited form controls (unsaved state: protects the tab from
+        /// hibernation).
+        edited_forms: bool,
     },
     LoadError {
         doc: DocId,
@@ -849,6 +852,7 @@ impl ToBrowser {
                 console,
                 title,
                 navigate,
+                edited_forms,
             } => {
                 e.u8(4);
                 e.u64(doc.0);
@@ -863,6 +867,7 @@ impl ToBrowser {
                 e.str(title);
                 e.bool(navigate.is_some());
                 e.str(navigate.as_deref().unwrap_or(""));
+                e.bool(*edited_forms);
             }
             ToBrowser::LoadError {
                 doc,
@@ -950,6 +955,7 @@ impl ToBrowser {
                     return Err(IpcError::Malformed("navigation URL length"));
                 }
                 let navigate = has_nav.then_some(nav);
+                let edited_forms = d.bool()?;
                 ToBrowser::Frame {
                     doc,
                     epoch,
@@ -958,6 +964,7 @@ impl ToBrowser {
                     console,
                     title,
                     navigate,
+                    edited_forms,
                 }
             }
             5 => ToBrowser::LoadError {
@@ -1275,6 +1282,7 @@ mod tests {
                 console: vec!["c".into()],
                 title: "T".into(),
                 navigate: Some("http://127.0.0.1/".into()),
+                edited_forms: true,
             },
             ToBrowser::LoadError {
                 doc: DocId(1),
@@ -1357,6 +1365,7 @@ mod tests {
             console: vec![],
             title: String::new(),
             navigate: None,
+            edited_forms: false,
         }
         .encode();
         for n in 0..full.len() {

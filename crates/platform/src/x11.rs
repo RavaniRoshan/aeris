@@ -64,6 +64,8 @@ pub struct Window {
     pending: VecDeque<Event>,
     /// X modifier state of the last key/button event.
     last_state: u16,
+    /// Bytes read ahead of packet parsing (timed waits read into this buffer).
+    inbuf: Vec<u8>,
     pub width: u32,
     pub height: u32,
 }
@@ -140,6 +142,7 @@ impl Window {
             keymap: (min_kc, 0, vec![]),
             pending: VecDeque::new(),
             last_state: 0,
+            inbuf: vec![],
             width,
             height,
         };
@@ -200,16 +203,30 @@ impl Window {
     }
 
     /// Read one 32-byte packet plus any reply extension.
+    /// Read exactly `n` bytes, consuming buffered bytes first.
+    fn take(&mut self, n: usize) -> R<Vec<u8>> {
+        while self.inbuf.len() < n {
+            let mut tmp = [0u8; 4096];
+            let k = self.sock.read(&mut tmp)?;
+            if k == 0 {
+                return Err(PlatformError::Protocol(
+                    "X server closed the connection".into(),
+                ));
+            }
+            self.inbuf.extend_from_slice(&tmp[..k]);
+        }
+        let rest = self.inbuf.split_off(n);
+        Ok(std::mem::replace(&mut self.inbuf, rest))
+    }
+
     fn read_packet(&mut self) -> R<Vec<u8>> {
-        let mut p = vec![0u8; 32];
-        self.sock.read_exact(&mut p)?;
+        let mut p = self.take(32)?;
         if p[0] == 1 {
             let extra = u32le(&p, 4) as usize * 4;
             if extra > 64 << 20 {
                 return Err(PlatformError::Protocol("oversized reply".into()));
             }
-            let mut e = vec![0u8; extra];
-            self.sock.read_exact(&mut e)?;
+            let e = self.take(extra)?;
             p.extend_from_slice(&e);
         }
         Ok(p)
@@ -432,6 +449,59 @@ impl Window {
             }
             33 if u32le(p, 12) == self.wm_delete => Some(Event::Close),
             _ => None,
+        }
+    }
+
+    /// Wait up to `ms` for the next event (None on timeout). The socket is only peeked
+    /// with a timeout, so a timeout never splits a packet.
+    pub fn next_event_timeout(&mut self, ms: u64) -> R<Option<Event>> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+        loop {
+            if let Some(e) = self.pending.pop_front() {
+                return Ok(Some(e));
+            }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Ok(None);
+            }
+            if self.inbuf.is_empty() {
+                self.sock.set_read_timeout(Some(left))?;
+                let mut tmp = [0u8; 4096];
+                let r = self.sock.read(&mut tmp);
+                self.sock.set_read_timeout(None)?;
+                match r {
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        return Ok(None)
+                    }
+                    Err(e) => return Err(e.into()),
+                    Ok(0) => {
+                        return Err(PlatformError::Protocol(
+                            "X server closed the connection".into(),
+                        ))
+                    }
+                    Ok(k) => self.inbuf.extend_from_slice(&tmp[..k]),
+                }
+            }
+            let p = self.read_packet()?;
+            match p[0] {
+                0 => {
+                    return Err(PlatformError::Protocol(format!(
+                        "X error code {} for opcode {}",
+                        p[1], p[10]
+                    )))
+                }
+                1 => {}
+                _ => {
+                    if let Some(e) = self.decode(&p) {
+                        return Ok(Some(e));
+                    }
+                }
+            }
         }
     }
 

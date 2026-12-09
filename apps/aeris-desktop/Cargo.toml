@@ -16,4 +16,5 @@ aeris-content = { path = "../../crates/content" }
 aeris-net = { path = "../../crates/net" }
 aeris-encoding = { path = "../../crates/encoding" }
 aeris-storage = { path = "../../crates/storage" }
+aeris-governor = { path = "../../crates/governor" }
 aeris-ipc = { path = "../../crates/ipc" }

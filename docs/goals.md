@@ -30,6 +30,7 @@ Status values: DONE (evidence in logs), IN-PROGRESS, TODO, BLOCKED(reason). "Lau
 | G-M5b | Input events + hit testing, layout queries, getComputedStyle, cross-heap DOM GC | M5 | IN-PROGRESS: mouse/key events, hit testing, CSSOM View geometry, getComputedStyle, focus, text input, forms (GET), link navigation done; hover (pointer motion), renderer scrolling, cross-heap GC TODO |
 | G-M6 | Network, TLS, security policy, online gate | M6 | IN-PROGRESS: HTTP/1.1+TLS client, loopback-only policy, navigation, brokered subresources (ADR 0010), fetch() with CORS, cookies, localStorage done; HTTP cache, POST/request bodies, CSP, iframes, site isolation, HSTS, certificate UI TODO; online gate CLOSED |
 | G-M7 | Desktop UI: tabs, address bar with origin display, history | M7 | IN-PROGRESS: Linux X11 tabs/address bar/history done; link navigation, selection/clipboard, downloads, Windows/macOS shells TODO |
-| G-M8..M11 | Desktop alpha ... beta | | TODO |
+| G-M9 | Resource governor: sampling, pressure, lifecycle policy, diagnostics | M9 | IN-PROGRESS: Linux sampling, pressure with hysteresis, deterministic policy, hibernate/trim/restore, aeris:memory, journal done; benchmarks, OS pressure events, Windows/macOS TODO |
+| G-M8, G-M10, G-M11 | Desktop alpha ... beta | | TODO |
 | G-M14 | Launch: GitHub repository, marketing landing page in the repo deployed with GitHub Pages (owner request 2026-12-09; only after the product is ready) | post-M12 | TODO |
 | G-M12 | Stable candidate: independent audit, signed releases | M12 | BLOCKED: needs external auditors, signing certs, maintainers |

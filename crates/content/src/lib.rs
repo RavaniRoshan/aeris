@@ -335,6 +335,7 @@ struct Rendered {
     console: Vec<String>,
     title: String,
     navigate: Option<String>,
+    edited_forms: bool,
 }
 
 /// The document title (HTML "document.title" getter: first <title>, whitespace collapsed),
@@ -529,6 +530,8 @@ struct LivePage {
     down: Option<(u8, Option<aeris_dom::NodeId>)>,
     /// Value of the focused text control when it gained focus (for `change` on blur).
     focus_value: Option<String>,
+    /// The user changed form state (typed text, toggled controls).
+    edited: bool,
 }
 
 fn clip_console(lines: &[String]) -> Vec<String> {
@@ -563,6 +566,7 @@ fn frame_of(p: &LivePage, extra_unsupported: Vec<String>, console: Vec<String>) 
         console,
         title: document_title(p.page.document()),
         navigate: None,
+        edited_forms: p.edited,
     }
 }
 
@@ -617,6 +621,7 @@ fn load_page(
         layout,
         down: None,
         focus_value: None,
+        edited: false,
     };
     let mut r = frame_of(&live, run.unsupported, clip_console(&lines));
     r.navigate = live.page.take_navigation();
@@ -759,12 +764,14 @@ fn activate(p: &mut LivePage, t: aeris_dom::NodeId, fx: &mut Effects, depth: u32
                 let ty = forms::input_type(doc, id);
                 match ty.as_str() {
                     "checkbox" => {
+                        p.edited = true;
                         let v = !doc.checkedness(id);
                         p.page.document_mut().set_checkedness(id, v);
                         fx.fire(p, "input", id, true, false);
                         fx.fire(p, "change", id, true, false);
                     }
                     "radio" => {
+                        p.edited = true;
                         if !doc.checkedness(id) {
                             forms::check_radio(p.page.document_mut(), id);
                             fx.fire(p, "input", id, true, false);
@@ -881,6 +888,7 @@ fn key_default(p: &mut LivePage, key: &str, fx: &mut Effects) {
             _ => false,
         };
         if changed {
+            p.edited = true;
             p.page.document_mut().set_control_value(f, v);
             fx.fire(p, "input", f, true, false);
         }
@@ -1036,6 +1044,7 @@ pub fn renderer_main() -> ! {
                 console: r.console,
                 title: r.title,
                 navigate: r.navigate,
+                edited_forms: r.edited_forms,
             },
         ),
         Err(message) => send(
@@ -1120,6 +1129,8 @@ pub struct Frame {
     pub title: String,
     /// Navigation requested by the page (absolute URL; untrusted: apply policy first).
     pub navigate: Option<String>,
+    /// The user edited form controls on this page.
+    pub edited_forms: bool,
 }
 
 /// Fetches subresources for a renderer, applying the browser's network policy.
@@ -1506,6 +1517,7 @@ impl RendererHost {
                     console,
                     title,
                     navigate,
+                    edited_forms,
                 } => {
                     if d != doc || e != epoch {
                         self.kill();
@@ -1523,6 +1535,7 @@ impl RendererHost {
                         console,
                         title,
                         navigate,
+                        edited_forms,
                     });
                 }
                 ToBrowser::LoadError {

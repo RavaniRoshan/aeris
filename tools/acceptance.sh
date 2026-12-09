@@ -27,6 +27,7 @@ if [ -f third_party/wpt/fonts/Ahem.ttf ]; then
 else
   echo "NOT RUN wpt-css2 (WPT css/CSS2 + fonts not checked out)"
 fi
+run governor sh -c "AERIS_PROFILE=$out/profile timeout 120 cargo run --offline -q -p aeris-desktop -- --smoke-governor tests/fixtures/m6-subresources.html"
 run render-scripts sh -c "cargo run --offline -q -p aeris-headless -- render tests/fixtures/m5-script.html artifacts/m5-script.png"
 run render cargo run --offline -q -p aeris-headless -- render tests/fixtures/m2-render.html artifacts/m2-render.png
 if [ -n "${DISPLAY:-}" ]; then

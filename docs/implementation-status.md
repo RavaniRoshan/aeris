@@ -96,7 +96,7 @@ Parse-error reporting is not implemented, so the suites' error lists are not com
 - CSS: @font-face, @supports, @namespace, @page and other at-rules besides @media/@import; custom properties and `var()`; `min()`/`max()`/`clamp()` and other math functions besides `calc()`; calc() in non-length values (numbers, colors, angles); vertical writing modes (`writing-mode`, `text-orientation`); `aspect-ratio`; transforms; multiple backgrounds; `background-size`.
 - Layout: `::first-line` styles (reported, not applied), grid (laid out as block, reported), multi-column, `position: sticky` (laid out as relative, reported), list-style-image, SVG and other replaced content besides PNG `<img>`, bidi reordering, UAX #14 line breaking (breaks at spaces only), `flex-line-count`, flex baseline alignment across multi-line containers. Collapsed table borders use a widest-wins approximation.
 - Paint: tree-order painting equals CSS 2.2 Appendix E only for non-overlapping normal flow; underline offset/thickness approximated.
-- Not started: IndexedDB, Cache API, resource governor (M9), GPU process. Web Storage exists (see below). Browser UI (M7) is in progress (see below). Network (M6) phase 1 is loopback-only (see below).
+- Not started: IndexedDB, Cache API, GPU process. The resource governor (M9) is in progress (see below). Web Storage exists (see below). Browser UI (M7) is in progress (see below). Network (M6) phase 1 is loopback-only (see below).
 
 ## Checks
 | Check | Result | Log |
@@ -340,4 +340,28 @@ All section 8 gates. No license chosen (owner decision). No platform except Linu
   - The namespace (`import * as ns`) of a cyclic module imported before its instantiation reads as TDZ.
 - Pages: `<script type=module>` (inline and `src`) is deferred: it runs after classic scripts and before DOMContentLoaded, in order. Fetching goes through the browser broker and requires a JavaScript MIME type (HTML "fetch a single module script"). URL specifiers only; a bare specifier fails with "import maps are not supported". Inline modules use `document URL#module-N` as their URL.
 - Test262: 76462 -> 78225 passes; language/module-code 562/602 at first run. Tests: vm `modules_imports_exports_namespaces_and_live_bindings` (re-exports, star, namespaces, cycles, default naming, import.meta, import(), link/early errors, TLA ordering); content `module_scripts_load_through_the_browser`.
+
+### M9 phase 1: resource governor (2026-12-09)
+- `aeris-governor` (plan.md section 9):
+  - Section 9.3 records: ResourceSample, PressureState, TabEligibility, PolicyDecision, InterventionResult. Missing values are `None`, never 0.
+  - Linux sampling: `/proc/<pid>/smaps_rollup` (Rss, Pss, Private_Clean+Dirty, Shared) per renderer process; `/proc/meminfo` MemAvailable/MemTotal and `/proc/pressure/memory` PSI `some avg10` for the system. Confidence reflects how many fields were readable.
+  - Pressure: EWMA-smoothed available fraction (alpha 0.3). Levels Normal/Moderate/High/Critical at 20/10/5% available, with a 5-point hysteresis margin to leave a level; PSI can raise the level (10/25/50%).
+  - Policy (`Governor::decide`, deterministic and tested in simulated time):
+    - idle background tabs become Warm (60 s);
+    - Moderate: trim caches, then freeze the least recently used eligible tab idle for 5 min or more;
+    - High: hibernate one eligible tab idle for 15 min or more;
+    - Critical: hibernate up to three eligible tabs idle for 60 s or more;
+    - a 30 s cooldown between destructive actions;
+    - foreground growth beyond a 2 GiB soft budget under High pressure only notifies the user.
+  - Protected (never acted on): foreground, edited form input (renderer-reported, IPC v9 Frame.edited_forms), pinned, media or download (not yet producible), unknown state (live page whose renderer is gone).
+  - Every decision is re-validated against the current document epoch and protection flags before execution (`still_valid`).
+- Desktop:
+  - The governor ticks every 2 s when idle (new timed X11 wait with buffered reads) and when the memory page opens.
+  - Hibernate drops the tab's renderer process, raster and display list, keeping URL, history, title and scroll position. Activation reloads the URL and restores the scroll; script state, form input and uploads are not restored.
+  - Trim drops a background tab's raster surface and re-rasters it from the kept display list on activation.
+  - Freeze is a recorded state only: background renderers run no tasks between input events, because timers run in virtual time.
+  - `aeris:memory` is a read-only dashboard: pressure level and source, per-tab state, renderer private and PSS bytes ("unknown" when unreadable), browser-side raster bytes, protection, and the last 30 interventions.
+  - Journal: `<profile>/governor.log`, origins only and never full URLs, bounded at 256 KiB.
+- Evidence: acceptance `governor` (`--smoke-governor`) runs three real renderer tabs under simulated Critical pressure. The background tab's renderer process exits and the journal records the observed private-memory delta (2.6 MB in the recorded run). The foreground tab and the tab with edited forms are kept, and the hibernated tab restores on activation.
+- Not done: memory-pressure notifications from the OS, JS heap byte accounting (object counts only), cooperative GC requests, the Archived state and session journal across restarts, GPU memory, Windows/macOS sampling, reproducible memory benchmarks (no memory claims are made).
 

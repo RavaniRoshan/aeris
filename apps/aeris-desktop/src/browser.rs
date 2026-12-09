@@ -56,6 +56,15 @@ pub fn internal_layout(
 }
 
 pub struct Tab {
+    /// Stable id (governor target).
+    pub id: u64,
+    pub lifecycle: aeris_governor::Lifecycle,
+    /// Monotonic ms of the last user interaction or activation.
+    pub last_interaction: u64,
+    /// The user edited form controls (protects against hibernation).
+    pub edited: bool,
+    /// Last display list (re-raster after a cache trim).
+    list: Option<aeris_layout::DisplayList>,
     /// History entries and the current position.
     pub history: Vec<aeris_net::Url>,
     pub pos: usize,
@@ -179,7 +188,13 @@ pub fn fetch_document(
 
 impl Tab {
     pub fn new() -> Tab {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Tab {
+            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            lifecycle: aeris_governor::Lifecycle::Active,
+            last_interaction: 0,
+            edited: false,
+            list: None,
             history: vec![],
             pos: 0,
             doc_url: None,
@@ -320,6 +335,8 @@ impl Tab {
         match r {
             Ok(frame) => {
                 self.pending = frame.navigate.clone();
+                self.edited = frame.edited_forms;
+                self.list = Some(frame.list.clone());
                 for u in &frame.unsupported {
                     eprintln!("unsupported: {u}");
                 }
@@ -357,6 +374,53 @@ impl Tab {
                 self.show_internal(fonts, "Crashed", &p, w, h)
             }
         }
+    }
+
+    /// Renderer process id, if a renderer is running.
+    pub fn pid(&self) -> Option<u32> {
+        self.host.as_ref().filter(|h| h.is_alive()).map(|h| h.pid)
+    }
+
+    /// Hibernate: destroy the renderer; keep URL, history, title and scroll position.
+    pub fn hibernate(&mut self) {
+        self.host = None;
+        self.surface = Surface::default();
+        self.list = None;
+        self.live = false;
+        self.edited = false;
+        self.lifecycle = aeris_governor::Lifecycle::Hibernated;
+    }
+
+    /// Drop the raster surface (reconstructible from the display list).
+    pub fn trim(&mut self) -> u64 {
+        if self.list.is_none() {
+            return 0;
+        }
+        let freed = self.surface.rgba.len() as u64;
+        self.surface = Surface::default();
+        freed
+    }
+
+    /// Make the tab usable again after activation: reload a hibernated tab (restoring the
+    /// scroll position) or re-raster a trimmed surface.
+    pub fn restore(
+        &mut self,
+        fonts: &aeris_text::SystemFonts,
+        net: &Net,
+        w: u32,
+        h: u32,
+    ) -> Result<(), String> {
+        if self.lifecycle == aeris_governor::Lifecycle::Hibernated {
+            let scroll = self.scroll;
+            self.load(fonts, net, w, h)?;
+            self.scroll = scroll.min(self.surface.h.saturating_sub(h));
+        } else if self.surface.rgba.is_empty() {
+            if let Some(l) = &self.list {
+                self.surface = raster(l, fonts, None)?;
+            }
+        }
+        self.lifecycle = aeris_governor::Lifecycle::Active;
+        Ok(())
     }
 
     /// Validate and take the page's navigation request.
@@ -430,6 +494,13 @@ pub struct Browser {
     pub ww: u32,
     pub wh: u32,
     chrome: Option<(aeris_dom::Document, aeris_layout::Layout, Surface)>,
+    pub governor: aeris_governor::Governor,
+    started: std::time::Instant,
+    /// Recent interventions (bounded; origins only, never full URLs).
+    pub journal: std::collections::VecDeque<String>,
+    pub last_samples: Vec<(u64, aeris_governor::ResourceSample)>,
+    /// Test hook: force a pressure level after each system sample.
+    pub simulate_pressure: Option<aeris_governor::PressureLevel>,
 }
 
 impl Browser {
@@ -443,7 +514,212 @@ impl Browser {
             ww,
             wh,
             chrome: None,
+            governor: aeris_governor::Governor::new(aeris_governor::Config::default()),
+            started: std::time::Instant::now(),
+            journal: Default::default(),
+            last_samples: vec![],
+            simulate_pressure: None,
         }
+    }
+
+    pub fn now_ms(&self) -> u64 {
+        self.started.elapsed().as_millis() as u64
+    }
+
+    /// Record user interaction with the active tab.
+    pub fn touch(&mut self) {
+        let now = self.now_ms();
+        let t = &mut self.tabs[self.active];
+        t.last_interaction = now;
+        // A hibernated tab becomes Active only through restore().
+        if t.lifecycle != aeris_governor::Lifecycle::Hibernated {
+            t.lifecycle = aeris_governor::Lifecycle::Active;
+        }
+    }
+
+    /// Switch tabs, restoring a hibernated or trimmed tab.
+    pub fn activate(&mut self, i: usize) -> Result<(), String> {
+        self.active = i.min(self.tabs.len() - 1);
+        self.touch();
+        let (w, h) = (self.ww, self.page_h());
+        let fonts = &self.fonts;
+        let net = self.net.clone();
+        let r = self.tabs[self.active].restore(fonts, &net, w, h);
+        self.invalidate_chrome();
+        r
+    }
+
+    fn journal(&mut self, line: String) {
+        if self.journal.len() >= 100 {
+            self.journal.pop_front();
+        }
+        if let Some(p) = &self.net.profile {
+            use std::io::Write;
+            let path = p.dir().join("governor.log");
+            // Bounded log: start over past 256 KiB.
+            if std::fs::metadata(&path).is_ok_and(|m| m.len() > 256 * 1024) {
+                let _ = std::fs::remove_file(&path);
+            }
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+            {
+                let _ = writeln!(f, "{line}");
+            }
+        }
+        self.journal.push_back(line);
+    }
+
+    /// Governor tick: sample, update pressure, decide, re-validate and apply.
+    pub fn tick(&mut self) -> bool {
+        use aeris_governor::{Action, InterventionStatus, Lifecycle};
+        let now = self.now_ms();
+        let sys = aeris_governor::sample::system(now);
+        let cfg = self.governor.cfg.clone();
+        self.governor.pressure.update(&sys, &cfg);
+        if let Some(l) = self.simulate_pressure {
+            self.governor.pressure.state.level = l;
+            self.governor.pressure.state.source = "simulated";
+        }
+        let mut samples = vec![];
+        let states: Vec<aeris_governor::TabState> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let s = t.pid().map(|p| aeris_governor::sample::process(p, now));
+                if let Some(s) = &s {
+                    samples.push((t.id, s.clone()));
+                }
+                aeris_governor::TabState {
+                    id: t.id,
+                    foreground: i == self.active,
+                    lifecycle: t.lifecycle,
+                    document_epoch: t.epoch,
+                    edited_forms: t.edited,
+                    pinned: false,
+                    media_active: false,
+                    pending_download: false,
+                    // A page is live but its renderer is gone (crash): state unknown.
+                    unknown_state: t.live && t.pid().is_none(),
+                    last_interaction_ms: t.last_interaction,
+                    private_bytes: s.and_then(|s| s.private_bytes),
+                }
+            })
+            .collect();
+        self.last_samples = samples;
+        let decisions = self.governor.decide(now, &states);
+        let mut changed = false;
+        for d in decisions {
+            let Some(i) = self.tabs.iter().position(|t| t.id == d.target) else {
+                continue;
+            };
+            let st = states.iter().find(|s| s.id == d.target).unwrap();
+            // Re-validate against the current state (the active tab may have changed).
+            let mut cur = st.clone();
+            cur.foreground = i == self.active;
+            cur.edited_forms = self.tabs[i].edited;
+            if !aeris_governor::still_valid(&d, &cur, now) {
+                continue;
+            }
+            let t0 = std::time::Instant::now();
+            let before = st.private_bytes;
+            let origin = self.tabs[i]
+                .doc_url
+                .as_ref()
+                .map(|u| u.origin().ascii_serialization())
+                .unwrap_or_else(|| "internal".into());
+            let status = match d.action {
+                Action::MarkWarm => {
+                    self.tabs[i].lifecycle = Lifecycle::Warm;
+                    InterventionStatus::Applied
+                }
+                Action::Freeze => {
+                    self.tabs[i].lifecycle = Lifecycle::Frozen;
+                    InterventionStatus::Applied
+                }
+                Action::Hibernate => {
+                    self.tabs[i].hibernate();
+                    changed = true;
+                    InterventionStatus::Applied
+                }
+                Action::TrimCaches => {
+                    if self.tabs[i].trim() > 0 {
+                        InterventionStatus::Applied
+                    } else {
+                        InterventionStatus::Skipped
+                    }
+                }
+                Action::NotifyUser => {
+                    eprintln!("notice: the current page uses a lot of memory under pressure; reloading it may help");
+                    InterventionStatus::Applied
+                }
+            };
+            if d.action == Action::MarkWarm {
+                continue; // not journaled (frequent, non-destructive)
+            }
+            let r = aeris_governor::InterventionResult {
+                id: d.id,
+                status,
+                observed_delta: before
+                    .map(|b| -(b as i64))
+                    .filter(|_| d.action == Action::Hibernate),
+                latency_ms: t0.elapsed().as_millis() as u64,
+                restore_outcome: None,
+            };
+            self.journal(format!(
+                "t={now}ms {:?} {:?} tab={} origin={origin} reason=\"{}\" delta={:?} latency={}ms",
+                d.action, r.status, d.target, d.reason, r.observed_delta, r.latency_ms
+            ));
+        }
+        if changed {
+            self.invalidate_chrome();
+        }
+        changed
+    }
+
+    /// The `aeris:memory` dashboard (read-only; titles escaped; origins only).
+    pub fn memory_page(&self) -> String {
+        let p = &self.governor.pressure.state;
+        let mb = |b: Option<u64>| {
+            b.map(|b| format!("{:.1} MiB", b as f64 / 1048576.0))
+                .unwrap_or_else(|| "unknown".into())
+        };
+        let mut rows = String::new();
+        for (i, t) in self.tabs.iter().enumerate() {
+            let s = self
+                .last_samples
+                .iter()
+                .find(|(id, _)| *id == t.id)
+                .map(|(_, s)| s);
+            rows.push_str(&format!(
+                "<tr><td>{}</td><td>{}</td><td>{:?}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                if i == self.active { "&#9679;" } else { "" },
+                ui::escape(&t.title),
+                t.lifecycle,
+                mb(s.and_then(|s| s.private_bytes)),
+                mb(s.and_then(|s| s.pss_bytes)),
+                mb(Some(t.surface.rgba.len() as u64)),
+                if t.edited { "unsaved form input" } else { "" },
+            ));
+        }
+        let journal: String = self
+            .journal
+            .iter()
+            .rev()
+            .take(30)
+            .map(|l| format!("<li><code>{}</code></li>", ui::escape(l)))
+            .collect();
+        format!(
+            "<title>Memory</title><body style='font-family:sans-serif;margin:32px;color:#17212B'>\
+             <h1 style='color:#176C65'>Memory</h1><p>Pressure: <b>{:?}</b> (source: {})</p>\
+             <table border=1 cellpadding=4 style='border-collapse:collapse'><tr><th></th><th>Tab</th><th>State</th>\
+             <th>Renderer private</th><th>Renderer PSS</th><th>Raster in browser</th><th>Protected</th></tr>{rows}</table>\
+             <h2>Recent interventions</h2><ul>{journal}</ul>\
+             <p style='color:#555'>Measurements: Linux /proc smaps_rollup per renderer; unknown values are shown as unknown, never 0. Hibernated tabs reload on activation; form input, scripts state and uploads are not restored.</p></body>",
+            p.level, p.source
+        )
     }
 
     pub fn page_h(&self) -> u32 {
@@ -456,6 +732,19 @@ impl Browser {
 
     pub fn load_active(&mut self) -> Result<(), String> {
         let (w, h) = (self.ww, self.page_h());
+        if self.tabs[self.active].current().map(|u| u.as_str()) == Some("aeris:memory") {
+            self.tick();
+            let html = self.memory_page();
+            let fonts = &self.fonts;
+            let t = &mut self.tabs[self.active];
+            let (_, lay) = internal_layout(&html, fonts, w, h)?;
+            t.surface = raster(&aeris_layout::display_list(&lay), fonts, None)?;
+            t.title = "Memory".into();
+            t.doc_url = t.current().cloned();
+            t.live = false;
+            self.invalidate_chrome();
+            return Ok(());
+        }
         let fonts = &self.fonts;
         let r = self.tabs[self.active].load(fonts, &self.net, w, h);
         self.invalidate_chrome();

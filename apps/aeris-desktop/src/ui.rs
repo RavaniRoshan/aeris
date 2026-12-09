@@ -84,6 +84,9 @@ pub fn resolve_input(text: &str) -> Result<aeris_net::Url, String> {
     if t.is_empty() {
         return Err("Type an address or a local file path.".into());
     }
+    if t == "aeris:memory" {
+        return aeris_net::parse_url(t, None).map_err(|e| e.to_string());
+    }
     if let Ok(u) = aeris_net::parse_url(t, None) {
         if matches!(u.scheme(), "http" | "https" | "file" | "data") {
             return Ok(u);

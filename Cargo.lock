@@ -40,6 +40,7 @@ dependencies = [
  "aeris-content",
  "aeris-dom",
  "aeris-encoding",
+ "aeris-governor",
  "aeris-html",
  "aeris-ipc",
  "aeris-layout",
@@ -60,6 +61,10 @@ dependencies = [
 
 [[package]]
 name = "aeris-encoding"
+version = "0.0.1"
+
+[[package]]
+name = "aeris-governor"
 version = "0.0.1"
 
 [[package]]
