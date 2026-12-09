@@ -702,3 +702,18 @@ fn optional_chaining_and_tagged_templates() {
     .unwrap();
     assert_eq!(run(&src), expected.trim_end());
 }
+
+#[test]
+fn iterator_helpers() {
+    let src = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/data/iterhelpers.js"
+    ))
+    .unwrap();
+    let expected = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/data/iterhelpers.out"
+    ))
+    .unwrap();
+    assert_eq!(run(&src), expected.trim_end());
+}

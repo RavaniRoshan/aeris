@@ -13,6 +13,7 @@ mod builtins_core;
 pub mod builtins_date;
 mod builtins_function;
 mod builtins_gen;
+pub mod builtins_iterator;
 mod builtins_json;
 pub mod builtins_promise;
 pub mod builtins_proxy;

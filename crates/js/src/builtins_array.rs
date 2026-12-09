@@ -1649,12 +1649,17 @@ pub fn iterator_step_value(vm: &mut Vm, rec: &IterRecord) -> Result<Option<Value
 
 /// IteratorClose (7.4.11) with a throw completion: the original error wins.
 pub fn iterator_close_on_error(vm: &mut Vm, rec: &IterRecord, e: Abrupt) -> Abrupt {
-    if matches!(e, Abrupt::Terminate(_)) {
+    let Abrupt::Throw(v) = &e else {
         return e;
-    }
+    };
+    // The pending exception must survive collections triggered by `return`.
+    let base = vm.temp_roots.len();
+    vm.temp_roots.push(v.clone());
+    vm.temp_roots.push(rec.iterator.clone());
     if let Ok(Some(ret)) = get_method(vm, &rec.iterator, &key("return")) {
         let _ = vm.call(&ret, rec.iterator.clone(), &[]);
     }
+    vm.temp_roots.truncate(base);
     e
 }
 

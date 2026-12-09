@@ -391,6 +391,8 @@ pub enum Kind {
         call: bool,
         ctor: bool,
     },
+    /// Iterator helper / Iterator.from wrapper / Iterator.concat state (builtins_iterator).
+    IterHelper(Box<crate::builtins_iterator::HelperState>),
     /// Host (embedder) object, e.g. a DOM wrapper. `slots` are traced by the GC.
     Host {
         tag: u32,
@@ -680,6 +682,10 @@ pub struct Vm {
     pub async_generator_proto: Option<ObjRef>,
     pub async_generator_function_proto: Option<ObjRef>,
     pub async_from_sync_proto: Option<ObjRef>,
+    pub iterator_helper_proto: Option<ObjRef>,
+    pub wrap_for_valid_iterator_proto: Option<ObjRef>,
+    /// NewTarget of the native constructor currently running (Undefined otherwise).
+    pub native_new_target: Value,
     /// [[TemplateMap]]: template objects by site identity (the Rc keeps the key alive).
     template_cache: HashMap<usize, (Rc<crate::ast::TemplateSite>, ObjRef)>,
 }
@@ -874,6 +880,9 @@ impl Vm {
             async_generator_function_proto: None,
             async_from_sync_proto: None,
             template_cache: HashMap::new(),
+            iterator_helper_proto: None,
+            wrap_for_valid_iterator_proto: None,
+            native_new_target: Value::Undefined,
         };
         crate::builtins::install(&mut vm);
         crate::builtins_core::install(&mut vm);
@@ -885,6 +894,7 @@ impl Vm {
         crate::builtins_collections::install(&mut vm);
         crate::builtins_date::install(&mut vm);
         crate::builtins_asyncgen::install(&mut vm);
+        crate::builtins_iterator::install(&mut vm);
         crate::builtins_function::install(&mut vm);
         crate::builtins_typed::install(&mut vm);
         crate::builtins_proxy::install(&mut vm);
@@ -1175,6 +1185,7 @@ impl Vm {
                         push_val(value, &mut work);
                     }
                     Kind::ForIn { obj, .. } => push_val(obj, &mut work),
+                    Kind::IterHelper(h) => h.values().for_each(|v| push_val(v, &mut work)),
                     Kind::Proxy {
                         target, handler, ..
                     } => {
@@ -2307,7 +2318,10 @@ impl Vm {
                 // through a throwing `prototype` getter).
                 let obj = self.alloc(Some(default), Kind::Ordinary);
                 self.temp_roots.push(Value::Obj(obj));
-                let r = self.call_inner(f, Value::Obj(obj), args, Some(obj), desc)?;
+                let saved_nt = std::mem::replace(&mut self.native_new_target, nt.clone());
+                let r = self.call_inner(f, Value::Obj(obj), args, Some(obj), desc);
+                self.native_new_target = saved_nt;
+                let r = r?;
                 let r = match r {
                     Value::Obj(_) => r,
                     _ => Value::Obj(obj),
