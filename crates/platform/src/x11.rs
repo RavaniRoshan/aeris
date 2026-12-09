@@ -332,7 +332,7 @@ impl Window {
         self.reply(s).map(|_| ())
     }
 
-        /// Test aid: deliver a synthetic ButtonPress/ButtonRelease to this window through the X
+    /// Test aid: deliver a synthetic ButtonPress/ButtonRelease to this window through the X
     /// server (SendEvent), exercising the same event path as real input.
     pub fn send_test_button(&mut self, down: bool, button: u8, x: i16, y: i16) -> R<()> {
         let mut ev = [0u8; 32];
@@ -342,7 +342,7 @@ impl Window {
         ev[24..26].copy_from_slice(&x.to_le_bytes());
         ev[26..28].copy_from_slice(&y.to_le_bytes());
         ev[30] = 1; // same-screen
-        // SendEvent(propagate=false, destination, event-mask=ButtonPress|ButtonRelease)
+                    // SendEvent(propagate=false, destination, event-mask=ButtonPress|ButtonRelease)
         let id = self.id;
         self.send(Req::new(25, 0).u32(id).u32(0x4 | 0x8).bytes(&ev))?;
         Ok(())
