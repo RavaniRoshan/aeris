@@ -2111,6 +2111,10 @@ impl Vm {
                 if matches!(pa, Value::Str(_)) || matches!(pb, Value::Str(_)) {
                     let x = self.to_string(&pa)?;
                     let y = self.to_string(&pb)?;
+                    // Check the limit before allocating the result.
+                    if x.len() + y.len() > self.limits.max_string_len {
+                        throw!(self, RangeError, "Invalid string length");
+                    }
                     let mut s = Vec::with_capacity(x.len() + y.len());
                     s.extend_from_slice(&x);
                     s.extend_from_slice(&y);

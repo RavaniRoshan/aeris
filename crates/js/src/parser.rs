@@ -75,6 +75,10 @@ pub struct Parser {
     lx: Lexer,
     cur: Token,
     prev_ends_expr: bool,
+    /// Lexer state before `cur` was scanned, and whether the token before `cur` was `}`:
+    /// lets a `/` after a block-like statement be rescanned as a regular expression.
+    cur_start: (usize, u32),
+    prev_close_brace: bool,
     depth: usize,
     in_function: bool,
     loops: usize,
@@ -180,6 +184,8 @@ pub fn parse_with(src: &str, opts: &ParseOptions) -> PResult<Program> {
         lx,
         cur,
         prev_ends_expr: false,
+        cur_start: (0, 1),
+        prev_close_brace: false,
         depth: 0,
         in_function: false,
         loops: 0,
@@ -236,7 +242,10 @@ impl Parser {
     }
     fn advance(&mut self) -> PResult<Token> {
         let regex_ok = !ends_expr(&self.cur.tok);
+        let start = (self.lx.i, self.lx.line);
         let next = self.lx.next(regex_ok)?;
+        self.cur_start = start;
+        self.prev_close_brace = matches!(self.cur.tok, Tok::Punct("}"));
         self.prev_ends_expr = ends_expr(&self.cur.tok);
         Ok(std::mem::replace(&mut self.cur, next))
     }
@@ -630,7 +639,29 @@ impl Parser {
         self.enter()?;
         let r = self.statement_inner();
         self.leave();
-        r
+        let s = r?;
+        // After a statement ending in `}` that is not an expression (block, declaration,
+        // compound statement), a `/` begins a regular expression literal, not a division.
+        if self.prev_close_brace
+            && matches!(
+                s,
+                Stmt::Block(_)
+                    | Stmt::Function(_)
+                    | Stmt::Class(_)
+                    | Stmt::If { .. }
+                    | Stmt::While { .. }
+                    | Stmt::For { .. }
+                    | Stmt::ForIn { .. }
+                    | Stmt::Labeled { .. }
+                    | Stmt::Try { .. }
+                    | Stmt::Switch { .. }
+            )
+            && matches!(self.cur.tok, Tok::Punct("/") | Tok::Punct("/="))
+        {
+            (self.lx.i, self.lx.line) = self.cur_start;
+            self.cur = self.lx.next(true)?;
+        }
+        Ok(s)
     }
 
     fn statement_inner(&mut self) -> PResult<Stmt> {

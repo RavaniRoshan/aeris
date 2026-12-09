@@ -1447,6 +1447,9 @@ fn join(vm: &mut Vm, o: ObjRef, len: f64, sep: &[u16], locale: bool) -> Result<V
             } else {
                 vm.to_string(&v)?
             };
+            if out.len() + s.len() > vm.limits.max_string_len {
+                return Err(vm.error("RangeError", "Invalid string length".into()));
+            }
             out.extend_from_slice(&s);
         }
         if out.len() > vm.limits.max_string_len {

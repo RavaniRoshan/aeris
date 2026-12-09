@@ -5,4 +5,5 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+aeris-unicode = { path = "../unicode" }
 unicode-ident = "=1.0.27"

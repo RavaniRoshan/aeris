@@ -980,6 +980,9 @@ fn symbol_replace(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
                 get_substitution(vm, &matched, &s, pos, &caps, &named, &tpl)?
             };
             if pos >= next_pos {
+                if acc.len() + (pos - next_pos) + replacement.len() > vm.limits.max_string_len {
+                    return Err(vm.error("RangeError", "Invalid string length".into()));
+                }
                 acc.extend_from_slice(&s[next_pos..pos]);
                 acc.extend_from_slice(&replacement);
                 next_pos = pos + matched.len();
@@ -1306,6 +1309,9 @@ fn string_replace(vm: &mut Vm, t: Value, a: &[Value], all: bool) -> Result<Value
         } else {
             get_substitution(vm, &search, &s, pos, &[], &Value::Undefined, &tpl)?
         };
+        if out.len() + rep.len() > vm.limits.max_string_len {
+            return Err(vm.error("RangeError", "Invalid string length".into()));
+        }
         out.extend_from_slice(&rep);
         end_last = pos + search.len();
         if out.len() > vm.limits.max_string_len {

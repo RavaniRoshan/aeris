@@ -4,8 +4,8 @@
 //! leftmost alternatives first, greedy/lazy quantifiers, captures reset per iteration, the
 //! empty-iteration check, atomic lookarounds, right-to-left lookbehind.
 //!
-//! Not implemented (reported as `Unsupported`): `\p{..}` Unicode property escapes and the
-//! `v` flag's string literals / set operations.
+//! Unicode property escapes use `aeris-unicode` (ADR 0009). Not implemented (reported as
+//! `Unsupported`): the `v` flag's string literals, set operations and properties of strings.
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ReError {
@@ -637,12 +637,49 @@ impl<'a> Parser<'a> {
             'w' => (self.word_class(), false),
             'W' => (self.word_class(), true),
             'p' | 'P' if self.umode() => {
-                return Err(ReError::Unsupported("RegExp Unicode property escapes"))
+                self.i += 1;
+                return self.property_escape(c == 'P').map(Some);
             }
             _ => return Ok(None),
         };
         self.i += 1;
         Ok(Some(r))
+    }
+
+    /// `\p{..}` / `\P{..}` (ECMA-262 22.2.2.9 UnicodePropertyValueExpression). Cursor
+    /// after the `p`.
+    fn property_escape(&mut self, negated: bool) -> Result<(CharSet, bool), ReError> {
+        if !self.eat('{') {
+            return self.err("Invalid property name");
+        }
+        let mut body = String::new();
+        loop {
+            match self.peek().and_then(char::from_u32) {
+                Some('}') => {
+                    self.i += 1;
+                    break;
+                }
+                Some(c) if c.is_ascii_alphanumeric() || c == '_' || c == '=' => {
+                    body.push(c);
+                    self.i += 1;
+                }
+                _ => return self.err("Invalid property name"),
+            }
+        }
+        let (name, value) = match body.split_once('=') {
+            Some((n, v)) => (n, Some(v)),
+            None => (body.as_str(), None),
+        };
+        if value.is_none() && aeris_unicode::is_property_of_strings(name) {
+            if self.flags.unicode_sets && !negated {
+                return Err(ReError::Unsupported("RegExp v flag properties of strings"));
+            }
+            return self.err("Invalid property name");
+        }
+        match aeris_unicode::ecma262_property(name, value) {
+            Some(r) => Ok((CharSet(r), negated)),
+            None => self.err("Invalid property name"),
+        }
     }
 
     fn word_class(&self) -> CharSet {

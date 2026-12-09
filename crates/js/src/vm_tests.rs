@@ -717,3 +717,44 @@ fn iterator_helpers() {
     .unwrap();
     assert_eq!(run(&src), expected.trim_end());
 }
+
+#[test]
+fn regexp_property_escapes() {
+    assert_eq!(
+        run(
+            r#"console.log(/\p{Lu}+/u.exec("abcDEFg")[0], /\p{Script=Greek}/u.test("α"), /[^\P{L}]/u.test("1"), /\P{Any}/u.test("x"), /\p{space}/u.test("\u3000"))"#
+        ),
+        "DEF true false false true"
+    );
+    assert_eq!(
+        run(
+            r#"var r = []; for (var p of ["\\p{lu}", "\\p{Script}", "\\p{RGI_Emoji}", "\\p{Block=Basic_Latin}"]) { try { new RegExp(p, "u"); r.push("ok"); } catch (e) { r.push(e.name); } } console.log(r.join(), /\p{L}/.test("p{L}"))"#
+        ),
+        "SyntaxError,SyntaxError,SyntaxError,SyntaxError true"
+    );
+}
+
+#[test]
+fn slash_after_block_statement_is_regexp() {
+    assert_eq!(
+        run("function f() {}\n/a/.test('a');\nif (1) {} /c/g;\nvar o = {} / 2;\nconsole.log(isNaN(o), typeof eval('function g(){}\\n/x/'))"),
+        "true object"
+    );
+}
+
+#[test]
+fn string_length_limit_checked_before_allocation() {
+    let limits = Limits {
+        max_string_len: 1 << 14,
+        ..Limits::default()
+    };
+    // Each operand is under the limit, the result is not: RangeError, no huge allocation.
+    let out = run_once(
+        "var s = 'x'.repeat(1 << 13); var r = []; \
+         for (var f of [() => s + s + 'y', () => s.concat(s, 'y'), () => [s, s, 'y'].join(''), \
+                        () => (s + s.slice(1)).replace(/x/g, 'yy')]) \
+         { try { f(); r.push('ok'); } catch (e) { r.push(e.name); } } console.log(r.join())",
+        limits,
+    );
+    assert_eq!(out, "RangeError,RangeError,RangeError,RangeError");
+}

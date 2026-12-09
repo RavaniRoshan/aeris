@@ -1045,7 +1045,11 @@ fn install_string_proto(vm: &mut Vm, sp: ObjRef) {
         |vm, t, a| {
             let mut s = this_str(vm, &t)?.to_vec();
             for v in a {
-                s.extend_from_slice(&vm.to_string(v)?);
+                let x = vm.to_string(v)?;
+                if s.len() + x.len() > vm.limits.max_string_len {
+                    return Err(vm.error("RangeError", "Invalid string length".into()));
+                }
+                s.extend_from_slice(&x);
             }
             vm.make_str(s)
         },
