@@ -227,3 +227,27 @@ fn quirks_mode_from_doctype_and_processing_instructions() {
         d.snapshot()
     );
 }
+
+#[test]
+fn xml_parser_namespaces_entities_cdata() {
+    let src = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.1//EN\" \"http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd\">\n<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><style type=\"text/css\"><![CDATA[ p > b { color: red } ]]></style></head>\n<body><p class=\"a\n b\">x&amp;&#x41;&nbsp;<br/><svg:svg xmlns:svg=\"http://www.w3.org/2000/svg\"><svg:rect/></svg:svg><foo xmlns=\"urn:x\"/></p></body></html>";
+    let d = parse_xml(src, aeris_html::Limits::default()).unwrap();
+    let style = d.find_first("style").unwrap();
+    assert_eq!(d.text_content(style), " p > b { color: red } ");
+    let p = d.find_first("p").unwrap();
+    assert_eq!(d.attr(p, "class"), Some("a  b"));
+    assert!(d.text_content(p).starts_with("x&A\u{a0}"));
+    assert_eq!(d.ns(d.find_first("rect").unwrap()), Some(Ns::Svg));
+    assert_eq!(d.ns(d.find_first("foo").unwrap()), Some(Ns::Other));
+    assert_eq!(d.ns(p), Some(Ns::Html));
+    let bad = |s: &str| parse_xml(s, aeris_html::Limits::default()).is_err();
+    assert!(bad("<a><b></a></b>"));
+    assert!(bad("<a x='1' x='2'/>"));
+    assert!(
+        bad("<a>&nbsp;</a>"),
+        "HTML entities need an XHTML public id"
+    );
+    assert!(bad("<p:a/>"), "unbound prefix");
+    assert!(bad("<a/><b/>"));
+    assert!(bad("<a>x"));
+}

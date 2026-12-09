@@ -92,6 +92,7 @@ fn ser(d: &Document, id: NodeId, depth: usize, out: &mut Vec<String>) {
                     Ns::Html => "",
                     Ns::Svg => "svg ",
                     Ns::MathMl => "math ",
+                    Ns::Other => "",
                 };
                 out.push(format!("{pad}<{prefix}{name}>"));
                 let mut a: Vec<(String, String)> = attrs

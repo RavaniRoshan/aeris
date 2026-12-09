@@ -21,6 +21,11 @@ if [ -d third_party/test262/test ]; then
 else
   echo "NOT RUN test262 (run tools/fetch-test262.sh)"
 fi
+if [ -f third_party/wpt/fonts/Ahem.ttf ]; then
+  run wpt-css2 sh -c "cargo build --offline --release -q -p aeris-wpt-reftest && ulimit -v 8000000 && ./target/release/aeris-wpt-reftest --root third_party/wpt --dir css/CSS2 --threads 8 --expect tests/expectations/wpt-css2-pass.txt --out $out/wpt-css2-results.txt"
+else
+  echo "NOT RUN wpt-css2 (WPT css/CSS2 + fonts not checked out)"
+fi
 run render-scripts sh -c "cargo run --offline -q -p aeris-headless -- render tests/fixtures/m5-script.html artifacts/m5-script.png"
 run render cargo run --offline -q -p aeris-headless -- render tests/fixtures/m2-render.html artifacts/m2-render.png
 if [ -n "${DISPLAY:-}" ]; then

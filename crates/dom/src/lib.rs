@@ -13,6 +13,8 @@ pub enum Ns {
     Html,
     Svg,
     MathMl,
+    /// Any other namespace (XML documents); such elements get no HTML semantics.
+    Other,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +81,8 @@ pub enum DomError {
 pub enum ParseError {
     Unsupported(&'static str),
     LimitExceeded(&'static str),
+    /// XML well-formedness error (fatal by definition).
+    Xml(String),
 }
 
 impl Default for Document {
@@ -489,6 +493,8 @@ impl Document {
 
 mod builder;
 pub use builder::{parse, parse_fragment, parse_with, ParseOptions, FOREIGN_ATTRS};
+mod xml;
+pub use xml::{parse_xml, MATHML_NS, SVG_NS, XHTML_NS};
 
 #[cfg(test)]
 mod tests;

@@ -81,8 +81,17 @@ pub struct LocalFonts {
 
 impl LocalFonts {
     pub fn load() -> Result<Self, FontError> {
+        Self::load_with(&[])
+    }
+
+    /// System fonts plus extra font files (test fixtures such as WPT's Ahem.ttf; never
+    /// downloaded or bundled by the browser).
+    pub fn load_with(extra: &[std::path::PathBuf]) -> Result<Self, FontError> {
         let mut db = fontdb::Database::new();
         db.load_system_fonts();
+        for p in extra {
+            let _ = db.load_font_file(p);
+        }
         if db.is_empty() {
             return Err(FontError::NoFonts);
         }
@@ -179,6 +188,9 @@ pub type SystemFonts = Fonts<LocalFonts>;
 impl SystemFonts {
     pub fn load() -> Result<Self, FontError> {
         Ok(Fonts::new(LocalFonts::load()?))
+    }
+    pub fn load_with(extra: &[std::path::PathBuf]) -> Result<Self, FontError> {
+        Ok(Fonts::new(LocalFonts::load_with(extra)?))
     }
     pub fn face_count(&self) -> usize {
         self.source.catalog().faces.len()

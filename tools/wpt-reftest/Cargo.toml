@@ -1,0 +1,17 @@
+[package]
+name = "aeris-wpt-reftest"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "aeris-wpt-reftest"
+path = "src/main.rs"
+
+[dependencies]
+aeris-html = { path = "../../crates/html" }
+aeris-dom = { path = "../../crates/dom" }
+aeris-style = { path = "../../crates/style" }
+aeris-layout = { path = "../../crates/layout" }
+aeris-text = { path = "../../crates/text" }
+aeris-raster = { path = "../../crates/raster" }

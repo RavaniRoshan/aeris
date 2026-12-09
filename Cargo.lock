@@ -158,6 +158,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "aeris-wpt-reftest"
+version = "0.0.1"
+dependencies = [
+ "aeris-dom",
+ "aeris-html",
+ "aeris-layout",
+ "aeris-raster",
+ "aeris-style",
+ "aeris-text",
+]
+
+[[package]]
 name = "arrayref"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -52,6 +52,14 @@ mod tokenizer;
 
 pub use tokenizer::{tokenize_with, Options, State, Tokenizer};
 
+/// Named character reference with its trailing `;` (e.g. "nbsp;"), from the HTML table.
+pub fn named_reference(name_with_semicolon: &str) -> Option<&'static str> {
+    entities::ENTITIES
+        .binary_search_by(|(e, _)| (*e).cmp(name_with_semicolon))
+        .ok()
+        .map(|k| entities::ENTITIES[k].1)
+}
+
 /// Tokenize a complete document for the tree builder: raw-text states are entered after the
 /// corresponding start tags (HTML namespace approximation of tree-builder control).
 pub fn tokenize(input: &str, limits: Limits) -> Result<Vec<Token>, Error> {

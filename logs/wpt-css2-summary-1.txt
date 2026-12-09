@@ -1,0 +1,71 @@
+wpt reftests css/CSS2 (9234 candidate files, 6268 reftests): PASS 1945, FAIL 4306, ERROR 17, CRASH 0
+  css/CSS2                                 PASS 3, FAIL 10, ERROR 0, CRASH 0
+  css/CSS2/abspos                          PASS 10, FAIL 19, ERROR 0, CRASH 0
+  css/CSS2/backgrounds                     PASS 181, FAIL 158, ERROR 0, CRASH 0
+  css/CSS2/bidi-text                       PASS 15, FAIL 90, ERROR 0, CRASH 0
+  css/CSS2/borders                         PASS 282, FAIL 224, ERROR 0, CRASH 0
+  css/CSS2/box                             PASS 6, FAIL 11, ERROR 0, CRASH 0
+  css/CSS2/box-display                     PASS 14, FAIL 106, ERROR 0, CRASH 0
+  css/CSS2/cascade                         PASS 17, FAIL 15, ERROR 0, CRASH 0
+  css/CSS2/cascade-import                  PASS 4, FAIL 4, ERROR 0, CRASH 0
+  css/CSS2/colors                          PASS 9, FAIL 10, ERROR 0, CRASH 0
+  css/CSS2/css1                            PASS 47, FAIL 117, ERROR 0, CRASH 0
+  css/CSS2/css21-errata                    PASS 0, FAIL 9, ERROR 0, CRASH 0
+  css/CSS2/csswg-issues                    PASS 0, FAIL 3, ERROR 0, CRASH 0
+  css/CSS2/floats                          PASS 32, FAIL 100, ERROR 0, CRASH 0
+  css/CSS2/floats-clear                    PASS 34, FAIL 180, ERROR 0, CRASH 0
+  css/CSS2/fonts                           PASS 108, FAIL 52, ERROR 0, CRASH 0
+  css/CSS2/generated-content               PASS 18, FAIL 207, ERROR 1, CRASH 0
+  css/CSS2/i18n                            PASS 0, FAIL 0, ERROR 14, CRASH 0
+  css/CSS2/linebox                         PASS 15, FAIL 176, ERROR 0, CRASH 0
+  css/CSS2/lists                           PASS 63, FAIL 93, ERROR 0, CRASH 0
+  css/CSS2/margin-padding-clear            PASS 372, FAIL 311, ERROR 0, CRASH 0
+  css/CSS2/media                           PASS 9, FAIL 8, ERROR 0, CRASH 0
+  css/CSS2/normal-flow                     PASS 77, FAIL 676, ERROR 0, CRASH 0
+  css/CSS2/pagination                      PASS 40, FAIL 3, ERROR 0, CRASH 0
+  css/CSS2/positioning                     PASS 84, FAIL 436, ERROR 0, CRASH 0
+  css/CSS2/sec5                            PASS 18, FAIL 5, ERROR 0, CRASH 0
+  css/CSS2/selectors                       PASS 74, FAIL 405, ERROR 0, CRASH 0
+  css/CSS2/stacking-context                PASS 5, FAIL 2, ERROR 0, CRASH 0
+  css/CSS2/syntax                          PASS 174, FAIL 100, ERROR 1, CRASH 0
+  css/CSS2/tables                          PASS 18, FAIL 354, ERROR 1, CRASH 0
+  css/CSS2/text                            PASS 158, FAIL 246, ERROR 0, CRASH 0
+  css/CSS2/ui                              PASS 39, FAIL 13, ERROR 0, CRASH 0
+  css/CSS2/values                          PASS 0, FAIL 25, ERROR 0, CRASH 0
+  css/CSS2/visudet                         PASS 8, FAIL 30, ERROR 0, CRASH 0
+  css/CSS2/visufx                          PASS 4, FAIL 49, ERROR 0, CRASH 0
+  css/CSS2/visuren                         PASS 5, FAIL 29, ERROR 0, CRASH 0
+  css/CSS2/zindex                          PASS 2, FAIL 29, ERROR 0, CRASH 0
+  css/CSS2/zorder                          PASS 0, FAIL 1, ERROR 0, CRASH 0
+top unsupported constructs in failing tests:
+    1266 property position
+    1076 property font (shorthand)
+    1070 replaced element <img>
+    1013 <link rel=stylesheet> loading
+     764 property top
+     737 property left
+     547 property vertical-align
+     521 property float
+     453 table layout (table parts laid out as blocks)
+     368 :first-letter
+     334 property table-layout
+     315 :before
+     311 property border-spacing
+     310 property right
+     301 display: inline-block (laid out as block)
+     286 inline box margins/borders/padding
+     249 property z-index
+     222 property border-collapse
+     222 property direction
+     174 background shorthand components other than color
+     173 block-level box inside inline (laid out inline)
+     166 property bottom
+     141 property clear
+     129 property overflow
+     111 property max-width
+     101 property max-height
+      98 property background-image
+      97 property min-height
+      95 property min-width
+      78 percentage height (treated as auto)
+vs expectations: 0 regressions, 0 improvements

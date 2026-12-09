@@ -661,6 +661,7 @@ impl B {
                 "mi" | "mo" | "mn" | "ms" | "mtext" | "annotation-xml"
             ),
             Ns::Svg => matches!(self.name(n), "foreignObject" | "desc" | "title"),
+            Ns::Other => false,
         }
     }
     fn mathml_text_ip(&self, n: NodeId) -> bool {
@@ -676,7 +677,7 @@ impl B {
                     })
             }
             Ns::Svg => matches!(self.name(n), "foreignObject" | "desc" | "title"),
-            Ns::Html => false,
+            Ns::Html | Ns::Other => false,
         }
     }
     fn template_content(&mut self, t: NodeId) -> NodeId {
@@ -717,6 +718,7 @@ impl B {
                             "mi" | "mo" | "mn" | "ms" | "mtext" | "annotation-xml"
                         ),
                         Ns::Svg => matches!(self.name(n), "foreignObject" | "desc" | "title"),
+                        Ns::Other => false,
                     };
                     base || (scope == Scope::ListItem && self.is_html_in(n, &["ol", "ul"]))
                         || (scope == Scope::Button && self.is_html(n, "button"))
