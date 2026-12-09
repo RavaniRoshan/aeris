@@ -958,8 +958,13 @@ impl Parser {
 
     fn for_statement(&mut self) -> PResult<Stmt> {
         self.advance()?;
+        let mut is_await = false;
         if self.is_kw("await") {
-            return Err(ParseError::Unsupported("for await"));
+            if !self.in_async {
+                return self.err("for await is only valid in async functions and async generators");
+            }
+            self.advance()?;
+            is_await = true;
         }
         self.expect("(")?;
         self.push_scope(false);
@@ -1006,7 +1011,7 @@ impl Parser {
                     return self.err("only one variable may be declared in a for-in/of loop")
                 }
                 Some(Stmt::Expr(e)) => {
-                    if of && e == Expr::Ident("async".into()) {
+                    if of && !is_await && e == Expr::Ident("async".into()) {
                         return self.err("for (async of ...) is not allowed");
                     }
                     match e {
@@ -1038,11 +1043,15 @@ impl Parser {
             let body = self.statement()?;
             self.loops -= 1;
             self.pop_scope();
+            if is_await && !of {
+                return self.err("for await requires an of clause");
+            }
             return Ok(Stmt::ForIn {
                 left,
                 right,
                 body: Box::new(body),
                 of,
+                is_await,
             });
         }
         if self.cover_inits > covers_before {
@@ -1502,9 +1511,6 @@ impl Parser {
     fn function_kind(&mut self, expr: bool, is_async: bool) -> PResult<Rc<Function>> {
         self.advance()?;
         let generator = self.eat("*")?;
-        if generator && is_async {
-            return Err(ParseError::Unsupported("async generators"));
-        }
         let name = if matches!(self.cur.tok, Tok::Ident(_)) {
             // A generator expression's own name is parsed with [Yield] of the expression itself.
             let saved = (self.in_generator, self.in_async);
@@ -2287,6 +2293,7 @@ impl Parser {
             }
             let generator_method = self.eat("*")?;
             let mut is_async_method = false;
+            let mut async_gen_method = false;
             let mut t = self.advance()?;
             let mut kind = PropKind::Init;
             if let (Tok::Ident(s), false) = (&t.tok, generator_method) {
@@ -2306,10 +2313,8 @@ impl Parser {
                     };
                     t = self.advance()?;
                 } else if s == "async" && !plain && !self.cur.nl_before {
-                    if self.is("*") {
-                        return Err(ParseError::Unsupported("async generators"));
-                    }
                     is_async_method = true;
+                    async_gen_method = self.eat("*")?;
                     t = self.advance()?;
                 }
             }
@@ -2350,7 +2355,7 @@ impl Parser {
                 Expr::Function(self.function_rest(
                     method_name,
                     false,
-                    false,
+                    async_gen_method,
                     true,
                     is_async_method,
                 )?)

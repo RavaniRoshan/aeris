@@ -6,6 +6,7 @@ pub mod ast;
 pub mod bigint;
 mod builtins;
 pub mod builtins_array;
+pub mod builtins_asyncgen;
 pub mod builtins_bigint;
 pub mod builtins_collections;
 mod builtins_core;

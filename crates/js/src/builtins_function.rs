@@ -44,6 +44,7 @@ enum DynKind {
     Normal,
     Generator,
     Async,
+    AsyncGenerator,
 }
 
 /// A single parenthesized function expression covering the whole source.
@@ -71,6 +72,7 @@ fn create_dynamic_function(vm: &mut Vm, a: &[Value], kind: DynKind) -> Result<Va
         DynKind::Normal => "function",
         DynKind::Generator => "function*",
         DynKind::Async => "async function",
+        DynKind::AsyncGenerator => "async function*",
     };
     // Parameters and body must each parse on their own (no injection across the boundary).
     let params_ok = single_function(&format!("({prefix} anonymous({p}\n) {{}})")).is_some();
@@ -174,4 +176,23 @@ pub fn install(vm: &mut Vm) {
         .get_mut(afp)
         .props
         .define(key("constructor"), Value::Obj(afc), CONFIGURABLE);
+
+    // %AsyncGeneratorFunction% (27.4.1); its prototype object comes from builtins_asyncgen.
+    if let Some(agfp) = vm.async_generator_function_proto {
+        let agfc = vm.native(
+            "AsyncGeneratorFunction",
+            |vm, _, a| dyn_ctor(vm, a, DynKind::AsyncGenerator),
+            1,
+            true,
+        );
+        vm.heap.get_mut(agfc).proto = Some(fc);
+        vm.heap
+            .get_mut(agfc)
+            .props
+            .define(key("prototype"), Value::Obj(agfp), 0);
+        vm.heap
+            .get_mut(agfp)
+            .props
+            .define(key("constructor"), Value::Obj(agfc), CONFIGURABLE);
+    }
 }

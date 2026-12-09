@@ -1,0 +1,23 @@
+nested arguments 2
+start
+got b
+r1 1 false
+fin
+fa 10
+r2 2 false
+r3 3 true
+r4 undefined true
+fa 20
+start
+h 1
+got undefined
+h 2
+fin
+h 7
+start
+ret 9 true
+closed
+caught boom
+[object AsyncGenerator]
+function
+AsyncGeneratorFunction

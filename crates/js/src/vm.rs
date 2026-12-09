@@ -339,6 +339,9 @@ pub enum Kind {
         status: GenStatus,
         saved: Option<Box<GenFrame>>,
         async_slots: Vec<Value>,
+        /// AsyncGenerator instance (27.6): `async_slots` is the request queue, five values per
+        /// request [mode, value, promise, resolve, reject].
+        async_gen: bool,
     },
     /// Built-in function with internal slots (promise resolving functions, etc.).
     NativeClosure {
@@ -450,6 +453,8 @@ pub enum Resumed {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum GenStatus {
+    /// AsyncGenerator draining-queue state (27.6.2).
+    DrainingQueue,
     SuspendedStart,
     SuspendedYield,
     Executing,
@@ -669,6 +674,12 @@ pub struct Vm {
     pub eval_fn: Option<ObjRef>,
     /// %AsyncFunction.prototype%.
     pub async_function_proto: Option<ObjRef>,
+    /// %AsyncIteratorPrototype%, %AsyncGeneratorPrototype%, %AsyncGeneratorFunction.prototype%,
+    /// %AsyncFromSyncIteratorPrototype% (installed by builtins_asyncgen).
+    pub async_iterator_proto: Option<ObjRef>,
+    pub async_generator_proto: Option<ObjRef>,
+    pub async_generator_function_proto: Option<ObjRef>,
+    pub async_from_sync_proto: Option<ObjRef>,
 }
 
 #[derive(Clone, Copy)]
@@ -856,6 +867,10 @@ impl Vm {
             global_var_names: Default::default(),
             eval_fn: None,
             async_function_proto: None,
+            async_iterator_proto: None,
+            async_generator_proto: None,
+            async_generator_function_proto: None,
+            async_from_sync_proto: None,
         };
         crate::builtins::install(&mut vm);
         crate::builtins_core::install(&mut vm);
@@ -866,6 +881,7 @@ impl Vm {
         crate::builtins_json::install(&mut vm);
         crate::builtins_collections::install(&mut vm);
         crate::builtins_date::install(&mut vm);
+        crate::builtins_asyncgen::install(&mut vm);
         crate::builtins_function::install(&mut vm);
         crate::builtins_typed::install(&mut vm);
         crate::builtins_proxy::install(&mut vm);
@@ -2441,7 +2457,11 @@ impl Vm {
         let nparams = code.length as f64;
         let generator = code.generator;
         let constructable = code.constructable;
-        let fp = if generator {
+        let async_gen = generator && code.is_async;
+        let fp = if async_gen {
+            self.async_generator_function_proto
+                .unwrap_or(self.intr.function_proto)
+        } else if generator {
             self.intr.generator_function_proto
         } else if code.is_async {
             self.async_function_proto
@@ -2469,7 +2489,11 @@ impl Vm {
             .props
             .set(key("length"), Value::Num(nparams), CONFIGURABLE);
         if generator {
-            let gp = self.intr.generator_proto;
+            let gp = if async_gen {
+                self.async_generator_proto.unwrap_or(self.intr.object_proto)
+            } else {
+                self.intr.generator_proto
+            };
             let p = self.alloc(Some(gp), Kind::Ordinary);
             self.heap
                 .get_mut(f)
@@ -3465,6 +3489,191 @@ impl Vm {
                         None => frame!().pc = t as usize,
                     }
                 }
+                Op::GetAsyncIter => {
+                    let v = self.stack.last().unwrap().clone();
+                    let rec = crate::builtins_asyncgen::get_async_iterator(self, &v)?;
+                    let r = self.alloc(
+                        None,
+                        Kind::IterRec {
+                            iter: rec.iterator,
+                            next: rec.next,
+                            done: false,
+                            value: Value::Undefined,
+                        },
+                    );
+                    *self.stack.last_mut().unwrap() = Value::Obj(r);
+                }
+                Op::AsyncIterNext => {
+                    let Value::Obj(r) = self.stack.last().unwrap().clone() else {
+                        unreachable!()
+                    };
+                    let (iter, next) = match &self.heap.get(r).kind {
+                        Kind::IterRec { iter, next, .. } => (iter.clone(), next.clone()),
+                        _ => unreachable!(),
+                    };
+                    let res = self.call(&next, iter, &[])?;
+                    self.stack.push(res);
+                }
+                Op::AsyncIterStep(t) => {
+                    let res = self.pop();
+                    let Value::Obj(r) = self.stack.last().unwrap().clone() else {
+                        unreachable!()
+                    };
+                    if !matches!(res, Value::Obj(_)) {
+                        throw!(self, TypeError, "Iterator result is not an object");
+                    }
+                    self.temp_roots.push(res.clone());
+                    let done = self.get(&res, &key("done"));
+                    let out = match done {
+                        Ok(d) if self.truthy(&d) => Ok(None),
+                        Ok(_) => self.get(&res, &key("value")).map(Some),
+                        Err(e) => Err(e),
+                    };
+                    self.temp_roots.pop();
+                    match out? {
+                        None => {
+                            if let Kind::IterRec { done, .. } = &mut self.heap.get_mut(r).kind {
+                                *done = true;
+                            }
+                            frame!().pc = t as usize;
+                        }
+                        Some(v) => {
+                            if let Kind::IterRec { value, .. } = &mut self.heap.get_mut(r).kind {
+                                *value = v;
+                            }
+                        }
+                    }
+                }
+                Op::AsyncIterCloseCall(t) => {
+                    let Value::Obj(r) = self.pop() else {
+                        unreachable!()
+                    };
+                    let iter = match &self.heap.get(r).kind {
+                        Kind::IterRec { iter, .. } => iter.clone(),
+                        _ => unreachable!(),
+                    };
+                    self.temp_roots.push(iter.clone());
+                    let m = crate::builtins_array::get_method(self, &iter, &key("return"));
+                    let res = match m {
+                        Ok(Some(f)) => self.call(&f, iter, &[]).map(Some),
+                        Ok(None) => Ok(None),
+                        Err(e) => Err(e),
+                    };
+                    self.temp_roots.pop();
+                    match res? {
+                        Some(v) => self.stack.push(v),
+                        None => frame!().pc = t as usize,
+                    }
+                }
+                Op::AsyncIterCloseCheck => {
+                    let v = self.pop();
+                    if !matches!(v, Value::Obj(_)) {
+                        throw!(
+                            self,
+                            TypeError,
+                            "iterator.return() did not return an object"
+                        );
+                    }
+                }
+                Op::AsyncCloseOnThrow(t) => {
+                    let exc = self.pop();
+                    let Value::Obj(r) = self.pop() else {
+                        unreachable!()
+                    };
+                    let iter = match &self.heap.get(r).kind {
+                        Kind::IterRec { iter, .. } => iter.clone(),
+                        _ => unreachable!(),
+                    };
+                    self.stack.push(exc);
+                    self.temp_roots.push(iter.clone());
+                    let res = match crate::builtins_array::get_method(self, &iter, &key("return")) {
+                        Ok(Some(f)) => self.call(&f, iter, &[]).map(Some),
+                        Ok(None) => Ok(None),
+                        Err(e) => Err(e),
+                    };
+                    self.temp_roots.pop();
+                    match res {
+                        Ok(Some(v)) => self.stack.push(v),
+                        Ok(None) | Err(Abrupt::Throw(_)) => frame!().pc = t as usize,
+                        Err(e) => return Err(e),
+                    }
+                }
+                Op::AsyncYieldStarCall(no_throw_t, ret_await_t) => {
+                    let mode = match self.pop() {
+                        Value::Num(n) => n as u8,
+                        _ => unreachable!(),
+                    };
+                    let received = self.pop();
+                    let Value::Obj(r) = self.stack.last().unwrap().clone() else {
+                        unreachable!()
+                    };
+                    let (iter, next) = match &self.heap.get(r).kind {
+                        Kind::IterRec { iter, next, .. } => (iter.clone(), next.clone()),
+                        _ => unreachable!(),
+                    };
+                    let inner = match mode {
+                        0 => self.call(&next, iter, &[received])?,
+                        1 => match crate::builtins_array::get_method(self, &iter, &key("throw"))? {
+                            Some(f) => self.call(&f, iter, &[received])?,
+                            None => {
+                                frame!().pc = no_throw_t as usize;
+                                continue;
+                            }
+                        },
+                        _ => {
+                            match crate::builtins_array::get_method(self, &iter, &key("return"))? {
+                                Some(f) => self.call(&f, iter, &[received])?,
+                                None => {
+                                    self.stack.pop();
+                                    self.stack.push(received);
+                                    frame!().pc = ret_await_t as usize;
+                                    continue;
+                                }
+                            }
+                        }
+                    };
+                    self.stack.push(Value::Num(mode as f64));
+                    self.stack.push(inner);
+                }
+                Op::AsyncYieldStarCheck(done_t, ret_t) => {
+                    let inner = self.pop();
+                    let mode = match self.pop() {
+                        Value::Num(n) => n as u8,
+                        _ => unreachable!(),
+                    };
+                    if !matches!(inner, Value::Obj(_)) {
+                        throw!(self, TypeError, "iterator result is not an object");
+                    }
+                    self.temp_roots.push(inner.clone());
+                    let r = (|| {
+                        let done = self.get(&inner, &key("done"))?;
+                        let done = self.truthy(&done);
+                        Ok((done, self.get(&inner, &key("value"))?))
+                    })();
+                    self.temp_roots.pop();
+                    let (done, value) = r?;
+                    if done {
+                        self.stack.pop();
+                        self.stack.push(value);
+                        frame!().pc = if mode == 2 { ret_t } else { done_t } as usize;
+                    } else {
+                        self.stack.push(value);
+                    }
+                }
+                Op::AwaitResume => {
+                    let mode = match self.pop() {
+                        Value::Num(n) => n as u8,
+                        _ => unreachable!(),
+                    };
+                    if mode == 1 {
+                        let v = self.pop();
+                        return Err(Abrupt::Throw(v));
+                    }
+                }
+                Op::ThrowTypeError(k) => {
+                    let m = rust_string(&frame!().code.code.consts[k as usize]);
+                    throw!(self, TypeError, "{m}");
+                }
                 Op::IterCurrent => {
                     let Value::Obj(r) = self.stack.last().unwrap().clone() else {
                         unreachable!()
@@ -3626,7 +3835,7 @@ impl Vm {
                     }
                     self.stack.pop();
                 }
-                Op::InitialYield if frame!().code.is_async => {
+                Op::InitialYield if frame!().code.is_async && !frame!().code.generator => {
                     // AsyncFunctionStart (27.7.5.1): run until the first await, return the promise.
                     let saved = self.suspend_frame();
                     let g = self.alloc(
@@ -3635,6 +3844,7 @@ impl Vm {
                             status: GenStatus::SuspendedStart,
                             saved: Some(Box::new(saved)),
                             async_slots: vec![],
+                            async_gen: false,
                         },
                     );
                     self.temp_roots.push(Value::Obj(g));
@@ -3644,8 +3854,12 @@ impl Vm {
                 }
                 Op::InitialYield => {
                     let callee = frame!().callee.map(Value::Obj).unwrap_or(Value::Undefined);
+                    let async_gen = frame!().code.is_async;
                     let proto = match self.get(&callee, &key("prototype"))? {
                         Value::Obj(p) => p,
+                        _ if async_gen => {
+                            self.async_generator_proto.unwrap_or(self.intr.object_proto)
+                        }
                         _ => self.intr.generator_proto,
                     };
                     let saved = self.suspend_frame();
@@ -3655,6 +3869,7 @@ impl Vm {
                             status: GenStatus::SuspendedStart,
                             saved: Some(Box::new(saved)),
                             async_slots: vec![],
+                            async_gen,
                         },
                     );
                     return Ok(Some(Value::Obj(g)));

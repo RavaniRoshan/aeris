@@ -7,7 +7,17 @@ fn arg(a: &[Value], i: usize) -> Value {
 
 fn this_gen(vm: &mut Vm, t: &Value) -> Result<ObjRef, Abrupt> {
     match t {
-        Value::Obj(o) if matches!(vm.heap.get(*o).kind, Kind::Generator { .. }) => Ok(*o),
+        Value::Obj(o)
+            if matches!(
+                vm.heap.get(*o).kind,
+                Kind::Generator {
+                    async_gen: false,
+                    ..
+                }
+            ) =>
+        {
+            Ok(*o)
+        }
         _ => Err(vm.error(
             "TypeError",
             "Generator method called on incompatible receiver".into(),

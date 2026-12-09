@@ -222,6 +222,8 @@ pub enum Stmt {
         right: Expr,
         body: Box<Stmt>,
         of: bool,
+        /// `for await (... of ...)`.
+        is_await: bool,
     },
     Labeled(String, Box<Stmt>),
     Return(Option<Expr>),
@@ -549,12 +551,17 @@ fn s(x: &Stmt) -> String {
             right,
             body,
             of,
+            is_await,
         } => {
             let l = match left {
                 ForLeft::Decl(k, p) => format!("({} {})", format!("{k:?}").to_lowercase(), pat(p)),
                 ForLeft::Pattern(p) => pat(p),
             };
-            let kw = if *of { "for-of" } else { "for-in" };
+            let kw = match (*of, *is_await) {
+                (true, true) => "for-await-of",
+                (true, false) => "for-of",
+                _ => "for-in",
+            };
             format!("({kw} {l} {} {})", e(right), s(body))
         }
         Stmt::Throw(v) => format!("(throw {})", e(v)),

@@ -116,6 +116,28 @@ pub enum Op {
     ForOfStep(u32),
     /// [rec] -> [rec value]: the value stored by the last ForOfStep.
     IterCurrent,
+    /// [v] -> [iterator record] (GetIterator async, with CreateAsyncFromSyncIterator).
+    GetAsyncIter,
+    /// [rec] -> [rec result]: Call(next) (the caller awaits the result).
+    AsyncIterNext,
+    /// [rec result] -> [rec]: validate the awaited result, store its value; jump when done.
+    AsyncIterStep(u32),
+    /// [rec] -> [innerResult] calling `return`, or [] and jump when there is no `return`.
+    AsyncIterCloseCall(u32),
+    /// [innerResult] -> []: TypeError unless the awaited `return` result is an object.
+    AsyncIterCloseCheck,
+    /// [rec exc] -> [exc innerResult], or [exc] and jump (no `return`, or it threw).
+    AsyncCloseOnThrow(u32),
+    /// Async yield*: [rec received mode] -> [rec mode innerResult]; jumps: no `throw` method
+    /// ([rec]), no `return` method ([received]).
+    AsyncYieldStarCall(u32, u32),
+    /// Async yield*: [rec mode innerResult] -> [rec value] to yield, or [value] and jump to the
+    /// first target (done after next/throw) or the second (done after return).
+    AsyncYieldStarCheck(u32, u32),
+    /// After an internal Await: [v mode] -> [v], or throw v (mode 1).
+    AwaitResume,
+    /// Throw a TypeError with the given string constant as message.
+    ThrowTypeError(u32),
     /// [v] -> [for-in state]
     ForInPrep,
     /// [state] -> [state key], or jump when exhausted.
@@ -341,6 +363,8 @@ enum Unwind {
     IterClose,
     /// A for-in state value on the operand stack: drop it when leaving early.
     PopValue,
+    /// A for-await iterator record: AsyncIteratorClose (awaiting `return`) when leaving early.
+    AsyncIterClose,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -386,6 +410,8 @@ struct Fn {
     completion: bool,
     /// Reconstructed from an eval capture: its environments already exist (no new slots).
     frozen: bool,
+    /// Async generator body: `yield` awaits its operand, `return` awaits its value.
+    async_gen: bool,
 }
 
 /// Per-class compile state (private methods needing installation).
@@ -523,6 +549,7 @@ impl Fn {
             dynamic: false,
             completion: false,
             frozen: false,
+            async_gen: false,
         }
     }
 }
@@ -624,6 +651,9 @@ impl Compiler {
             Op::JumpIfNotNullishKeep(_) => Op::JumpIfNotNullishKeep(target),
             Op::EnterTry(_) => Op::EnterTry(target),
             Op::ForOfStep(_) => Op::ForOfStep(target),
+            Op::AsyncIterStep(_) => Op::AsyncIterStep(target),
+            Op::AsyncIterCloseCall(_) => Op::AsyncIterCloseCall(target),
+            Op::AsyncCloseOnThrow(_) => Op::AsyncCloseOnThrow(target),
             Op::ForInStep(_) => Op::ForInStep(target),
             Op::ResumeDispatch(_) => Op::ResumeDispatch(target),
             o => panic!("patch target is not a jump: {o:?}"),
@@ -696,8 +726,16 @@ impl Compiler {
     /// `arguments` not otherwise bound: materialize the arguments object binding in the
     /// nearest non-arrow function (FunctionDeclarationInstantiation step 22).
     fn arguments_check(&mut self, name: &str) -> CResult<()> {
-        if name == "arguments" && self.resolve(name).is_none() {
-            if let Some(f) = self.fns.iter_mut().rev().find(|f| !f.arrow || f.is_script) {
+        if name != "arguments" {
+            return Ok(());
+        }
+        // Only bindings up to the nearest non-arrow function count: an enclosing function's
+        // arguments object must not satisfy a nested function's `arguments` reference.
+        for f in self.fns.iter_mut().rev() {
+            if f.scopes.iter().any(|s| s.names.contains_key("arguments")) {
+                return Ok(());
+            }
+            if !f.arrow || f.is_script {
                 if f.is_script || f.frozen {
                     return Ok(());
                 }
@@ -705,6 +743,7 @@ impl Compiler {
                 let slot = scope.names.len() as u16;
                 scope.names.insert("arguments".into(), (slot, Kind::Var));
                 f.arguments_slot = Some(slot);
+                return Ok(());
             }
         }
         Ok(())
@@ -782,6 +821,7 @@ impl Compiler {
     fn function(&mut self, f: &Function) -> CResult<u32> {
         let class_ctor = self.next_ctor.take();
         let mut fnc = Fn::new(f.arrow, false);
+        fnc.async_gen = f.is_async && f.generator;
         // Function environment: params, vars, top-level functions and lexical declarations.
         let mut names: HashMap<String, (u16, Kind)> = HashMap::new();
         let mut order: Vec<String> = vec![];
@@ -1007,6 +1047,12 @@ impl Compiler {
                     self.emit(Op::PopEnv);
                     envs_popped += 1;
                 }
+                Unwind::AsyncIterClose => {
+                    if carry {
+                        self.emit(Op::Swap);
+                    }
+                    self.emit_async_close()?;
+                }
                 Unwind::IterClose | Unwind::PopValue => {
                     let close = matches!(self.f().unwind[i], Unwind::IterClose);
                     if carry {
@@ -1152,7 +1198,15 @@ impl Compiler {
                 right,
                 body,
                 of,
+                is_await: false,
             } => self.for_in_of(left, right, body, *of)?,
+            Stmt::ForIn {
+                left,
+                right,
+                body,
+                is_await: true,
+                ..
+            } => self.for_await_of(left, right, body)?,
             Stmt::Function(_) => {
                 // Hoisted at function/block entry. Top-level script functions are hoisted too.
                 let _ = at_fn_top;
@@ -1259,7 +1313,13 @@ impl Compiler {
             }
             Stmt::Return(v) => {
                 match v {
-                    Some(v) => self.expr(v)?,
+                    Some(v) => {
+                        self.expr(v)?;
+                        if self.f().async_gen {
+                            self.emit(Op::Await);
+                            self.emit(Op::AwaitResume);
+                        }
+                    }
                     None => {
                         self.emit(Op::Undef);
                     }
@@ -1454,6 +1514,87 @@ impl Compiler {
             self.patch(e, h);
             self.emit(Op::IterCloseThrow);
         }
+        let exit = self.here();
+        self.patch(step, exit);
+        self.emit(Op::Pop);
+        let end = self.here();
+        self.patch(to_end, end);
+        self.f().unwind.pop();
+        Ok(())
+    }
+
+    /// for await (... of ...) (14.7.5.6-7 with iteratorKind async).
+    fn for_await_of(&mut self, left: &ForLeft, right: &Expr, body: &Stmt) -> CResult<()> {
+        let labels = std::mem::take(&mut self.f().pending_labels);
+        let (decls, pat, mode) = match left {
+            ForLeft::Decl(VarKind::Var, p) => (vec![], p, BindMode::Var),
+            ForLeft::Decl(k, p) => {
+                let kind = if *k == VarKind::Let {
+                    Kind::Let
+                } else {
+                    Kind::Const
+                };
+                let d: Vec<(String, Kind)> =
+                    p.bound_names().into_iter().map(|n| (n, kind)).collect();
+                (d, p, BindMode::Init)
+            }
+            ForLeft::Pattern(p) => (vec![], p, BindMode::Assign),
+        };
+        if !decls.is_empty() {
+            self.push_block_scope(decls.clone());
+            self.expr(right)?;
+            self.pop_block_scope();
+        } else {
+            self.expr(right)?;
+        }
+        self.emit(Op::GetAsyncIter);
+        self.f().unwind.push(Unwind::AsyncIterClose);
+        self.f().pending_labels = labels;
+        self.push_ctx(CtxKind::Loop);
+        let start = self.here();
+        self.emit(Op::AsyncIterNext);
+        self.emit(Op::Await);
+        self.emit(Op::AwaitResume);
+        let step = self.emit(Op::AsyncIterStep(0));
+        let enter = self.emit(Op::EnterTry(0));
+        self.f().unwind.push(Unwind::Try(None));
+        self.emit(Op::IterCurrent);
+        self.push_block_scope(decls);
+        self.bind(pat, mode)?;
+        self.stmt(body)?;
+        self.pop_block_scope();
+        self.f().unwind.pop();
+        self.emit(Op::LeaveTry);
+        let cont = self.here();
+        for p in std::mem::take(&mut self.f().loops.last_mut().unwrap().continues) {
+            self.patch(p, cont);
+        }
+        self.emit(Op::Jump(start));
+        // break: AsyncIteratorClose with a normal completion.
+        let brk = self.here();
+        self.emit_async_close()?;
+        let to_end = self.emit(Op::Jump(0));
+        let l = self.f().loops.pop().unwrap();
+        for p in l.breaks {
+            self.patch(p, brk);
+        }
+        // Throw from the body: AsyncIteratorClose with a throw completion (the original
+        // exception wins; `return` errors and rejections are ignored).
+        let h = self.here();
+        self.patch(enter, h);
+        let no_close = self.emit(Op::AsyncCloseOnThrow(0));
+        let inner = self.emit(Op::EnterTry(0));
+        self.emit(Op::Await);
+        self.emit(Op::AwaitResume);
+        self.emit(Op::Pop);
+        self.emit(Op::LeaveTry);
+        let rethrow = self.here();
+        self.patch(no_close, rethrow);
+        self.emit(Op::Throw);
+        let h2 = self.here();
+        self.patch(inner, h2);
+        self.emit(Op::Pop);
+        self.emit(Op::Throw);
         let exit = self.here();
         self.patch(step, exit);
         self.emit(Op::Pop);
@@ -2201,8 +2342,46 @@ impl Compiler {
                         self.emit(Op::Undef);
                     }
                 }
+                if self.f().async_gen {
+                    self.emit(Op::Await);
+                    self.emit(Op::AwaitResume);
+                }
                 self.emit(Op::Yield(false));
                 self.emit_resume()?;
+            }
+            Expr::Yield(arg, true) if self.f().async_gen => {
+                self.expr(arg.as_deref().expect("yield* has an operand"))?;
+                self.emit(Op::GetAsyncIter);
+                self.emit(Op::Undef);
+                let zero = self.num(0.0);
+                self.emit(Op::Const(zero));
+                let l = self.here();
+                let call = self.emit(Op::AsyncYieldStarCall(0, 0));
+                self.emit(Op::Await);
+                self.emit(Op::AwaitResume);
+                let check = self.emit(Op::AsyncYieldStarCheck(0, 0));
+                self.emit(Op::Yield(false));
+                self.emit(Op::Jump(l));
+                // No `throw` method: AsyncIteratorClose, then the protocol TypeError.
+                let no_throw = self.here();
+                let skip = self.emit(Op::AsyncIterCloseCall(0));
+                self.emit(Op::Await);
+                self.emit(Op::AwaitResume);
+                self.emit(Op::AsyncIterCloseCheck);
+                let s = self.here();
+                self.patch(skip, s);
+                let m = self.konst("The iterator does not provide a 'throw' method");
+                self.emit(Op::ThrowTypeError(m));
+                // No `return` method: await the received value, then return it.
+                let ret_await = self.here();
+                self.emit(Op::Await);
+                self.emit(Op::AwaitResume);
+                let ret = self.here();
+                self.unwind_to(0, true)?;
+                self.emit_return()?;
+                let done = self.here();
+                self.f().code.ops[call] = Op::AsyncYieldStarCall(no_throw, ret_await);
+                self.f().code.ops[check] = Op::AsyncYieldStarCheck(done, ret);
             }
             Expr::Yield(arg, true) => {
                 self.expr(arg.as_deref().expect("yield* has an operand"))?;
@@ -2791,6 +2970,17 @@ impl Compiler {
     }
 
     /// After a suspension point: [v mode] -> [v], or throw / run the return path.
+    /// AsyncIteratorClose with a normal completion: [rec] -> [].
+    fn emit_async_close(&mut self) -> CResult<()> {
+        let skip = self.emit(Op::AsyncIterCloseCall(0));
+        self.emit(Op::Await);
+        self.emit(Op::AwaitResume);
+        self.emit(Op::AsyncIterCloseCheck);
+        let s = self.here();
+        self.patch(skip, s);
+        Ok(())
+    }
+
     fn emit_resume(&mut self) -> CResult<()> {
         let d = self.emit(Op::ResumeDispatch(0));
         let j = self.emit(Op::Jump(0));

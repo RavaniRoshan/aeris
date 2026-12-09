@@ -672,3 +672,18 @@ fn bigint_semantics_and_typed_arrays() {
     .unwrap();
     assert_eq!(run(&src), expected.trim_end());
 }
+
+#[test]
+fn async_generators_and_for_await() {
+    let src = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/data/asyncgen.js"
+    ))
+    .unwrap();
+    let expected = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/data/asyncgen.out"
+    ))
+    .unwrap();
+    assert_eq!(run(&src), expected.trim_end());
+}
