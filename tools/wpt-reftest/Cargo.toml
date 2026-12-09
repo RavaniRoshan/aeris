@@ -15,3 +15,4 @@ aeris-style = { path = "../../crates/style" }
 aeris-layout = { path = "../../crates/layout" }
 aeris-text = { path = "../../crates/text" }
 aeris-raster = { path = "../../crates/raster" }
+aeris-image = { path = "../../crates/image" }

@@ -1,0 +1,9 @@
+[package]
+name = "aeris-image"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# ADR 0008
+[dependencies]
+png = "=0.17.16"

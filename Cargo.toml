@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/platform", "crates/js", "crates/sandbox", "crates/ipc", "crates/content", "crates/webapi", "apps/aeris-js", "tools/test262-runner", "tools/wpt-reftest", "apps/aeris-desktop", "crates/html", "crates/dom", "crates/css", "crates/style", "crates/layout", "crates/text", "crates/raster", "apps/aeris-headless"]
+members = ["crates/platform", "crates/js", "crates/sandbox", "crates/ipc", "crates/content", "crates/webapi", "apps/aeris-js", "tools/test262-runner", "tools/wpt-reftest", "crates/image", "apps/aeris-desktop", "crates/html", "crates/dom", "crates/css", "crates/style", "crates/layout", "crates/text", "crates/raster", "apps/aeris-headless"]
 
 [workspace.package]
 edition = "2021"

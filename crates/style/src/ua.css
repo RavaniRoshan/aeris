@@ -1,14 +1,18 @@
 /* Aeris UA stylesheet: subset of WHATWG HTML section 15 (Rendering). */
 [hidden], area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, script, style, template, title { display: none }
 html, address, blockquote, body, center, dialog, div, figure, figcaption, footer, form, header, hr, legend, listing, main, p, plaintext, pre, search, xmp,
-article, aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section, dir, dd, dl, dt, menu, ol, ul, details, summary, fieldset, optgroup { display: block }
+article, aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section, dir, dd, dl, dt, menu, ol, ul, details, summary, fieldset, optgroup, frameset, frame { display: block }
 li { display: list-item }
 body { margin: 8px }
 p, blockquote, figure, listing, plaintext, pre, xmp, dl, dir, menu, ol, ul { margin-top: 1em; margin-bottom: 1em }
 blockquote, figure { margin-left: 40px; margin-right: 40px }
 dd { margin-left: 40px }
 dir, menu, ol, ul { padding-left: 40px }
-ol ul, ul ol, ul ul, ol ol { margin-top: 0; margin-bottom: 0 }
+ol ul, ul ol, ul ul, ol ol, ol dl, ul dl, dir dl, menu dl, dl ul, dl ol, dl dl { margin-top: 0; margin-bottom: 0 }
+ol { list-style-type: decimal }
+ul, menu, dir { list-style-type: disc }
+ul ul, ol ul, menu ul, dir ul { list-style-type: circle }
+ul ul ul, ol ul ul, ul ol ul, ol ol ul { list-style-type: square }
 h1 { margin-top: 0.67em; margin-bottom: 0.67em; font-size: 2em }
 h2 { margin-top: 0.83em; margin-bottom: 0.83em; font-size: 1.5em }
 h3 { margin-top: 1em; margin-bottom: 1em; font-size: 1.17em }
@@ -19,15 +23,35 @@ h1, h2, h3, h4, h5, h6, b, strong, th, dt { font-weight: bold }
 i, em, cite, dfn, var, address { font-style: italic }
 pre, listing, plaintext, xmp, code, kbd, samp, tt { font-family: monospace }
 pre, listing, plaintext, xmp, textarea { white-space: pre }
-small { font-size: smaller }
+small, sub, sup { font-size: smaller }
+sub { vertical-align: sub }
+sup { vertical-align: super }
 big { font-size: larger }
 a:link { color: #0000ee; text-decoration: underline }
 u, ins { text-decoration: underline }
+s, strike, del { text-decoration: line-through }
 center { text-align: center }
-hr { color: gray; border-style: inset; border-width: 1px; margin-top: 0.5em; margin-bottom: 0.5em; margin-left: auto; margin-right: auto }
+hr { color: gray; border-style: inset; border-width: 1px; margin-top: 0.5em; margin-bottom: 0.5em; margin-left: auto; margin-right: auto; overflow: hidden }
 mark { background-color: yellow; color: black }
+q::before { content: open-quote }
+q::after { content: close-quote }
+br { display: inline }
+nobr { white-space: nowrap }
+wbr { display: inline }
+rt { font-size: 50% }
+fieldset { margin-left: 2px; margin-right: 2px; border: groove 2px rgb(192, 192, 192); padding: 0.35em 0.75em 0.625em }
 
-/* Deviation: table layout is not implemented; table parts are laid out as blocks (reported). */
-table, caption, thead, tbody, tfoot, tr, td, th, colgroup { display: block }
-col { display: none }
-th { font-weight: bold }
+table { display: table; box-sizing: border-box; border-spacing: 2px; border-collapse: separate; text-indent: initial }
+caption { display: table-caption; text-align: center }
+colgroup { display: table-column-group }
+col { display: table-column }
+thead { display: table-header-group; vertical-align: middle }
+tbody { display: table-row-group; vertical-align: middle }
+tfoot { display: table-footer-group; vertical-align: middle }
+tr { display: table-row; vertical-align: inherit }
+td, th { display: table-cell; vertical-align: inherit; padding: 1px }
+th { font-weight: bold; text-align: center }
+table > tr { vertical-align: middle }
+
+img, video, canvas, iframe, embed, object { display: inline }
+iframe { border: 2px inset }

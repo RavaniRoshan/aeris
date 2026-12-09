@@ -59,7 +59,29 @@ pub enum Simple {
     Class(String),
     AttrExists(String),
     AttrEq(String, String),
+    /// [name op value flag]: op is one of = ~ | ^ $ *; flag true = ASCII case-insensitive.
+    Attr(String, char, String, bool),
     PseudoClass(String),
+    Not(Vec<Selector>),
+    Is(Vec<Selector>),
+    Where(Vec<Selector>),
+    /// :nth-child / :nth-last-child / :nth-of-type / :nth-last-of-type (An+B).
+    Nth {
+        a: i32,
+        b: i32,
+        last: bool,
+        of_type: bool,
+    },
+    Lang(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PseudoElement {
+    Before,
+    After,
+    FirstLine,
+    FirstLetter,
+    Marker,
 }
 
 /// Compound selectors from left to right; `combinators[i]` joins `compounds[i]` and `compounds[i+1]`.
@@ -67,17 +89,23 @@ pub enum Simple {
 pub struct Selector {
     pub compounds: Vec<Vec<Simple>>,
     pub combinators: Vec<Combinator>,
+    /// Pseudo-element the selector targets (always last).
+    pub pseudo: Option<PseudoElement>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Rule {
     pub selectors: Vec<Selector>,
     pub declarations: Vec<Declaration>,
+    /// Media query lists of the enclosing @media blocks (all must match).
+    pub media: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Stylesheet {
     pub rules: Vec<Rule>,
+    /// @import rules in order: (url, media query list text).
+    pub imports: Vec<(String, String)>,
     /// Constructs that were dropped because they are not implemented (never silently).
     pub unsupported: Vec<String>,
 }
@@ -85,7 +113,7 @@ pub struct Stylesheet {
 mod selector;
 mod syntax;
 pub use selector::SUPPORTED_PSEUDO;
-pub use syntax::{parse_declarations, parse_stylesheet, tokenize};
+pub use syntax::{media_matches, parse_declarations, parse_stylesheet, tokenize};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SelectorError {

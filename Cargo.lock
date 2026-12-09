@@ -71,6 +71,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "aeris-image"
+version = "0.0.1"
+dependencies = [
+ "png",
+]
+
+[[package]]
 name = "aeris-ipc"
 version = "0.0.1"
 dependencies = [
@@ -163,6 +170,7 @@ version = "0.0.1"
 dependencies = [
  "aeris-dom",
  "aeris-html",
+ "aeris-image",
  "aeris-layout",
  "aeris-raster",
  "aeris-style",

@@ -10,6 +10,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
+thread_local! {
+    static ROOT: std::cell::RefCell<PathBuf> = const { std::cell::RefCell::new(PathBuf::new()) };
+}
+
 const W: u32 = 800;
 const H: u32 = 600;
 
@@ -118,6 +122,65 @@ fn reftest_meta(doc: &Document, test: &Path) -> (Vec<(bool, PathBuf)>, (u8, u64)
     (refs, fuzzy)
 }
 
+/// Local-file resource loading for tests: URLs resolve against the test file (or the
+/// stylesheet that references them); `/x` resolves against the WPT root. Never touches the
+/// network; anything outside the WPT checkout is refused.
+struct Local<'a> {
+    root: &'a Path,
+    doc: &'a Path,
+}
+
+impl Local<'_> {
+    fn resolve_path(&self, base: Option<&str>, href: &str) -> Option<PathBuf> {
+        let href = href.split(['?', '#']).next().unwrap_or("");
+        if href.contains("://") || href.starts_with("data:") || href.is_empty() {
+            return None;
+        }
+        let p = if let Some(abs) = href.strip_prefix('/') {
+            self.root.join(abs)
+        } else {
+            let dir = match base {
+                Some(b) => Path::new(b).parent()?.to_path_buf(),
+                None => self.doc.parent()?.to_path_buf(),
+            };
+            dir.join(href)
+        };
+        let canon = p.canonicalize().ok()?;
+        let root = self.root.canonicalize().ok()?;
+        canon.starts_with(&root).then_some(canon)
+    }
+}
+
+impl aeris_style::StyleLoader for Local<'_> {
+    fn load(&self, base: Option<&str>, href: &str) -> Option<(String, String)> {
+        let p = self.resolve_path(base, href)?;
+        let text = std::fs::read_to_string(&p).ok()?;
+        Some((text, p.to_string_lossy().to_string()))
+    }
+    fn resolve(&self, base: Option<&str>, href: &str) -> String {
+        self.resolve_path(base, href)
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| href.to_string())
+    }
+}
+
+impl aeris_layout::ImageSource for Local<'_> {
+    fn image(&self, src: &str) -> Option<aeris_layout::DecodedImage> {
+        let p = if Path::new(src).is_absolute() && Path::new(src).exists() {
+            PathBuf::from(src)
+        } else {
+            self.resolve_path(None, src)?
+        };
+        let bytes = std::fs::read(p).ok()?;
+        let img = aeris_image::decode(&bytes).ok()?;
+        Some(aeris_layout::DecodedImage {
+            width: img.width,
+            height: img.height,
+            rgba: std::rc::Rc::new(img.rgba),
+        })
+    }
+}
+
 fn render(p: &Path, fonts: &aeris_text::SystemFonts) -> Result<Image, String> {
     let doc = parse(p)?;
     let ctx = aeris_style::Context {
@@ -125,10 +188,25 @@ fn render(p: &Path, fonts: &aeris_text::SystemFonts) -> Result<Image, String> {
         viewport_h: H as f32,
         scripting: false,
     };
-    let styles = aeris_style::compute(&doc, ctx);
-    let lay = aeris_layout::layout(&doc, &styles, fonts, ctx);
+    let root = ROOT.with(|r| r.borrow().clone());
+    let local = Local {
+        root: &root,
+        doc: p,
+    };
+    let styles = aeris_style::compute_with(&doc, ctx, &local);
+    let lay = aeris_layout::layout_with(&doc, &styles, fonts, ctx, &local);
     let dl = aeris_layout::display_list(&lay);
     let r = aeris_raster::rasterize(&dl, fonts, Some(H)).map_err(|e| format!("raster: {e:?}"))?;
+    if let Some(dir) = std::env::var_os("AERIS_WPT_PNG") {
+        let name = p.file_name().unwrap().to_string_lossy().to_string();
+        if let Ok(png) = r.png() {
+            let _ = std::fs::write(Path::new(&dir).join(format!("{name}.png")), png);
+        }
+        let _ = std::fs::write(
+            Path::new(&dir).join(format!("{name}.layout.txt")),
+            lay.dump(),
+        );
+    }
     let bg = dl.background;
     let mut px = vec![0u8; (W * H * 4) as usize];
     for c in px.chunks_mut(4) {
@@ -311,6 +389,7 @@ fn main() {
             std::thread::Builder::new()
                 .stack_size(64 << 20)
                 .spawn_scoped(s, || {
+                    ROOT.with(|r| *r.borrow_mut() = root.clone());
                     let fonts = aeris_text::SystemFonts::load_with(std::slice::from_ref(&ahem))
                         .expect("fonts");
                     let mut cache = HashMap::new();

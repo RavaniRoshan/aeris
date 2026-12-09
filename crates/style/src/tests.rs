@@ -113,13 +113,47 @@ fn keywords_inherit_initial_and_currentcolor() {
 
 #[test]
 fn unsupported_is_reported() {
-    let d = doc("<style>@media print{} p{float:left; color: red} p::after{}</style><link rel=stylesheet href=x.css><p>x</p>");
+    let d = doc("<style>@font-face{} @media print{p{color:blue}} p{float:left; color: red; mask: none} p::selection{}</style><link rel=stylesheet href=x.css><p>x</p>");
     let s = compute(&d, ctx());
-    assert!(s.unsupported.iter().any(|u| u == "@media"));
-    assert!(s.unsupported.iter().any(|u| u == "property float"));
-    assert!(s.unsupported.iter().any(|u| u == "::after"));
+    assert!(s.unsupported.iter().any(|u| u == "@font-face"));
+    assert!(s.unsupported.iter().any(|u| u == "property mask"));
+    assert!(s.unsupported.iter().any(|u| u == "::selection"));
+    let p = s.get(find(&d, "p", 0)).unwrap();
+    assert_eq!(p.float, Float::Left);
+    assert_eq!(p.display, Display::Block, "floats are blockified");
+    assert_eq!(
+        p.color,
+        Rgba(255, 0, 0, 255),
+        "@media print rules do not apply"
+    );
     assert!(s
         .unsupported
         .iter()
         .any(|u| u == "<link rel=stylesheet> loading"));
+}
+
+#[test]
+fn pseudo_elements_shorthands_and_new_properties() {
+    let d = doc("<style>p::before{content: 'a' counter(c) attr(title); color: lime} p{font: italic bold 20px/2 Ahem, monospace; position: absolute; top: 5%; z-index: 3; list-style: square inside}</style><p title=t>x</p>");
+    let s = compute(&d, ctx());
+    let p = find(&d, "p", 0);
+    let ps = s.get(p).unwrap();
+    assert!(ps.italic);
+    assert_eq!(ps.font_weight, 700);
+    assert_eq!(ps.font_size, 20.0);
+    assert_eq!(ps.line_height, LineHeight::Number(2.0));
+    assert_eq!(
+        ps.font_family,
+        vec!["Ahem".to_string(), "monospace".to_string()]
+    );
+    assert_eq!(ps.position, Position::Absolute);
+    assert_eq!(ps.inset[0], Lpa::Percent(5.0));
+    assert_eq!(ps.z_index, Some(3));
+    assert_eq!(ps.list_style_type, "square");
+    assert!(ps.list_style_inside);
+    let b = s.pseudo(p, PseudoElement::Before).unwrap();
+    assert_eq!(b.color, Rgba(0, 255, 0, 255));
+    assert_eq!(b.font_size, 20.0);
+    assert_eq!(b.content.as_ref().unwrap().len(), 3);
+    assert!(s.pseudo(p, PseudoElement::After).is_none());
 }

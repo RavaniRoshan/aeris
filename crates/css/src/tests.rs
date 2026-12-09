@@ -42,19 +42,53 @@ fn invalid_declarations_and_rules_are_dropped() {
     let s = parse_stylesheet(
         "p { color red; ; width: 3px } p] { x: y } q { a: b } @media screen { p { color: blue } }",
     );
-    assert_eq!(s.rules.len(), 2);
+    assert_eq!(s.rules.len(), 3);
     assert_eq!(s.rules[0].declarations.len(), 1);
     assert_eq!(s.rules[0].declarations[0].name, "width");
     assert_eq!(s.rules[1].declarations[0].name, "a");
-    assert_eq!(s.unsupported, vec!["@media".to_string()]);
+    assert_eq!(s.rules[2].media, vec!["screen".to_string()]);
+    assert!(s.unsupported.is_empty());
 }
 
 #[test]
 fn unsupported_selectors_drop_rule() {
-    // Pseudo-classes other than the listed few are unsupported: the rule is dropped and recorded.
-    let s = parse_stylesheet("p:nth-child(2) { color: red } p::before { color: red }");
-    assert!(s.rules.is_empty());
-    assert_eq!(s.unsupported.len(), 2);
+    let s = parse_stylesheet(
+        "p:nth-child(2n+1) { color: red } p::before { color: red } p:hover::selection { } a|b {} p:has(a) {}",
+    );
+    assert_eq!(s.rules.len(), 2);
+    assert_eq!(s.rules[1].selectors[0].pseudo, Some(PseudoElement::Before));
+    assert!(matches!(
+        s.rules[0].selectors[0].compounds[0][1],
+        Simple::Nth {
+            a: 2,
+            b: 1,
+            last: false,
+            of_type: false
+        }
+    ));
+    assert_eq!(s.unsupported.len(), 3, "{:?}", s.unsupported);
+}
+
+#[test]
+fn media_queries_and_imports() {
+    let s = parse_stylesheet("@charset \"utf-8\"; @import url(\"a.css\") print; @import 'b.css'; @media (min-width: 500px) and (max-width: 900px) { @media print { p {} } q {} }");
+    assert_eq!(
+        s.imports,
+        vec![
+            ("a.css".into(), "print".into()),
+            ("b.css".into(), "".into())
+        ]
+    );
+    assert_eq!(s.rules.len(), 2);
+    assert!(media_matches(&s.rules[1].media[0], 800.0, 600.0));
+    assert!(!media_matches(&s.rules[0].media[1], 800.0, 600.0));
+    assert!(media_matches("not print", 800.0, 600.0));
+    assert!(!media_matches("(max-width: 100px), print", 800.0, 600.0));
+    assert!(media_matches(
+        "all and (orientation: landscape)",
+        800.0,
+        600.0
+    ));
 }
 
 #[test]

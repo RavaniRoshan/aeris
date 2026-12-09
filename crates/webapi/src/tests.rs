@@ -131,7 +131,7 @@ fn lifecycle_events_and_timers() {
 fn errors_are_reported_and_later_scripts_still_run() {
     let html = "<script>null.x</script><script src=a.js></script><script type=module>1</script>
         <script type='text/template'>not js</script><script>console.log('second'); document.body.appendChild(5)</script>
-        <script>try { document.querySelector('a::before') } catch (e) { console.log(e.name) }</script>";
+        <script>try { document.querySelector('a:has(b)') } catch (e) { console.log(e.name) }</script>";
     let (_, run) = page(html);
     assert_eq!(run.console, vec!["second", "TypeError"]);
     assert_eq!(run.errors.len(), 2, "{:?}", run.errors);

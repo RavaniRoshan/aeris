@@ -300,35 +300,112 @@ fn skip_block(t: &[Tok], i: usize) -> usize {
 pub fn parse_stylesheet(s: &str) -> Stylesheet {
     let t = tokenize(s);
     let mut sheet = Stylesheet::default();
+    parse_rules(&t, &mut sheet, &[], true);
+    sheet
+}
+
+/// Serialize tokens back to text (media query prelude).
+fn text_of(t: &[Tok]) -> String {
+    let mut s = String::new();
+    for x in t {
+        match x {
+            Tok::Ident(i) => s.push_str(i),
+            Tok::Function(f) => {
+                s.push_str(f);
+                s.push('(');
+            }
+            Tok::Number(n) => s.push_str(&format!("{n}")),
+            Tok::Percentage(n) => s.push_str(&format!("{n}%")),
+            Tok::Dimension(n, u) => s.push_str(&format!("{n}{u}")),
+            Tok::Delim(c) => s.push(*c),
+            Tok::Ws => s.push(' '),
+            Tok::Colon => s.push(':'),
+            Tok::Comma => s.push(','),
+            Tok::Open(c) => s.push(*c),
+            Tok::Close(c) => s.push(*c),
+            Tok::Str(x) => s.push_str(&format!("\"{x}\"")),
+            _ => s.push('?'),
+        }
+    }
+    s.trim().to_string()
+}
+
+fn parse_rules(t: &[Tok], sheet: &mut Stylesheet, media: &[String], top: bool) {
     let mut i = 0;
+    let mut seen_rule = false;
     while i < t.len() {
         match &t[i] {
             Tok::Ws => i += 1,
             // CDO/CDC arrive as delims; ignoring them at top level matches the spec's effect.
-            Tok::Delim('<') | Tok::Delim('>') | Tok::Delim('!') => i += 1,
+            Tok::Delim('<') | Tok::Delim('>') | Tok::Delim('!') if top => i += 1,
             Tok::AtKeyword(name) => {
-                sheet
-                    .unsupported
-                    .push(format!("@{}", name.to_ascii_lowercase()));
+                let name = name.to_ascii_lowercase();
                 let mut j = i + 1;
+                let mut block = None;
                 while j < t.len() {
                     if t[j] == Tok::Semicolon {
-                        j += 1;
                         break;
                     }
                     if t[j] == Tok::Open('{') {
-                        j = skip_block(&t, j);
+                        block = Some(j);
                         break;
                     }
                     j = if closer(&t[j]).is_some() {
-                        skip_block(&t, j)
+                        skip_block(t, j)
                     } else {
                         j + 1
                     };
                 }
-                i = j;
+                let prelude = &t[i + 1..j.min(t.len())];
+                let next = match block {
+                    Some(b) => skip_block(t, b),
+                    None => j + 1,
+                };
+                match (name.as_str(), block) {
+                    ("charset", None) => {}
+                    ("import", None) if top && !seen_rule => {
+                        let p: Vec<&Tok> = prelude.iter().filter(|x| **x != Tok::Ws).collect();
+                        let url = match p.first() {
+                            Some(Tok::Str(u)) | Some(Tok::Url(u)) => Some(u.clone()),
+                            _ => None,
+                        };
+                        // Media list after the URL (possibly url("x") function form).
+                        if let Some(u) = url {
+                            let k = prelude
+                                .iter()
+                                .position(|x| matches!(x, Tok::Str(_) | Tok::Url(_)))
+                                .unwrap_or(0);
+                            sheet.imports.push((u, text_of(&prelude[k + 1..])));
+                        } else if let Some(Tok::Function(f)) = p.first() {
+                            if f.eq_ignore_ascii_case("url") {
+                                if let Some(Tok::Str(u)) = p.get(1) {
+                                    let k = prelude
+                                        .iter()
+                                        .position(|x| *x == Tok::Close(')'))
+                                        .unwrap_or(0);
+                                    sheet.imports.push((u.clone(), text_of(&prelude[k + 1..])));
+                                }
+                            }
+                        }
+                    }
+                    ("import", None) => {}
+                    ("namespace", None) => sheet.unsupported.push("@namespace".into()),
+                    ("media", Some(b)) => {
+                        let end = next.saturating_sub(1).max(b + 1);
+                        let mut m = media.to_vec();
+                        m.push(text_of(prelude));
+                        parse_rules(&t[b + 1..end], sheet, &m, false);
+                        seen_rule = true;
+                    }
+                    _ => {
+                        sheet.unsupported.push(format!("@{name}"));
+                        seen_rule = true;
+                    }
+                }
+                i = next;
             }
             _ => {
+                seen_rule = true;
                 let start = i;
                 let mut j = i;
                 let mut block = None;
@@ -338,13 +415,13 @@ pub fn parse_stylesheet(s: &str) -> Stylesheet {
                         break;
                     }
                     j = if closer(&t[j]).is_some() {
-                        skip_block(&t, j)
+                        skip_block(t, j)
                     } else {
                         j + 1
                     };
                 }
                 let Some(b) = block else { break };
-                let end = skip_block(&t, b);
+                let end = skip_block(t, b);
                 let body_end = if matches!(t.get(end - 1), Some(Tok::Close('}'))) && end - 1 > b {
                     end - 1
                 } else {
@@ -356,6 +433,7 @@ pub fn parse_stylesheet(s: &str) -> Stylesheet {
                         sheet.rules.push(Rule {
                             selectors,
                             declarations,
+                            media: media.to_vec(),
                         });
                     }
                     Err(crate::selector::SelErr::Unsupported(u)) => sheet.unsupported.push(u),
@@ -365,7 +443,81 @@ pub fn parse_stylesheet(s: &str) -> Stylesheet {
             }
         }
     }
-    sheet
+}
+
+/// Media Queries 4 subset for a screen of `w`x`h` CSS px: media types, `not`/`only`, and the
+/// features width/height (min-/max-), orientation, color, monochrome, aspect-ratio presence.
+/// Unknown features make that query false.
+pub fn media_matches(list: &str, w: f32, h: f32) -> bool {
+    let list = list.trim();
+    if list.is_empty() {
+        return true;
+    }
+    list.split(',').any(|q| query_matches(q.trim(), w, h))
+}
+
+fn query_matches(q: &str, w: f32, h: f32) -> bool {
+    let q = q.to_ascii_lowercase();
+    let mut words = q.as_str();
+    let mut negate = false;
+    if let Some(r) = words.strip_prefix("not ") {
+        negate = true;
+        words = r.trim_start();
+    } else if let Some(r) = words.strip_prefix("only ") {
+        words = r.trim_start();
+    }
+    let mut ok = true;
+    for (k, part) in words.split(" and ").enumerate() {
+        let part = part.trim();
+        if part.starts_with('(') {
+            ok &= feature_matches(part.trim_start_matches('(').trim_end_matches(')'), w, h);
+        } else if k == 0 {
+            ok &= matches!(part, "all" | "screen");
+        } else {
+            return false;
+        }
+    }
+    ok != negate
+}
+
+fn feature_matches(f: &str, w: f32, h: f32) -> bool {
+    let (name, val) = match f.split_once(':') {
+        Some((n, v)) => (n.trim(), Some(v.trim())),
+        None => (f.trim(), None),
+    };
+    let px = |v: &str| -> Option<f32> {
+        let v = v.trim();
+        let num_end = v
+            .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
+            .unwrap_or(v.len());
+        let n: f32 = v[..num_end].parse().ok()?;
+        Some(match &v[num_end..] {
+            "px" | "" => n,
+            "em" | "rem" => n * 16.0,
+            "in" => n * 96.0,
+            "cm" => n * 96.0 / 2.54,
+            "mm" => n * 96.0 / 25.4,
+            "pt" => n * 96.0 / 72.0,
+            "pc" => n * 16.0,
+            _ => return None,
+        })
+    };
+    match (name, val) {
+        ("width", Some(v)) => px(v).is_some_and(|x| (w - x).abs() < 0.01),
+        ("min-width", Some(v)) => px(v).is_some_and(|x| w >= x),
+        ("max-width", Some(v)) => px(v).is_some_and(|x| w <= x),
+        ("height", Some(v)) => px(v).is_some_and(|x| (h - x).abs() < 0.01),
+        ("min-height", Some(v)) => px(v).is_some_and(|x| h >= x),
+        ("max-height", Some(v)) => px(v).is_some_and(|x| h <= x),
+        ("orientation", Some("portrait")) => h >= w,
+        ("orientation", Some("landscape")) => w > h,
+        ("color", None) | ("width", None) | ("height", None) => true,
+        ("min-color", Some(v)) => v.parse::<f32>().is_ok_and(|n| n <= 8.0),
+        ("color", Some(v)) => v == "8",
+        ("monochrome", Some("0")) => true,
+        ("monochrome", None) => false,
+        _ => false,
+    }
 }
 
 pub fn parse_declarations(s: &str) -> Vec<Declaration> {

@@ -276,7 +276,46 @@ fn enc_list(e: &mut Enc, l: &DisplayList) {
                     e.f32(g.y);
                 }
             }
+            Item::Poly { points, color } => {
+                e.u8(2);
+                e.u32(points.len() as u32);
+                for (x, y) in points {
+                    e.f32(*x);
+                    e.f32(*y);
+                }
+                e.rgba(*color);
+            }
+            Item::PushClip { x, y, w, h } => {
+                e.u8(3);
+                for v in [x, y, w, h] {
+                    e.f32(*v);
+                }
+            }
+            Item::PopClip => e.u8(4),
+            Item::Image {
+                x,
+                y,
+                w,
+                h,
+                ox,
+                oy,
+                tw,
+                th,
+                image,
+            } => {
+                e.u8(5);
+                for v in [x, y, w, h, ox, oy, tw, th] {
+                    e.f32(*v);
+                }
+                e.u32(*image);
+            }
         }
+    }
+    e.u32(l.images.len() as u32);
+    for im in &l.images {
+        e.u32(im.width);
+        e.u32(im.height);
+        e.bytes(&im.rgba);
     }
 }
 
@@ -318,7 +357,61 @@ fn dec_list(d: &mut Dec) -> D<DisplayList> {
                     glyphs,
                 }
             }
+            2 => {
+                let k = d.count(8, 64)?;
+                let mut points = Vec::with_capacity(k);
+                for _ in 0..k {
+                    points.push((d.f32()?, d.f32()?));
+                }
+                Item::Poly {
+                    points,
+                    color: d.rgba()?,
+                }
+            }
+            3 => Item::PushClip {
+                x: d.f32()?,
+                y: d.f32()?,
+                w: d.f32()?,
+                h: d.f32()?,
+            },
+            4 => Item::PopClip,
+            5 => {
+                let mut v = [0f32; 8];
+                for x in &mut v {
+                    *x = d.f32()?;
+                }
+                Item::Image {
+                    x: v[0],
+                    y: v[1],
+                    w: v[2],
+                    h: v[3],
+                    ox: v[4],
+                    oy: v[5],
+                    tw: v[6],
+                    th: v[7],
+                    image: d.u32()?,
+                }
+            }
             _ => return Err(IpcError::Malformed("item tag")),
+        });
+    }
+    let k = d.count(12, 4096)?;
+    let mut images = Vec::with_capacity(k);
+    for _ in 0..k {
+        let (w, h) = (d.u32()?, d.u32()?);
+        let rgba = d.bytes()?;
+        if w == 0
+            || h == 0
+            || w > 16384
+            || h > 16384
+            || rgba.len() as u64 != w as u64 * h as u64 * 4
+        {
+            return Err(IpcError::Malformed("image size"));
+        }
+        images.push(aeris_layout::DecodedImage {
+            width: w,
+            height: h,
+            rgba: std::rc::Rc::new(rgba),
         });
     }
     Ok(DisplayList {
@@ -326,6 +419,7 @@ fn dec_list(d: &mut Dec) -> D<DisplayList> {
         height,
         background,
         items,
+        images,
     })
 }
 
@@ -533,11 +627,50 @@ pub fn validate_frame(list: &DisplayList, n_faces: usize, max_w: f32) -> Result<
     {
         return Err(IpcError::Invalid("frame size".into()));
     }
+    let mut clip_depth = 0usize;
     for it in &list.items {
         match it {
-            Item::Rect { x, y, w, h, .. } => {
+            Item::Rect { x, y, w, h, .. } | Item::PushClip { x, y, w, h } => {
                 if ![*x, *y, *w, *h].iter().all(|v| ok(*v)) || *w < 0.0 || *h < 0.0 {
                     return Err(IpcError::Invalid("rect".into()));
+                }
+                if matches!(it, Item::PushClip { .. }) {
+                    clip_depth += 1;
+                    if clip_depth > 256 {
+                        return Err(IpcError::Invalid("clip nesting".into()));
+                    }
+                }
+            }
+            Item::PopClip => {
+                if clip_depth == 0 {
+                    return Err(IpcError::Invalid("unbalanced clip".into()));
+                }
+                clip_depth -= 1;
+            }
+            Item::Poly { points, .. } => {
+                if points.len() < 3 || !points.iter().all(|(x, y)| ok(*x) && ok(*y)) {
+                    return Err(IpcError::Invalid("polygon".into()));
+                }
+            }
+            Item::Image {
+                x,
+                y,
+                w,
+                h,
+                ox,
+                oy,
+                tw,
+                th,
+                image,
+            } => {
+                if ![*x, *y, *w, *h, *ox, *oy, *tw, *th].iter().all(|v| ok(*v))
+                    || *w < 0.0
+                    || *h < 0.0
+                    || *tw <= 0.0
+                    || *th <= 0.0
+                    || *image as usize >= list.images.len()
+                {
+                    return Err(IpcError::Invalid("image item".into()));
                 }
             }
             Item::Glyphs {
@@ -611,6 +744,7 @@ mod tests {
                     }],
                 },
             ],
+            images: vec![],
         }
     }
 

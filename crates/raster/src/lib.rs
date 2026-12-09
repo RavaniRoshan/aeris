@@ -3,7 +3,7 @@
 
 use aeris_layout::{DisplayList, GlyphOutlines, Item, OutlineSink, Rgba};
 use std::collections::HashMap;
-use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Rect, Transform};
+use tiny_skia::{FillRule, Mask, Paint, PathBuilder, Pixmap, Rect, Transform};
 
 /// Hard bound on output surface size (pixels). Larger documents are clipped to this height.
 pub const MAX_DIM: u32 = 16384;
@@ -14,6 +14,9 @@ pub enum RasterError {
     LimitExceeded(&'static str),
     Encode,
 }
+
+/// Clip mask built for a clip rectangle.
+type CachedMask = Option<((f32, f32, f32, f32), Mask)>;
 
 struct PB(PathBuilder);
 impl OutlineSink for PB {
@@ -69,21 +72,139 @@ pub fn rasterize(
     let mut pm = Pixmap::new(w, h).ok_or(RasterError::LimitExceeded("pixmap allocation"))?;
     pm.fill(color(dl.background));
     let mut cache: HashMap<(u32, u16), Option<tiny_skia::Path>> = HashMap::new();
+    // Clip stack of device-space rectangles (intersected); a mask is built lazily for paths.
+    let mut clips: Vec<(f32, f32, f32, f32)> = vec![];
+    let mut image_cache: HashMap<u32, Option<Pixmap>> = HashMap::new();
+    let mut mask: CachedMask = None;
+    let full = (0.0f32, 0.0f32, w as f32, h as f32);
     for it in &dl.items {
+        let clip = *clips.last().unwrap_or(&full);
+        let clipped_rect = |x: f32, y: f32, rw: f32, rh: f32| -> Option<Rect> {
+            let x0 = x.max(clip.0);
+            let y0 = y.max(clip.1);
+            let x1 = (x + rw).min(clip.0 + clip.2);
+            let y1 = (y + rh).min(clip.1 + clip.3);
+            if x1 <= x0 || y1 <= y0 {
+                return None;
+            }
+            Rect::from_xywh(x0, y0, x1 - x0, y1 - y0)
+        };
+        let clip_mask = |mask: &mut CachedMask| -> Option<Mask> {
+            if clips.is_empty() {
+                return None;
+            }
+            if mask.as_ref().is_some_and(|(r, _)| *r == clip) {
+                return mask.as_ref().map(|(_, m)| m.clone());
+            }
+            let mut m = Mask::new(w, h)?;
+            let r = Rect::from_xywh(clip.0, clip.1, clip.2.max(0.0), clip.3.max(0.0))?;
+            m.fill_path(
+                &PathBuilder::from_rect(r),
+                FillRule::Winding,
+                false,
+                Transform::identity(),
+            );
+            *mask = Some((clip, m.clone()));
+            Some(m)
+        };
         match it {
             Item::Rect {
                 x,
                 y,
-                w,
-                h,
+                w: rw,
+                h: rh,
                 color: c,
             } => {
-                if let Some(r) = Rect::from_xywh(*x, *y, *w, *h) {
+                if let Some(r) = clipped_rect(*x, *y, *rw, *rh) {
                     let mut p = Paint::default();
                     p.set_color(color(*c));
                     p.anti_alias = false;
                     pm.fill_rect(r, &p, Transform::identity(), None);
                 }
+            }
+            Item::Poly { points, color: c } => {
+                let mut b = PathBuilder::new();
+                for (i, (px, py)) in points.iter().enumerate() {
+                    if i == 0 {
+                        b.move_to(*px, *py);
+                    } else {
+                        b.line_to(*px, *py);
+                    }
+                }
+                b.close();
+                if let Some(path) = b.finish() {
+                    let mut p = Paint::default();
+                    p.set_color(color(*c));
+                    p.anti_alias = false;
+                    let m = clip_mask(&mut mask);
+                    pm.fill_path(
+                        &path,
+                        &p,
+                        FillRule::Winding,
+                        Transform::identity(),
+                        m.as_ref(),
+                    );
+                }
+            }
+            Item::PushClip { x, y, w: cw, h: ch } => {
+                let x0 = x.max(clip.0);
+                let y0 = y.max(clip.1);
+                let x1 = (x + cw).min(clip.0 + clip.2).max(x0);
+                let y1 = (y + ch).min(clip.1 + clip.3).max(y0);
+                clips.push((x0, y0, x1 - x0, y1 - y0));
+            }
+            Item::PopClip => {
+                clips.pop();
+            }
+            Item::Image {
+                x,
+                y,
+                w: aw,
+                h: ah,
+                ox,
+                oy,
+                tw,
+                th,
+                image,
+            } => {
+                let Some(img) = dl.images.get(*image as usize) else {
+                    continue;
+                };
+                let pix = image_cache.entry(*image).or_insert_with(|| {
+                    let size = tiny_skia::IntSize::from_wh(img.width, img.height)?;
+                    if img.rgba.len() != (img.width * img.height * 4) as usize {
+                        return None;
+                    }
+                    Pixmap::from_vec(img.rgba.to_vec(), size)
+                });
+                let Some(pix) = pix.as_ref() else { continue };
+                let Some(r) = clipped_rect(*x, *y, *aw, *ah) else {
+                    continue;
+                };
+                if *tw <= 0.0 || *th <= 0.0 {
+                    continue;
+                }
+                let t = Transform::from_row(
+                    tw / img.width as f32,
+                    0.0,
+                    0.0,
+                    th / img.height as f32,
+                    *ox,
+                    *oy,
+                );
+                let pat = tiny_skia::Pattern::new(
+                    pix.as_ref(),
+                    tiny_skia::SpreadMode::Repeat,
+                    tiny_skia::FilterQuality::Nearest,
+                    1.0,
+                    t,
+                );
+                let p = Paint {
+                    shader: pat,
+                    anti_alias: false,
+                    ..Default::default()
+                };
+                pm.fill_rect(r, &p, Transform::identity(), None);
             }
             Item::Glyphs {
                 x,
@@ -92,12 +213,13 @@ pub fn rasterize(
                 color: c,
                 glyphs,
             } => {
-                if *y - size * 2.0 > h as f32 {
+                if *y - size * 2.0 > h as f32 || *y + size * 2.0 < clip.1 {
                     continue;
                 }
                 let mut p = Paint::default();
                 p.set_color(color(*c));
                 p.anti_alias = true;
+                let m = clip_mask(&mut mask);
                 for g in glyphs {
                     let path = cache.entry((g.font, g.id)).or_insert_with(|| {
                         let mut b = PB(PathBuilder::new());
@@ -113,7 +235,7 @@ pub fn rasterize(
                     };
                     let s = size / upem;
                     let t = Transform::from_row(s, 0.0, 0.0, -s, x + g.x, y + g.y);
-                    pm.fill_path(path, &p, FillRule::Winding, t, None);
+                    pm.fill_path(path, &p, FillRule::Winding, t, m.as_ref());
                 }
             }
         }
@@ -191,6 +313,7 @@ mod tests {
                     }],
                 },
             ],
+            images: vec![],
         };
         let r = rasterize(&dl, &Square, None).unwrap();
         assert_eq!(px(&r, 5, 5), (255, 0, 0, 255));
@@ -210,6 +333,7 @@ mod tests {
             height: 10.0,
             background: Rgba(0, 0, 0, 255),
             items: vec![],
+            images: vec![],
         };
         assert_eq!(
             rasterize(&dl, &NoFonts, None).err(),
@@ -220,6 +344,7 @@ mod tests {
             height: 100.0,
             background: Rgba(0, 0, 0, 255),
             items: vec![],
+            images: vec![],
         };
         let r = rasterize(&dl, &NoFonts, Some(50)).unwrap();
         assert!(r.clipped);

@@ -1,0 +1,71 @@
+wpt reftests css/CSS2 (9234 candidate files, 6268 reftests): PASS 3636, FAIL 2615, ERROR 17, CRASH 0
+  css/CSS2                                 PASS 3, FAIL 10, ERROR 0, CRASH 0
+  css/CSS2/abspos                          PASS 15, FAIL 14, ERROR 0, CRASH 0
+  css/CSS2/backgrounds                     PASS 189, FAIL 150, ERROR 0, CRASH 0
+  css/CSS2/bidi-text                       PASS 14, FAIL 91, ERROR 0, CRASH 0
+  css/CSS2/borders                         PASS 357, FAIL 149, ERROR 0, CRASH 0
+  css/CSS2/box                             PASS 5, FAIL 12, ERROR 0, CRASH 0
+  css/CSS2/box-display                     PASS 62, FAIL 58, ERROR 0, CRASH 0
+  css/CSS2/cascade                         PASS 24, FAIL 8, ERROR 0, CRASH 0
+  css/CSS2/cascade-import                  PASS 6, FAIL 2, ERROR 0, CRASH 0
+  css/CSS2/colors                          PASS 10, FAIL 9, ERROR 0, CRASH 0
+  css/CSS2/css1                            PASS 66, FAIL 98, ERROR 0, CRASH 0
+  css/CSS2/css21-errata                    PASS 0, FAIL 9, ERROR 0, CRASH 0
+  css/CSS2/csswg-issues                    PASS 0, FAIL 3, ERROR 0, CRASH 0
+  css/CSS2/floats                          PASS 79, FAIL 53, ERROR 0, CRASH 0
+  css/CSS2/floats-clear                    PASS 120, FAIL 94, ERROR 0, CRASH 0
+  css/CSS2/fonts                           PASS 134, FAIL 26, ERROR 0, CRASH 0
+  css/CSS2/generated-content               PASS 188, FAIL 37, ERROR 1, CRASH 0
+  css/CSS2/i18n                            PASS 0, FAIL 0, ERROR 14, CRASH 0
+  css/CSS2/linebox                         PASS 44, FAIL 147, ERROR 0, CRASH 0
+  css/CSS2/lists                           PASS 102, FAIL 54, ERROR 0, CRASH 0
+  css/CSS2/margin-padding-clear            PASS 504, FAIL 179, ERROR 0, CRASH 0
+  css/CSS2/media                           PASS 17, FAIL 0, ERROR 0, CRASH 0
+  css/CSS2/normal-flow                     PASS 551, FAIL 202, ERROR 0, CRASH 0
+  css/CSS2/pagination                      PASS 39, FAIL 4, ERROR 0, CRASH 0
+  css/CSS2/positioning                     PASS 378, FAIL 142, ERROR 0, CRASH 0
+  css/CSS2/sec5                            PASS 22, FAIL 1, ERROR 0, CRASH 0
+  css/CSS2/selectors                       PASS 86, FAIL 393, ERROR 0, CRASH 0
+  css/CSS2/stacking-context                PASS 2, FAIL 5, ERROR 0, CRASH 0
+  css/CSS2/syntax                          PASS 213, FAIL 61, ERROR 1, CRASH 0
+  css/CSS2/tables                          PASS 47, FAIL 325, ERROR 1, CRASH 0
+  css/CSS2/text                            PASS 253, FAIL 151, ERROR 0, CRASH 0
+  css/CSS2/ui                              PASS 35, FAIL 17, ERROR 0, CRASH 0
+  css/CSS2/values                          PASS 8, FAIL 17, ERROR 0, CRASH 0
+  css/CSS2/visudet                         PASS 19, FAIL 19, ERROR 0, CRASH 0
+  css/CSS2/visufx                          PASS 4, FAIL 49, ERROR 0, CRASH 0
+  css/CSS2/visuren                         PASS 17, FAIL 17, ERROR 0, CRASH 0
+  css/CSS2/zindex                          PASS 23, FAIL 8, ERROR 0, CRASH 0
+  css/CSS2/zorder                          PASS 0, FAIL 1, ERROR 0, CRASH 0
+top unsupported constructs in failing tests:
+     899 table layout (table parts laid out as blocks)
+     682 @font-face
+      48 replaced element <svg>
+      44 property clip
+      22 <link rel=stylesheet> loading
+      20 @import loading
+      15 list-style-image
+      15 replaced element <iframe> content
+      11 background-image (image not available)
+       9 replaced element <img> (image not available)
+       7 replaced element <object> content
+       5 @page
+       5 property margin-inline
+       5 property page-break-inside
+       4 property column-width
+       3 property margin-inline-end
+       3 property margin-inline-start
+       3 property page-break-before
+       2 absolute positioning nesting deeper than 64
+       2 property backface-visibility
+       2 property column-fill
+       2 property font-feature-settings
+       2 property font-kerning
+       2 property padding-inline-end
+       1 :fİrst-child
+       1 :fırst-child
+       1 :linK
+       1 :unknownpseudo
+       1 @badat-rule
+       1 @media
+vs expectations: 0 regressions, 0 improvements
