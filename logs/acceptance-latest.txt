@@ -9,4 +9,5 @@ PASS    wpt-flexbox
 PASS    render-scripts
 PASS    render
 PASS    desktop-smoke
-tests: 137 passed, 0 failed, 0 ignored
+PASS    desktop-click
+tests: 148 passed, 0 failed, 0 ignored
