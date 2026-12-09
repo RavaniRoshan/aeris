@@ -650,6 +650,11 @@ pub struct Vm {
     pub jobs: std::collections::VecDeque<Job>,
     /// The NativeClosure currently being invoked (read before any nested call).
     pub native_callee: Option<ObjRef>,
+    /// Module records (ECMA-262 16.2) and the host's loader.
+    pub modules: crate::modules::Registry,
+    pub module_host: Option<Box<dyn crate::modules::ModuleHost>>,
+    /// Referrer for `import()` from classic scripts.
+    pub module_base: String,
     /// %Promise% and %Promise.prototype% once installed.
     pub promise_ctor: Option<ObjRef>,
     pub promise_proto: Option<ObjRef>,
@@ -858,6 +863,9 @@ impl Vm {
             yield_signal: None,
             jobs: std::collections::VecDeque::new(),
             native_callee: None,
+            modules: Default::default(),
+            module_host: None,
+            module_base: String::new(),
             promise_ctor: None,
             promise_proto: None,
             regexp_proto: None,
@@ -889,6 +897,7 @@ impl Vm {
         crate::builtins_array::install(&mut vm);
         crate::builtins_gen::install(&mut vm);
         crate::builtins_promise::install(&mut vm);
+        crate::modules::install(&mut vm);
         crate::builtins_regexp::install(&mut vm);
         crate::builtins_json::install(&mut vm);
         crate::builtins_collections::install(&mut vm);

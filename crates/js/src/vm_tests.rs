@@ -786,3 +786,77 @@ fn regexp_v_flag_modifiers_and_escape() {
         "SyntaxError,SyntaxError,SyntaxError,SyntaxError \\x31\\.5\\x20\\$x \\x61\\x2db"
     );
 }
+
+struct MemModules(std::collections::HashMap<String, String>);
+impl crate::modules::ModuleHost for MemModules {
+    fn resolve(&mut self, _referrer: &str, specifier: &str) -> Result<String, String> {
+        Ok(specifier.trim_start_matches("./").to_string())
+    }
+    fn load(&mut self, url: &str) -> Result<String, String> {
+        self.0.get(url).cloned().ok_or_else(|| "not found".into())
+    }
+}
+
+fn run_mod(main: &str, files: &[(&str, &str)]) -> (Vec<String>, crate::Outcome) {
+    let host = MemModules(
+        files
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect(),
+    );
+    let r = crate::run_module_with(
+        "",
+        "main.js",
+        main,
+        Limits::default(),
+        &|_| {},
+        Box::new(host),
+    );
+    (r.output, r.outcome)
+}
+
+#[test]
+fn modules_imports_exports_namespaces_and_live_bindings() {
+    let files = [
+        ("a.js", "export let count = 0; export function inc() { count++; } export default function () { return 'anon'; } export const k = 'K';"),
+        ("b.js", "export * from './a.js'; export { k as renamed } from './a.js'; export * as aNs from './a.js';"),
+        ("cyc1.js", "import { two } from './cyc2.js'; export function one() { return 'one+' + two(); }"),
+        ("cyc2.js", "import { one } from './cyc1.js'; export function two() { return 'two'; } export const early = typeof one;"),
+    ];
+    let main = "import def, { count, inc } from './a.js'; import * as ns from './b.js'; import { renamed, aNs } from './b.js';\
+        import { one } from './cyc1.js'; import { early } from './cyc2.js';\
+        console.log(count); inc(); console.log(count, ns.count, def(), def.name, renamed, aNs.k);\
+        console.log(Object.keys(ns).join(), ns[Symbol.toStringTag], Object.isExtensible(ns), 'default' in ns);\
+        console.log(one(), early, import.meta.url);\
+        try { count = 5; } catch (e) { console.log(e.name); }\
+        const m = await import('./a.js'); console.log(m === aNs, m.k);";
+    let (out, o) = run_mod(main, &files);
+    assert_eq!(o, crate::Outcome::Normal, "{out:?}");
+    assert_eq!(
+        out,
+        vec![
+            "0",
+            "1 1 anon default K K",
+            "aNs,count,inc,k,renamed Module false false",
+            "one+two function main.js",
+            "TypeError",
+            "true K",
+        ]
+    );
+    // Link errors and early errors.
+    let (_, o) = run_mod("import { nope } from './a.js';", &files);
+    assert!(
+        matches!(&o, crate::Outcome::Threw(e) if e.starts_with("SyntaxError")),
+        "{o:?}"
+    );
+    let (_, o) = run_mod("export { x };", &files);
+    assert!(matches!(o, crate::Outcome::SyntaxError(_)), "{o:?}");
+    let (_, o) = run_mod("export const a = 1; export { a };", &files);
+    assert!(matches!(o, crate::Outcome::SyntaxError(_)), "{o:?}");
+    // Top-level await orders evaluation.
+    let (out, _) = run_mod(
+        "import { v } from './t.js'; console.log(v);",
+        &[("t.js", "export let v = 1; await Promise.resolve(); v = 2;")],
+    );
+    assert_eq!(out, vec!["2"]);
+}

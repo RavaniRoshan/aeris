@@ -21,6 +21,7 @@ pub mod builtins_regexp;
 pub mod builtins_typed;
 pub mod compiler;
 pub mod lexer;
+pub mod modules;
 pub mod parser;
 pub mod props;
 pub mod regexp;
@@ -93,6 +94,76 @@ pub fn run_script_with(src: &str, limits: Limits, setup: &dyn Fn(&mut vm::Vm)) -
         .and_then(|_| builtins_promise::run_jobs(&mut vm).map(|_| vm::Value::Undefined));
     let outcome = match r {
         Ok(_) => Outcome::Normal,
+        Err(vm::Abrupt::Throw(v)) => {
+            let mut seen = vec![];
+            Outcome::Threw(builtins::inspect(&mut vm, &v, 0, true, &mut seen))
+        }
+        Err(vm::Abrupt::Terminate(m)) => Outcome::Terminated(m),
+    };
+    let (collections, live, peak) = vm.stats();
+    RunResult {
+        output: std::mem::take(&mut vm.output),
+        outcome,
+        stats: Stats {
+            collections,
+            live_objects: live,
+            peak_objects: peak,
+        },
+    }
+}
+
+/// Run module code: `prelude` (classic script, e.g. a test harness) first, then the module
+/// graph rooted at `url` (whose source is `src`), loading imports through `host`.
+pub fn run_module_with(
+    prelude: &str,
+    url: &str,
+    src: &str,
+    limits: Limits,
+    setup: &dyn Fn(&mut vm::Vm),
+    host: Box<dyn modules::ModuleHost>,
+) -> RunResult {
+    let empty = |outcome| RunResult {
+        output: vec![],
+        outcome,
+        stats: Stats::default(),
+    };
+    // Root module early errors are parse-phase SyntaxErrors.
+    match parser::parse_module(src) {
+        Ok(m) => {
+            if let Err(e) = compiler::compile_module(&m) {
+                return empty(match e {
+                    compiler::CompileError::SyntaxError(m) => Outcome::SyntaxError(m),
+                    compiler::CompileError::Unsupported(u) => Outcome::Unsupported(u.into()),
+                });
+            }
+        }
+        Err(parser::ParseError::SyntaxError(m, line)) => {
+            return empty(Outcome::SyntaxError(format!("{m} (line {line})")))
+        }
+        Err(parser::ParseError::Unsupported(u)) => return empty(Outcome::Unsupported(u.into())),
+        Err(parser::ParseError::LimitExceeded(l)) => {
+            return empty(Outcome::Terminated(format!("parser limit: {l}")))
+        }
+    }
+    let pre = match compile(prelude) {
+        Ok(c) => c,
+        Err(o) => return empty(o),
+    };
+    let mut vm = vm::Vm::new(limits);
+    setup(&mut vm);
+    vm.module_host = Some(host);
+    vm.module_base = url.to_string();
+    let r = vm
+        .run_script(pre)
+        .and_then(|_| modules::run_module(&mut vm, url, Some(src.to_string())).map(|_| ()))
+        .and_then(|_| builtins_promise::run_jobs(&mut vm));
+    let outcome = match r {
+        Ok(_) => Outcome::Normal,
+        Err(vm::Abrupt::Throw(vm::Value::Str(s)))
+            if vm::rust_string(&s).starts_with("%unsupported%") =>
+        {
+            Outcome::Unsupported(vm::rust_string(&s)["%unsupported%".len()..].to_string())
+        }
         Err(vm::Abrupt::Throw(v)) => {
             let mut seen = vec![];
             Outcome::Threw(builtins::inspect(&mut vm, &v, 0, true, &mut seen))

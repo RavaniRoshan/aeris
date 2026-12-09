@@ -2126,6 +2126,10 @@ pub trait PageLoader {
     fn set_document_cookie(&mut self, value: &str) {
         let _ = value;
     }
+    /// Module loading for `<script type=module>` and `import()` (None: unsupported).
+    fn module_host(&mut self) -> Option<Box<dyn aeris_js::modules::ModuleHost>> {
+        None
+    }
 }
 
 /// No network: external scripts are reported unsupported and `fetch()` rejects.
@@ -2179,6 +2183,8 @@ impl Page {
         let mut vm = Vm::new(limits);
         install(&mut vm, doc, layout, url, loader);
         let mut terminated = false;
+        // Module scripts are deferred: they run after the classic scripts, in order.
+        let mut module_scripts: Vec<(Option<String>, String)> = vec![];
         for s in scripts {
             let (src, ty, text) = with_host(&mut vm, |_, h| {
                 Ok((
@@ -2195,7 +2201,7 @@ impl Page {
                 | Some("application/javascript")
                 | Some("text/ecmascript") => {}
                 Some("module") => {
-                    note(&mut run, "module scripts");
+                    module_scripts.push((src.clone(), text.clone()));
                     continue;
                 }
                 Some(_) => continue, // data block, not executed (correct per HTML)
@@ -2237,6 +2243,58 @@ impl Page {
                 report(&mut vm, &mut run.errors, e);
                 terminated = true;
                 break;
+            }
+        }
+        if !terminated && !module_scripts.is_empty() {
+            let mh = with_host(&mut vm, |_, h| Ok(h.loader.module_host())).unwrap();
+            match mh {
+                None => note(&mut run, "module scripts"),
+                Some(mh) => {
+                    vm.module_host = Some(mh);
+                    vm.module_base = url.to_string();
+                    for (i, (src, text)) in module_scripts.into_iter().enumerate() {
+                        let target = match &src {
+                            Some(s) => match url::Url::parse(url).and_then(|b| b.join(s.trim())) {
+                                Ok(u) => (u.to_string(), None),
+                                Err(e) => {
+                                    run.errors
+                                        .push(format!("Failed to load module script {s}: {e}"));
+                                    continue;
+                                }
+                            },
+                            None => (format!("{url}#module-{i}"), Some(text)),
+                        };
+                        match aeris_js::modules::run_module(&mut vm, &target.0, target.1) {
+                            Ok(_) => {}
+                            Err(Abrupt::Throw(Value::Str(s)))
+                                if rust_string(&s).starts_with("%unsupported%") =>
+                            {
+                                note(
+                                    &mut run,
+                                    &format!(
+                                        "JavaScript: {}",
+                                        &rust_string(&s)["%unsupported%".len()..]
+                                    ),
+                                );
+                            }
+                            Err(Abrupt::Throw(v)) => {
+                                let s = aeris_js::inspect(&mut vm, &v);
+                                run.errors.push(format!("Uncaught {s}"));
+                            }
+                            Err(Abrupt::Terminate(m)) => {
+                                run.errors.push(format!("terminated: {m}"));
+                                terminated = true;
+                                break;
+                            }
+                        }
+                        take_console(&mut vm, &mut run);
+                        if let Err(e) = run_microtasks(&mut vm, &mut run.errors) {
+                            report(&mut vm, &mut run.errors, e);
+                            terminated = true;
+                            break;
+                        }
+                    }
+                }
             }
         }
         if !terminated {

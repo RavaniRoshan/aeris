@@ -355,6 +355,9 @@ enum Kind {
     Var,
     Let,
     Const,
+    /// Module import binding: reads property `.0` (const index) of the namespace object in
+    /// the slot, or the namespace object itself (u32::MAX). Immutable.
+    Import(u32),
 }
 
 struct Scope {
@@ -434,6 +437,9 @@ pub struct Compiler {
     classes: Vec<ClassCtx>,
     /// Set while compiling a class constructor: Some(derived).
     next_ctor: Option<bool>,
+    /// Module code: import local name -> (namespace parameter, imported name or None for
+    /// a namespace import).
+    module_imports: HashMap<String, (String, Option<String>)>,
 }
 
 type CResult<T> = Result<T, CompileError>;
@@ -571,6 +577,7 @@ pub fn compile_script(p: &Program) -> CResult<Rc<FuncCode>> {
         script_lex: Default::default(),
         classes: vec![],
         next_ctor: None,
+        module_imports: HashMap::new(),
     };
     // Top-level let/const/class live in the realm's global lexical environment (shared by
     // all scripts); var and function declarations are global object properties.
@@ -720,7 +727,21 @@ impl Compiler {
     }
 
     /// Resolve a name: Some((depth, slot, kind)) or None for global.
-    fn resolve(&self, name: &str) -> Option<(u16, u16, Kind)> {
+    fn resolve(&mut self, name: &str) -> Option<(u16, u16, Kind)> {
+        if let Some(r) = self.resolve_scopes(name) {
+            return Some(r);
+        }
+        // Module import bindings: the namespace parameter of the requested module.
+        let (param, import) = self.module_imports.get(name).cloned()?;
+        let (d, s, _) = self.resolve_scopes(&param)?;
+        let k = match import {
+            Some(n) => self.konst(&n),
+            None => u32::MAX,
+        };
+        Some((d, s, Kind::Import(k)))
+    }
+
+    fn resolve_scopes(&self, name: &str) -> Option<(u16, u16, Kind)> {
         let mut depth = 0u16;
         for f in self.fns.iter().rev() {
             for s in f.scopes.iter().rev() {
@@ -764,6 +785,15 @@ impl Compiler {
     fn get_var(&mut self, name: &str) -> CResult<()> {
         self.arguments_check(name)?;
         match self.resolve(name) {
+            Some((d, s, Kind::Import(imp))) => {
+                let k = self.konst(name);
+                let at = self.emit(Op::GetEnv(d, s));
+                self.f().code.env_names.insert(at, k);
+                if imp != u32::MAX {
+                    self.emit(Op::GetProp(imp));
+                }
+                at
+            }
             Some((d, s, _)) => {
                 let k = self.konst(name);
                 let at = self.emit(Op::GetEnv(d, s));
@@ -790,7 +820,7 @@ impl Compiler {
     fn set_var(&mut self, name: &str) -> CResult<()> {
         self.arguments_check(name)?;
         match self.resolve(name) {
-            Some((_, _, Kind::Const)) => {
+            Some((_, _, Kind::Const | Kind::Import(_))) => {
                 let k = self.konst(name);
                 self.emit(Op::ThrowConstAssign(k))
             }
@@ -1015,7 +1045,10 @@ impl Compiler {
                 .collect()
         });
         let fc = FuncCode {
-            name: f.name.clone().unwrap_or_default(),
+            name: match f.name.as_deref() {
+                Some(crate::ast::DEFAULT_LOCAL) => "default".into(),
+                n => n.unwrap_or_default().to_string(),
+            },
             nparams,
             nslots,
             arguments_slot: done.arguments_slot,
@@ -1619,10 +1652,21 @@ impl Compiler {
     /// Evaluate an initializer, naming anonymous functions after a simple binding target.
     fn named_expr(&mut self, e: &Expr, target: &Pattern) -> CResult<()> {
         match (e, target) {
-            (Expr::Class(c), Pattern::Ident(n)) if c.name.is_none() => self.class(c, Some(n)),
+            (Expr::Class(c), Pattern::Ident(n)) if c.name.is_none() => {
+                let n = if n == crate::ast::DEFAULT_LOCAL {
+                    "default"
+                } else {
+                    n.as_str()
+                };
+                self.class(c, Some(n))
+            }
             (Expr::Function(f), Pattern::Ident(n)) if f.name.is_none() => {
                 let mut g = (**f).clone();
-                g.name = Some(n.clone());
+                g.name = Some(if n == crate::ast::DEFAULT_LOCAL {
+                    "default".into()
+                } else {
+                    n.clone()
+                });
                 g.binds_self = false;
                 let idx = self.function(&g)?;
                 self.emit(Op::Closure(idx));
@@ -2474,7 +2518,7 @@ impl Compiler {
         let kind_code = |k: Kind| match k {
             Kind::Var => 0u8,
             Kind::Let => 1,
-            Kind::Const => 2,
+            Kind::Const | Kind::Import(_) => 2,
         };
         let fns = self
             .fns
@@ -3467,6 +3511,7 @@ fn new_compiler() -> Compiler {
         script_lex: Default::default(),
         classes: vec![],
         next_ctor: None,
+        module_imports: HashMap::new(),
     }
 }
 
@@ -3669,4 +3714,159 @@ pub fn compile_eval(p: &Program, cap: Option<&EvalCapture>) -> CResult<Rc<FuncCo
     c.emit(Op::Return);
     let f = c.fns.pop().unwrap();
     Ok(Rc::new(wrap_code("<eval>", nslots, p.strict, tdz, f.code)))
+}
+
+/// Module compilation result: a script whose completion value is the module function
+/// `async function(%m0..%mN, %register, %start, %meta, %import)`. Calling it performs
+/// instantiation (hoisting; `%register(name, getter)` for each local export) and suspends at
+/// `await %start`; resolving `%start` evaluates the body.
+pub struct ModuleCode {
+    pub code: Rc<FuncCode>,
+    /// Requested specifiers in parameter order.
+    pub requests: Vec<String>,
+    /// Exports needing resolution through other modules (re-exports and exported imports).
+    pub indirect: Vec<crate::ast::ExportEntry>,
+    /// Local export names (resolved by `%register`).
+    pub local: Vec<String>,
+    /// Import entries: (specifier, imported name or None for namespace imports).
+    pub imports: Vec<(String, Option<String>)>,
+}
+
+pub fn compile_module(m: &crate::ast::Module) -> CResult<ModuleCode> {
+    use crate::ast::{ExportEntry, ImportName};
+    let param_of = |spec: &str| -> String {
+        let i = m.requests.iter().position(|r| r == spec).unwrap_or(0);
+        format!("%m{i}")
+    };
+    let mut module_imports = HashMap::new();
+    for i in &m.imports {
+        let imported = match &i.import {
+            ImportName::Namespace => None,
+            ImportName::Name(n) => Some(n.clone()),
+        };
+        module_imports.insert(i.local.clone(), (param_of(&i.module), imported));
+    }
+    // Exported import bindings are indirect exports (16.2.1.7.1 ParseModule step 10).
+    let mut indirect = vec![];
+    let mut local = vec![];
+    let mut prologue = vec![];
+    for e in &m.exports {
+        match e {
+            ExportEntry::Local { export, local: l } => {
+                if let Some(imp) = m.imports.iter().find(|i| &i.local == l) {
+                    match &imp.import {
+                        ImportName::Name(n) => indirect.push(ExportEntry::Indirect {
+                            export: export.clone(),
+                            module: imp.module.clone(),
+                            import: n.clone(),
+                        }),
+                        ImportName::Namespace => indirect.push(ExportEntry::StarAs {
+                            export: export.clone(),
+                            module: imp.module.clone(),
+                        }),
+                    }
+                    continue;
+                }
+                local.push(export.clone());
+                let getter = Function {
+                    name: None,
+                    params: vec![],
+                    rest: None,
+                    body: vec![Stmt::Return(Some(Expr::Ident(l.clone())))],
+                    arrow: true,
+                    strict: true,
+                    binds_self: false,
+                    generator: false,
+                    is_async: false,
+                    method: false,
+                };
+                prologue.push(Stmt::Expr(Expr::Call(
+                    Box::new(Expr::Ident("%register".into())),
+                    vec![
+                        Expr::Str(export.encode_utf16().collect::<Vec<u16>>()),
+                        Expr::Function(Rc::new(getter)),
+                    ],
+                )));
+            }
+            other => indirect.push(other.clone()),
+        }
+    }
+    prologue.push(Stmt::Expr(Expr::Await(Box::new(Expr::Ident(
+        "%start".into(),
+    )))));
+    prologue.extend(m.body.iter().cloned());
+    let mut params: Vec<(Pattern, Option<Expr>)> = (0..m.requests.len())
+        .map(|i| (Pattern::Ident(format!("%m{i}")), None))
+        .collect();
+    for p in ["%register", "%start", "%meta", "%import"] {
+        params.push((Pattern::Ident(p.into()), None));
+    }
+    let f = Function {
+        name: Some("<module>".into()),
+        params,
+        rest: None,
+        body: prologue,
+        arrow: false,
+        strict: true,
+        binds_self: false,
+        generator: false,
+        is_async: true,
+        method: false,
+    };
+    let script = Program {
+        body: vec![Stmt::Return(Some(Expr::Function(Rc::new(f))))],
+        strict: true,
+    };
+    let mut c = Compiler {
+        fns: vec![Fn::new(false, true)],
+        script_lex: Default::default(),
+        classes: vec![],
+        next_ctor: None,
+        module_imports,
+    };
+    c.f().scopes.push(Scope {
+        names: HashMap::new(),
+        env: true,
+    });
+    c.stmts(&script.body)?;
+    c.emit(Op::Undef);
+    c.emit(Op::Return);
+    let fun = c.fns.pop().unwrap();
+    Ok(ModuleCode {
+        code: Rc::new(FuncCode {
+            name: "<module-wrapper>".into(),
+            nparams: 0,
+            nslots: 0,
+            arrow: false,
+            strict: true,
+            length: 0,
+            rest_slot: None,
+            arguments_slot: None,
+            arguments_map: None,
+            generator: false,
+            is_async: false,
+            constructable: false,
+            class_ctor: false,
+            derived: false,
+            self_slot: None,
+            tdz_slots: vec![],
+            code: fun.code,
+        }),
+        requests: m.requests.clone(),
+        indirect,
+        local,
+        imports: m
+            .imports
+            .iter()
+            .map(|i| {
+                (
+                    i.module.clone(),
+                    match &i.import {
+                        ImportName::Name(n) => Some(n.clone()),
+                        ImportName::Namespace => None,
+                    },
+                )
+            })
+            .collect(),
+    })
 }

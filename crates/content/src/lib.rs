@@ -179,7 +179,52 @@ impl BrokerScripts {
     }
 }
 
+/// Module loading through the broker: URL specifiers only (no import maps), JavaScript MIME
+/// types required (HTML "fetch a single module script").
+struct BrokerModules(Rc<ResourceBroker>);
+impl aeris_js::modules::ModuleHost for BrokerModules {
+    fn resolve(&mut self, referrer: &str, specifier: &str) -> Result<String, String> {
+        let s = specifier.trim();
+        let relative = s.starts_with('/') || s.starts_with("./") || s.starts_with("../");
+        if let Ok(u) = url::Url::parse(s) {
+            return Ok(u.to_string());
+        }
+        if !relative {
+            return Err(format!(
+                "bare specifier '{s}' (import maps are not supported)"
+            ));
+        }
+        let base = url::Url::parse(referrer).map_err(|e| e.to_string())?;
+        base.join(s)
+            .map(|u| u.to_string())
+            .map_err(|e| e.to_string())
+    }
+    fn load(&mut self, u: &str) -> Result<String, String> {
+        let parsed = url::Url::parse(u).map_err(|e| e.to_string())?;
+        let (_, mime, bytes) = self.0.get(&parsed, aeris_ipc::ResourceKind::Script)?;
+        if !matches!(
+            mime.as_str(),
+            "text/javascript"
+                | "application/javascript"
+                | "application/x-javascript"
+                | "text/ecmascript"
+                | "application/ecmascript"
+        ) {
+            return Err(format!(
+                "module script has non-JavaScript MIME type '{mime}'"
+            ));
+        }
+        Ok(aeris_encoding::decode(
+            &bytes,
+            aeris_encoding::Encoding::Utf8,
+        ))
+    }
+}
+
 impl aeris_webapi::PageLoader for BrokerScripts {
+    fn module_host(&mut self) -> Option<Box<dyn aeris_js::modules::ModuleHost>> {
+        Some(Box::new(BrokerModules(self.0.clone())))
+    }
     fn document_cookie(&mut self) -> String {
         let req = self.req();
         send(&self.0.chan, &ToBrowser::CookieGet { req });

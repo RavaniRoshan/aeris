@@ -644,3 +644,54 @@ fn s(x: &Stmt) -> String {
 pub fn sexpr(p: &Program) -> String {
     p.body.iter().map(s).collect::<Vec<_>>().join(" ")
 }
+
+// ---------- modules (ECMA-262 16.2) ----------
+
+/// The hidden binding of an anonymous `export default` (not a valid identifier).
+pub const DEFAULT_LOCAL: &str = "*default*";
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ImportName {
+    /// `import * as ns`
+    Namespace,
+    /// A named import (`default` for default imports).
+    Name(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportEntry {
+    pub module: String,
+    pub import: ImportName,
+    pub local: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExportEntry {
+    Local {
+        export: String,
+        local: String,
+    },
+    Indirect {
+        export: String,
+        module: String,
+        import: String,
+    },
+    /// `export * from "m"`
+    Star {
+        module: String,
+    },
+    /// `export * as ns from "m"`
+    StarAs {
+        export: String,
+        module: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Module {
+    pub body: Vec<Stmt>,
+    pub imports: Vec<ImportEntry>,
+    pub exports: Vec<ExportEntry>,
+    /// Requested module specifiers in source order, deduplicated.
+    pub requests: Vec<String>,
+}

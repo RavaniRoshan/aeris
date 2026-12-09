@@ -187,13 +187,6 @@ fn run_one(root: &Path, harness: &HashMap<String, String>, path: &Path) -> Vec<R
     };
     let meta = parse_meta(&src);
     let has = |f: &str| meta.flags.iter().any(|x| x == f);
-    if has("module") {
-        return vec![Result1 {
-            id: rel,
-            status: "UNSUPPORTED",
-            detail: "modules".into(),
-        }];
-    }
     for (needle, why) in [
         ("$262.createRealm", "cross-realm ($262.createRealm)"),
         ("$262.agent", "agents ($262.agent)"),
@@ -236,7 +229,10 @@ fn run_one(root: &Path, harness: &HashMap<String, String>, path: &Path) -> Vec<R
             }
         }
     }
-    let variants: Vec<bool> = if has("raw") || has("noStrict") {
+    let module = has("module");
+    let variants: Vec<bool> = if module {
+        vec![true]
+    } else if has("raw") || has("noStrict") {
         vec![false]
     } else if has("onlyStrict") {
         vec![true]
@@ -254,10 +250,51 @@ fn run_one(root: &Path, harness: &HashMap<String, String>, path: &Path) -> Vec<R
             max_steps: 200_000_000,
             max_duration: Some(std::time::Duration::from_secs(10)),
             max_heap_objects: 2_000_000,
+            // 64 Mi code units: keeps amortized string growth (capacity doubling) well below
+            // the per-thread memory budget when 14 workers run under one `ulimit -v`.
+            max_string_len: 1 << 26,
             ..Limits::default()
         };
-        let r = std::panic::catch_unwind(|| run_script_with(&code, limits, &install_host));
-        let id = format!("{rel} [{}]", if strict { "strict" } else { "sloppy" });
+        let r = if module {
+            let url = path
+                .canonicalize()
+                .unwrap_or(path.to_path_buf())
+                .to_string_lossy()
+                .to_string();
+            std::panic::catch_unwind(|| {
+                aeris_js::run_module_with(
+                    &prelude,
+                    &url,
+                    &src,
+                    limits,
+                    &install_host,
+                    Box::new(FileModules),
+                )
+            })
+        } else {
+            let url = path
+                .canonicalize()
+                .unwrap_or(path.to_path_buf())
+                .to_string_lossy()
+                .to_string();
+            // Classic scripts may use import(): give them the file loader too.
+            let setup = |vm: &mut aeris_js::vm::Vm| {
+                install_host(vm);
+                vm.module_host = Some(Box::new(FileModules));
+                vm.module_base = url.clone();
+            };
+            std::panic::catch_unwind(|| run_script_with(&code, limits, &setup))
+        };
+        let id = format!(
+            "{rel} [{}]",
+            if module {
+                "module"
+            } else if strict {
+                "strict"
+            } else {
+                "sloppy"
+            }
+        );
         let (status, detail) = match r {
             Err(p) => {
                 let msg = p
@@ -323,6 +360,24 @@ fn run_one(root: &Path, harness: &HashMap<String, String>, path: &Path) -> Vec<R
         });
     }
     out
+}
+
+/// Module loading for Test262: specifiers resolve relative to the importing file's directory.
+struct FileModules;
+impl aeris_js::modules::ModuleHost for FileModules {
+    fn resolve(&mut self, referrer: &str, specifier: &str) -> Result<String, String> {
+        let base = std::path::Path::new(referrer)
+            .parent()
+            .ok_or("no base directory")?;
+        let p = base.join(specifier);
+        let c = p
+            .canonicalize()
+            .map_err(|e| format!("{}: {e}", p.display()))?;
+        Ok(c.to_string_lossy().to_string())
+    }
+    fn load(&mut self, url: &str) -> Result<String, String> {
+        std::fs::read_to_string(url).map_err(|e| e.to_string())
+    }
 }
 
 fn main() {

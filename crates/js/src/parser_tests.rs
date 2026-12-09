@@ -116,10 +116,9 @@ fn unsupported_is_explicit() {
         "(function* g () (expr (yield 1)))"
     );
     assert_eq!(p("async function g() {}"), "(async function g ())");
-    assert_eq!(
-        p("import x from 'y'"),
-        "ERR Unsupported(\"modules (import/export)\")"
-    );
+    // Script goal: import declarations are early errors (modules use parse_module).
+    assert!(p("import x from 'y'")
+        .starts_with("ERR SyntaxError(\"'import' declarations may only appear"));
     assert_eq!(
         p("let {a, b: [c = 1]} = d"),
         "(let ({(a a) (b [(= c 1)])} d))"

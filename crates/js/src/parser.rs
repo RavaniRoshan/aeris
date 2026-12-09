@@ -97,6 +97,8 @@ pub struct Parser {
     in_generator: bool,
     /// Inside an async function body (`await` is an operator).
     in_async: bool,
+    /// Module goal (import.meta allowed).
+    module: bool,
     /// Inside a method body (super property access allowed); arrows inherit it.
     in_method: bool,
     /// Primary expression already parsed by lookahead (`async` that was not an arrow).
@@ -177,6 +179,388 @@ pub struct ParseOptions {
     pub private_names: Vec<String>,
 }
 
+/// Parse module code (ECMA-262 16.2): strict, top-level `await`, import/export declarations.
+pub fn parse_module(src: &str) -> PResult<Module> {
+    let mut lx = Lexer::new(src);
+    let cur = lx.next(true)?;
+    let mut p = Parser {
+        lx,
+        cur,
+        prev_ends_expr: false,
+        cur_start: (0, 1),
+        prev_close_brace: false,
+        depth: 0,
+        in_function: false,
+        loops: 0,
+        switches: 0,
+        no_in: false,
+        labels: vec![],
+        cover_inits: 0,
+        allow_cover: false,
+        strict: true,
+        in_generator: false,
+        in_async: true,
+        module: true,
+        in_method: false,
+        injected_primary: None,
+        allow_super_call: false,
+        new_target_ok: false,
+        in_field_init: false,
+        in_static_block: false,
+        private_scopes: vec![],
+        ctor_super: false,
+        stack_base: stack_addr(),
+        scopes: vec![Scope {
+            lexical: HashSet::new(),
+            vars: HashSet::new(),
+            function: true,
+        }],
+    };
+    let mut m = Module {
+        body: vec![],
+        imports: vec![],
+        exports: vec![],
+        requests: vec![],
+    };
+    while p.cur.tok != Tok::Eof {
+        let kw = match &p.cur.tok {
+            Tok::Ident(k) if !p.cur.escaped => Some(k.clone()),
+            _ => None,
+        };
+        match kw.as_deref() {
+            Some("import") if !matches!(p.peek_next()?, Tok::Punct("(") | Tok::Punct(".")) => {
+                p.import_decl(&mut m)?;
+            }
+            Some("export") => p.export_decl(&mut m)?,
+            _ => {
+                let s = p.statement()?;
+                m.body.push(s);
+            }
+        }
+    }
+    if let Some((_, refs)) = p.private_scopes.pop() {
+        if let Some((n, line)) = refs.into_iter().next() {
+            return Err(ParseError::SyntaxError(
+                format!("reference to undeclared private name #{n}"),
+                line,
+            ));
+        }
+    }
+    // Early errors (16.2.1.1): duplicate exported names; duplicate import bindings; exported
+    // local names must be declared.
+    let mut seen = HashSet::new();
+    for e in &m.exports {
+        let name = match e {
+            ExportEntry::Local { export, .. }
+            | ExportEntry::Indirect { export, .. }
+            | ExportEntry::StarAs { export, .. } => Some(export),
+            ExportEntry::Star { .. } => None,
+        };
+        if let Some(n) = name {
+            if !seen.insert(n.clone()) {
+                return p.err(format!("Duplicate export of '{n}'"));
+            }
+        }
+    }
+    let mut locals = HashSet::new();
+    for i in &m.imports {
+        if !locals.insert(i.local.clone())
+            || p.scopes[0].lexical.contains(&i.local)
+            || p.scopes[0].vars.contains(&i.local)
+        {
+            return p.err(format!(
+                "Identifier '{}' has already been declared",
+                i.local
+            ));
+        }
+    }
+    let declared = |n: &str| {
+        n == DEFAULT_LOCAL
+            || p.scopes[0].lexical.contains(n)
+            || p.scopes[0].vars.contains(n)
+            || locals.contains(n)
+    };
+    for e in &m.exports {
+        if let ExportEntry::Local { local, .. } = e {
+            if !declared(local) {
+                return p.err(format!("Export '{local}' is not defined in module"));
+            }
+        }
+    }
+    Ok(m)
+}
+
+impl Parser {
+    fn module_specifier(&mut self) -> PResult<String> {
+        match self.cur.tok.clone() {
+            Tok::Str(s) => {
+                self.advance()?;
+                Ok(String::from_utf16_lossy(&s))
+            }
+            _ => self.err("module specifier must be a string"),
+        }
+    }
+
+    /// `with { type: "json" }` import attributes: unsupported (explicit).
+    fn import_attributes(&mut self) -> PResult<()> {
+        if self.is_kw("with") || (self.is_kw("assert") && !self.cur.nl_before) {
+            return Err(ParseError::Unsupported("import attributes (JSON modules)"));
+        }
+        Ok(())
+    }
+
+    /// ModuleExportName: IdentifierName or a well-formed string literal.
+    fn export_name(&mut self) -> PResult<(String, bool)> {
+        match self.cur.tok.clone() {
+            Tok::Str(s) => {
+                let r = String::from_utf16(&s).map_err(|_| {
+                    ParseError::SyntaxError(
+                        "export name is not well-formed Unicode".into(),
+                        self.cur.line,
+                    )
+                })?;
+                self.advance()?;
+                Ok((r, true))
+            }
+            Tok::Ident(n) => {
+                self.advance()?;
+                Ok((n, false))
+            }
+            _ => self.err("expected an export name"),
+        }
+    }
+
+    fn add_request(m: &mut Module, spec: &str) {
+        if !m.requests.iter().any(|r| r == spec) {
+            m.requests.push(spec.to_string());
+        }
+    }
+
+    fn import_binding(&mut self) -> PResult<String> {
+        let n = self.binding_ident()?;
+        Ok(n)
+    }
+
+    fn import_decl(&mut self, m: &mut Module) -> PResult<()> {
+        self.advance()?; // import
+        if let Tok::Str(_) = self.cur.tok {
+            let spec = self.module_specifier()?;
+            self.import_attributes()?;
+            Self::add_request(m, &spec);
+            self.semicolon()?;
+            return Ok(());
+        }
+        let mut entries: Vec<(ImportName, String)> = vec![];
+        let mut need_more = true;
+        if matches!(self.cur.tok, Tok::Ident(_)) && !self.is("{") && !self.is("*") {
+            let local = self.import_binding()?;
+            entries.push((ImportName::Name("default".into()), local));
+            need_more = self.eat(",")?;
+        }
+        if need_more {
+            if self.eat("*")? {
+                if !self.is_kw("as") {
+                    return self.err("expected 'as'");
+                }
+                self.advance()?;
+                let local = self.import_binding()?;
+                entries.push((ImportName::Namespace, local));
+            } else if self.eat("{")? {
+                while !self.is("}") {
+                    let (name, is_str) = self.export_name()?;
+                    let local = if self.is_kw("as") {
+                        self.advance()?;
+                        self.import_binding()?
+                    } else {
+                        if is_str || RESERVED.contains(&name.as_str()) {
+                            return self.err("string import names need 'as'");
+                        }
+                        self.check_binding_name(&name)?;
+                        name.clone()
+                    };
+                    entries.push((ImportName::Name(name), local));
+                    if !self.eat(",")? {
+                        break;
+                    }
+                }
+                self.expect("}")?;
+            } else {
+                return self.err("invalid import declaration");
+            }
+        }
+        if !self.is_kw("from") {
+            return self.err("expected 'from'");
+        }
+        self.advance()?;
+        let spec = self.module_specifier()?;
+        self.import_attributes()?;
+        self.semicolon()?;
+        Self::add_request(m, &spec);
+        for (import, local) in entries {
+            m.imports.push(ImportEntry {
+                module: spec.clone(),
+                import,
+                local,
+            });
+        }
+        Ok(())
+    }
+
+    fn export_decl(&mut self, m: &mut Module) -> PResult<()> {
+        self.advance()?; // export
+        if self.eat("*")? {
+            let alias = if self.is_kw("as") {
+                self.advance()?;
+                Some(self.export_name()?.0)
+            } else {
+                None
+            };
+            if !self.is_kw("from") {
+                return self.err("expected 'from'");
+            }
+            self.advance()?;
+            let spec = self.module_specifier()?;
+            self.import_attributes()?;
+            self.semicolon()?;
+            Self::add_request(m, &spec);
+            m.exports.push(match alias {
+                Some(export) => ExportEntry::StarAs {
+                    export,
+                    module: spec,
+                },
+                None => ExportEntry::Star { module: spec },
+            });
+            return Ok(());
+        }
+        if self.eat("{")? {
+            let mut names: Vec<(String, bool, String)> = vec![];
+            while !self.is("}") {
+                let (local, is_str) = self.export_name()?;
+                let export = if self.is_kw("as") {
+                    self.advance()?;
+                    self.export_name()?.0
+                } else {
+                    local.clone()
+                };
+                names.push((local, is_str, export));
+                if !self.eat(",")? {
+                    break;
+                }
+            }
+            self.expect("}")?;
+            if self.is_kw("from") {
+                self.advance()?;
+                let spec = self.module_specifier()?;
+                self.import_attributes()?;
+                self.semicolon()?;
+                Self::add_request(m, &spec);
+                for (import, _, export) in names {
+                    m.exports.push(ExportEntry::Indirect {
+                        export,
+                        module: spec.clone(),
+                        import,
+                    });
+                }
+            } else {
+                self.semicolon()?;
+                for (local, is_str, export) in names {
+                    if is_str || RESERVED.contains(&local.as_str()) {
+                        return self.err(format!("'{local}' cannot be exported without 'from'"));
+                    }
+                    m.exports.push(ExportEntry::Local { export, local });
+                }
+            }
+            return Ok(());
+        }
+        if self.is_kw("default") {
+            self.advance()?;
+            let async_fn = self.is_kw("async")
+                && matches!(self.peek_token()?, Token { tok: Tok::Ident(ref f), nl_before: false, .. } if f == "function");
+            if self.is_kw("function") || async_fn {
+                if async_fn {
+                    self.advance()?;
+                }
+                let f = self.function_kind(true, async_fn)?;
+                // A declaration: its name is a module binding, not a self-binding.
+                let mut d = (*f).clone();
+                d.binds_self = false;
+                let f = Rc::new(d);
+                match f.name.clone() {
+                    Some(n) => {
+                        self.declare_var(&n)?;
+                        m.body.push(Stmt::Function(f));
+                        m.exports.push(ExportEntry::Local {
+                            export: "default".into(),
+                            local: n,
+                        });
+                    }
+                    None => {
+                        let mut g = (*f).clone();
+                        g.name = Some(DEFAULT_LOCAL.into());
+                        m.body.push(Stmt::Function(Rc::new(g)));
+                        m.exports.push(ExportEntry::Local {
+                            export: "default".into(),
+                            local: DEFAULT_LOCAL.into(),
+                        });
+                    }
+                }
+                return Ok(());
+            }
+            if self.is_kw("class") {
+                let c = self.class(true)?;
+                match c.name.clone() {
+                    Some(n) => {
+                        self.declare_lexical(&n)?;
+                        m.body.push(Stmt::Class(c));
+                        m.exports.push(ExportEntry::Local {
+                            export: "default".into(),
+                            local: n,
+                        });
+                    }
+                    None => {
+                        m.body.push(Stmt::Var(
+                            VarKind::Const,
+                            vec![(Pattern::Ident(DEFAULT_LOCAL.into()), Some(Expr::Class(c)))],
+                        ));
+                        m.exports.push(ExportEntry::Local {
+                            export: "default".into(),
+                            local: DEFAULT_LOCAL.into(),
+                        });
+                    }
+                }
+                return Ok(());
+            }
+            let e = self.assign()?;
+            self.semicolon()?;
+            m.body.push(Stmt::Var(
+                VarKind::Const,
+                vec![(Pattern::Ident(DEFAULT_LOCAL.into()), Some(e))],
+            ));
+            m.exports.push(ExportEntry::Local {
+                export: "default".into(),
+                local: DEFAULT_LOCAL.into(),
+            });
+            return Ok(());
+        }
+        // export Declaration / VariableStatement
+        let s = self.statement()?;
+        let names: Vec<String> = match &s {
+            Stmt::Var(_, ds) => ds.iter().flat_map(|(p, _)| p.bound_names()).collect(),
+            Stmt::Function(f) => f.name.clone().into_iter().collect(),
+            Stmt::Class(c) => c.name.clone().into_iter().collect(),
+            _ => return self.err("invalid export declaration"),
+        };
+        for n in names {
+            m.exports.push(ExportEntry::Local {
+                export: n.clone(),
+                local: n,
+            });
+        }
+        m.body.push(s);
+        Ok(())
+    }
+}
+
 pub fn parse_with(src: &str, opts: &ParseOptions) -> PResult<Program> {
     let mut lx = Lexer::new(src);
     let cur = lx.next(true)?;
@@ -197,6 +581,7 @@ pub fn parse_with(src: &str, opts: &ParseOptions) -> PResult<Program> {
         strict: false,
         in_generator: false,
         in_async: false,
+        module: false,
         in_method: opts.in_method,
         injected_primary: None,
         allow_super_call: opts.allow_super_call,
@@ -724,7 +1109,13 @@ impl Parser {
                 self.declare_lexical(&name)?;
                 Ok(Stmt::Class(c))
             }
-            "import" | "export" => Err(ParseError::Unsupported("modules (import/export)")),
+            "import" if matches!(self.peek_next()?, Tok::Punct("(") | Tok::Punct(".")) => {
+                self.expression_statement()
+            }
+            // Import/export declarations are only valid at the top level of a module.
+            "import" | "export" => self.err(format!(
+                "'{kw}' declarations may only appear at the top level of a module"
+            )),
             "with" => Err(ParseError::Unsupported("with statement")),
             "debugger" => {
                 self.advance()?;
@@ -2202,6 +2593,10 @@ impl Parser {
                 self.leave();
                 return self.member_tail(Expr::NewTarget, false);
             }
+            // `new import(...)` is not a valid NewExpression (ImportCall is not a MemberExpression).
+            if self.is_kw("import") && !matches!(self.peek_next()?, Tok::Punct(".")) {
+                return self.err("Cannot use new with import");
+            }
             let callee = self.new_expr()?;
             if self.is("?.") {
                 return self.err("invalid optional chain from new expression");
@@ -2321,7 +2716,38 @@ impl Parser {
                 }
                 "class" => Ok(Expr::Class(self.class(true)?)),
                 "super" => self.super_expr(),
-                "import" => Err(ParseError::Unsupported("modules (import/export)")),
+                "import" => {
+                    self.advance()?;
+                    if self.eat(".")? {
+                        if (self.is_kw("source") || self.is_kw("defer")) && !self.cur.escaped {
+                            return Err(ParseError::Unsupported(
+                                "import.source / import.defer (proposals)",
+                            ));
+                        }
+                        if !self.is_kw("meta") || self.cur.escaped {
+                            return self.err("expected 'meta' after 'import.'");
+                        }
+                        if !self.module {
+                            return self.err("import.meta is only valid in module code");
+                        }
+                        self.advance()?;
+                        return Ok(Expr::Ident("%meta".into()));
+                    }
+                    if !self.eat("(")? {
+                        return self.err("unexpected 'import'");
+                    }
+                    let saved = self.no_in;
+                    self.no_in = false;
+                    let spec = self.assign()?;
+                    let mut args = vec![spec];
+                    if self.eat(",")? && !self.is(")") {
+                        args.push(self.assign()?);
+                        self.eat(",")?;
+                    }
+                    self.no_in = saved;
+                    self.expect(")")?;
+                    Ok(Expr::Call(Box::new(Expr::Ident("%import".into())), args))
+                }
                 _ if RESERVED.contains(&k.as_str()) => self.err(format!("unexpected keyword {k}")),
                 _ => {
                     if k.starts_with(crate::lexer::ESCAPED_RESERVED) {

@@ -802,3 +802,33 @@ fn cookies_document_cookie_and_fetch_credentials() {
         ]
     );
 }
+
+#[test]
+fn module_scripts_load_through_the_browser() {
+    let port = tiny_server(2, |p| {
+        match p {
+        "/lib.js" => "HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nContent-Length: 47\r\n\r\nexport const greet = (n) => 'hello ' + n; //  \n".into(),
+        "/main.js" => "HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nContent-Length: 39\r\n\r\nimport { greet } from './lib.js'; // x\n".into(),
+        _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".into(),
+    }
+    });
+    let fonts = LocalFonts::load().unwrap();
+    let mut h = RendererHost::spawn(exe(), &[], fonts.catalog()).unwrap();
+    let doc_url = format!("http://127.0.0.1:{port}/app/index.html");
+    let fetcher = aeris_content::NetFetcher {
+        policy: aeris_net::Policy::default(),
+        document: aeris_net::parse_url(&doc_url, None).unwrap(),
+        storage: None,
+        cookies: None,
+    };
+    let html = "<script type=module>import { greet } from '/lib.js'; console.log(greet('module'), typeof window.greet);</script>\
+        <script type=module src='/main.js'></script>\
+        <script type=module>import x from 'bare-pkg';</script>\
+        <script>console.log('classic first');</script>";
+    let f = h
+        .load_with(&fonts, &fetcher, DocId(40), 1, &doc_url, html, 100, 100)
+        .unwrap();
+    assert_eq!(f.console[0], "classic first");
+    assert_eq!(f.console[1], "hello module undefined");
+    assert!(f.console[2].contains("bare specifier"), "{:?}", f.console);
+}
