@@ -95,7 +95,7 @@ Parse-error reporting is not implemented, so the suites' error lists are not com
 - CSS: @font-face, @supports, @namespace, @page and other at-rules besides @media/@import; custom properties and `var()`; `min()`/`max()`/`clamp()` and other math functions besides `calc()`; calc() in non-length values (numbers, colors, angles); vertical writing modes (`writing-mode`, `text-orientation`); `aspect-ratio`; transforms; multiple backgrounds; `background-size`.
 - Layout: `::first-line` styles (reported, not applied), grid (laid out as block, reported), multi-column, `position: sticky` (laid out as relative, reported), list-style-image, SVG and other replaced content besides PNG `<img>`, bidi reordering, UAX #14 line breaking (breaks at spaces only), `flex-line-count`, flex baseline alignment across multi-line containers. Collapsed table borders use a widest-wins approximation.
 - Paint: tree-order painting equals CSS 2.2 Appendix E only for non-overlapping normal flow; underline offset/thickness approximated.
-- Not started: storage, resource governor (M9), GPU process. Browser UI (M7) is in progress (see below). Network (M6) phase 1 is loopback-only (see below).
+- Not started: IndexedDB, Cache API, cookies, resource governor (M9), GPU process. Web Storage exists (see below). Browser UI (M7) is in progress (see below). Network (M6) phase 1 is loopback-only (see below).
 
 ## Checks
 | Check | Result | Log |
@@ -302,4 +302,14 @@ All section 8 gates. No license chosen (owner decision). No platform except Linu
 - The request is performed synchronously inside the `fetch()` call; promise reactions still run asynchronously (deviation: no network concurrency, and a slow server blocks the page's script).
 - Explicitly rejected or unsupported: other methods, request bodies, `Request` objects, credentials/cookies, preflight, `arrayBuffer()`/`blob()`/`formData()`, streams, AbortSignal. HEAD is sent as a GET and the body is dropped.
 - Tests: webapi `fetch_text_json_headers_and_errors`; content `fetch_same_origin_and_cors` (real renderer, two loopback origins: same-origin JSON, allowed CORS with header filtering, blocked CORS).
+
+### Web Storage (2026-12-09)
+- `localStorage` and `sessionStorage` (`Storage` with getItem, setItem, removeItem, clear, key, length; quota 5 Mi UTF-16 code units, else `QuotaExceededError`). Named-property access (`localStorage.foo`) and the `storage` event are not implemented.
+- localStorage persists in the browser process (`aeris-storage`): one file per origin under the profile directory (`$AERIS_PROFILE`, else `$XDG_DATA_HOME/aeris/profile`, else `~/.local/share/aeris/profile`), escaped lines, atomic replace.
+  - The renderer requests a lazy load and write-through updates over IPC (`StorageLoad`/`StorageSet`/`StorageClear`, protocol v7). The browser applies them to the origin of the document it loaded; the renderer never names an origin.
+  - `file:` documents share one `file://` area. Opaque origins (data:, about:) have no storage and get `SecurityError`.
+  - Two tabs of one origin each see a snapshot taken at their first access; there is no live cross-tab synchronization.
+- sessionStorage lives with the page in the renderer and does not survive navigation (deviation).
+- Privacy: storage stays local in the profile; it is never logged.
+- Tests: `aeris-storage` unit test (escaping, origin separation, quota); content `local_storage_persists_per_origin` (real renderer across loads; other origin isolated; clear; SecurityError without storage).
 

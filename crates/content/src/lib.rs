@@ -165,7 +165,50 @@ const MAX_FETCHES: u32 = 1000;
 
 /// External classic scripts and fetch() through the broker.
 struct BrokerScripts(Rc<ResourceBroker>, u32);
+impl BrokerScripts {
+    fn req(&self) -> u32 {
+        let r = self.0.next.get();
+        self.0.next.set(r.wrapping_add(1));
+        r
+    }
+    fn ack(&self, req: u32) -> bool {
+        match recv(&self.0.chan) {
+            ToRenderer::StorageAck { req: r, ok } if r == req => ok,
+            m => panic!("renderer: unexpected reply to storage request: {m:?}"),
+        }
+    }
+}
+
 impl aeris_webapi::PageLoader for BrokerScripts {
+    fn local_storage(&mut self) -> Option<Vec<(String, String)>> {
+        let req = self.req();
+        send(&self.0.chan, &ToBrowser::StorageLoad { req });
+        match recv(&self.0.chan) {
+            ToRenderer::StorageItems { req: r, items } if r == req => items,
+            m => panic!("renderer: unexpected reply to StorageLoad: {m:?}"),
+        }
+    }
+    fn local_storage_set(&mut self, key: &str, value: Option<&str>) -> Result<(), String> {
+        let req = self.req();
+        send(
+            &self.0.chan,
+            &ToBrowser::StorageSet {
+                req,
+                key: key.to_string(),
+                value: value.map(String::from),
+            },
+        );
+        if self.ack(req) {
+            Ok(())
+        } else {
+            Err("quota".into())
+        }
+    }
+    fn local_storage_clear(&mut self) {
+        let req = self.req();
+        send(&self.0.chan, &ToBrowser::StorageClear { req });
+        self.ack(req);
+    }
     fn fetch(&mut self, url: &str, method: &str) -> Result<aeris_webapi::FetchResponse, String> {
         if self.1 >= MAX_FETCHES {
             return Err("too many fetch() requests".into());
@@ -1025,6 +1068,50 @@ pub trait ResourceFetcher {
         let _ = (url, method);
         Err("network access is not available".into())
     }
+    /// localStorage of the document's origin (None: unavailable).
+    fn storage_load(&self) -> Option<Vec<(String, String)>> {
+        None
+    }
+    fn storage_set(&self, key: &str, value: Option<&str>) -> bool {
+        let _ = (key, value);
+        false
+    }
+    fn storage_clear(&self) -> bool {
+        false
+    }
+}
+
+/// localStorage for one document origin, persisted in a profile.
+pub struct OriginStorage {
+    profile: Rc<aeris_storage::Profile>,
+    origin: String,
+    area: RefCell<Option<aeris_storage::Area>>,
+}
+
+impl OriginStorage {
+    /// Storage key for a document URL: the origin serialization, or `file://` for local
+    /// files (shared by all local documents, as in common browsers). None for opaque origins
+    /// (data:, about:).
+    pub fn for_document(
+        profile: Rc<aeris_storage::Profile>,
+        url: &aeris_net::Url,
+    ) -> Option<OriginStorage> {
+        let origin = match url.scheme() {
+            "file" => "file://".to_string(),
+            "http" | "https" => url.origin().ascii_serialization(),
+            _ => return None,
+        };
+        Some(OriginStorage {
+            profile,
+            origin,
+            area: RefCell::new(None),
+        })
+    }
+    fn with<R>(&self, f: impl FnOnce(&mut aeris_storage::Area) -> R) -> R {
+        let mut a = self.area.borrow_mut();
+        let area = a.get_or_insert_with(|| self.profile.load(&self.origin));
+        f(area)
+    }
 }
 
 /// No network: every subresource request fails.
@@ -1294,6 +1381,18 @@ impl RendererHost {
                     let face = char::from_u32(ch).and_then(|c| fonts.fallback(c));
                     self.send(&ToRenderer::FallbackReply { ch, face })?;
                 }
+                ToBrowser::StorageLoad { req } => {
+                    let items = fetcher.storage_load();
+                    self.send(&ToRenderer::StorageItems { req, items })?;
+                }
+                ToBrowser::StorageSet { req, key, value } => {
+                    let ok = fetcher.storage_set(&key, value.as_deref());
+                    self.send(&ToRenderer::StorageAck { req, ok })?;
+                }
+                ToBrowser::StorageClear { req } => {
+                    let ok = fetcher.storage_clear();
+                    self.send(&ToRenderer::StorageAck { req, ok })?;
+                }
                 ToBrowser::Fetch { req, url, method } => {
                     let result = match fetcher.fetch_api(&url, &method) {
                         Ok(r) if r.body.len() + 4096 < aeris_ipc::MAX_MESSAGE => Ok(r),
@@ -1388,6 +1487,8 @@ impl Drop for RendererHost {
 pub struct NetFetcher {
     pub policy: aeris_net::Policy,
     pub document: aeris_net::Url,
+    /// localStorage of the document's origin (None: unavailable).
+    pub storage: Option<OriginStorage>,
 }
 
 /// CORS-safelisted response header names (Fetch Standard).
@@ -1402,6 +1503,25 @@ const SAFELISTED: &[&str] = &[
 ];
 
 impl ResourceFetcher for NetFetcher {
+    fn storage_load(&self) -> Option<Vec<(String, String)>> {
+        let s = self.storage.as_ref()?;
+        Some(s.with(|a| a.items.clone()))
+    }
+    fn storage_set(&self, key: &str, value: Option<&str>) -> bool {
+        let Some(s) = self.storage.as_ref() else {
+            return false;
+        };
+        s.with(|a| a.set(key, value).is_ok() && s.profile.save(&s.origin, a).is_ok())
+    }
+    fn storage_clear(&self) -> bool {
+        let Some(s) = self.storage.as_ref() else {
+            return false;
+        };
+        s.with(|a| {
+            a.items.clear();
+            s.profile.save(&s.origin, a).is_ok()
+        })
+    }
     fn fetch_api(&self, url: &str, method: &str) -> Result<aeris_ipc::FetchResponse, String> {
         let u = aeris_net::parse_url(url, None).map_err(|e| e.to_string())?;
         if !matches!(u.scheme(), "http" | "https" | "data") {

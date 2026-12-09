@@ -9,7 +9,7 @@ use aeris_layout::{DisplayList, Glyph, Item, Rgba};
 use aeris_text::{FaceInfo, FontCatalog};
 use std::io::{Read, Write};
 
-pub const PROTOCOL_VERSION: u32 = 6;
+pub const PROTOCOL_VERSION: u32 = 7;
 pub const MAX_MESSAGE: usize = 64 << 20;
 pub const MAX_ITEMS: usize = 2_000_000;
 pub const MAX_GLYPHS: usize = 8_000_000;
@@ -51,6 +51,16 @@ pub enum ToRenderer {
         /// Document URL (base for subresources); `about:blank` for none.
         url: String,
         html: String,
+    },
+    /// Reply to `StorageLoad`: the document origin's localStorage, or None (unavailable).
+    StorageItems {
+        req: u32,
+        items: Option<Vec<(String, String)>>,
+    },
+    /// Reply to `StorageSet`/`StorageClear`: false if refused (quota, unavailable).
+    StorageAck {
+        req: u32,
+        ok: bool,
     },
     /// Reply to `Fetch`.
     FetchResult {
@@ -161,6 +171,19 @@ pub enum ToBrowser {
     },
     NeedFallback {
         ch: u32,
+    },
+    /// localStorage of the current document's origin (the browser decides the origin).
+    StorageLoad {
+        req: u32,
+    },
+    /// setItem (value Some) / removeItem (value None) for the current document's origin.
+    StorageSet {
+        req: u32,
+        key: String,
+        value: Option<String>,
+    },
+    StorageClear {
+        req: u32,
     },
     /// `fetch()` from page script (absolute URL; GET or HEAD). The browser applies its
     /// network policy, same-origin/CORS checks and response header filtering.
@@ -546,6 +569,22 @@ impl ToRenderer {
                 e.str(url);
                 e.str(html);
             }
+            ToRenderer::StorageItems { req, items } => {
+                e.u8(12);
+                e.u32(*req);
+                e.bool(items.is_some());
+                let v = items.as_deref().unwrap_or(&[]);
+                e.u32(v.len() as u32);
+                for (k, x) in v {
+                    e.str(k);
+                    e.str(x);
+                }
+            }
+            ToRenderer::StorageAck { req, ok } => {
+                e.u8(13);
+                e.u32(*req);
+                e.bool(*ok);
+            }
             ToRenderer::FetchResult { req, result } => {
                 e.u8(11);
                 e.u32(*req);
@@ -649,6 +688,23 @@ impl ToRenderer {
                 height: d.u32()?,
                 url: d.str()?,
                 html: d.str()?,
+            },
+            12 => {
+                let req = d.u32()?;
+                let some = d.bool()?;
+                let n = d.count(8, 1 << 20)?;
+                let mut v = vec![];
+                for _ in 0..n {
+                    v.push((d.str()?, d.str()?));
+                }
+                ToRenderer::StorageItems {
+                    req,
+                    items: some.then_some(v),
+                }
+            }
+            13 => ToRenderer::StorageAck {
+                req: d.u32()?,
+                ok: d.bool()?,
             },
             11 => {
                 let req = d.u32()?;
@@ -799,6 +855,21 @@ impl ToBrowser {
                 e.u8(6);
                 e.bool(*file_read_allowed);
             }
+            ToBrowser::StorageLoad { req } => {
+                e.u8(9);
+                e.u32(*req);
+            }
+            ToBrowser::StorageSet { req, key, value } => {
+                e.u8(10);
+                e.u32(*req);
+                e.str(key);
+                e.bool(value.is_some());
+                e.str(value.as_deref().unwrap_or(""));
+            }
+            ToBrowser::StorageClear { req } => {
+                e.u8(11);
+                e.u32(*req);
+            }
             ToBrowser::Fetch { req, url, method } => {
                 e.u8(8);
                 e.u32(*req);
@@ -865,6 +936,19 @@ impl ToBrowser {
             6 => ToBrowser::ProbeResult {
                 file_read_allowed: d.bool()?,
             },
+            9 => ToBrowser::StorageLoad { req: d.u32()? },
+            10 => {
+                let req = d.u32()?;
+                let key = d.str()?;
+                let some = d.bool()?;
+                let v = d.str()?;
+                ToBrowser::StorageSet {
+                    req,
+                    key,
+                    value: some.then_some(v),
+                }
+            }
+            11 => ToBrowser::StorageClear { req: d.u32()? },
             8 => {
                 let req = d.u32()?;
                 let url = d.str()?;
@@ -1075,6 +1159,15 @@ mod tests {
                 req: 7,
                 result: Err("CORS".into()),
             },
+            ToRenderer::StorageItems {
+                req: 1,
+                items: Some(vec![("k".into(), "v".into())]),
+            },
+            ToRenderer::StorageItems {
+                req: 2,
+                items: None,
+            },
+            ToRenderer::StorageAck { req: 3, ok: false },
             ToRenderer::FontData {
                 face: 2,
                 file_index: 0,
@@ -1156,6 +1249,18 @@ mod tests {
                 url: "http://127.0.0.1/api".into(),
                 method: "GET".into(),
             },
+            ToBrowser::StorageLoad { req: 1 },
+            ToBrowser::StorageSet {
+                req: 2,
+                key: "k".into(),
+                value: Some("v".into()),
+            },
+            ToBrowser::StorageSet {
+                req: 3,
+                key: "k".into(),
+                value: None,
+            },
+            ToBrowser::StorageClear { req: 4 },
         ];
         for m in to_b {
             assert_eq!(ToBrowser::decode(&m.encode()).unwrap(), m);

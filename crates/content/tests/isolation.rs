@@ -315,6 +315,7 @@ fn subresources_are_fetched_by_the_browser_with_policy() {
     let fetcher = aeris_content::NetFetcher {
         policy: aeris_net::Policy::default(),
         document: aeris_net::parse_url(&doc_url, None).unwrap(),
+        storage: None,
     };
     let html =
         "<link rel=stylesheet href=s.css><body style='margin:0'><div id=box></div><img src=i.png>\
@@ -656,6 +657,7 @@ fn fetch_same_origin_and_cors() {
     let fetcher = aeris_content::NetFetcher {
         policy: aeris_net::Policy::default(),
         document: aeris_net::parse_url(&doc_url, None).unwrap(),
+        storage: None,
     };
     let html = format!(
         "<script>\
@@ -679,4 +681,66 @@ fn fetch_same_origin_and_cors() {
             "v 42",
         ]
     );
+}
+
+#[test]
+fn local_storage_persists_per_origin() {
+    let fonts = LocalFonts::load().unwrap();
+    let mut h = RendererHost::spawn(exe(), &[], fonts.catalog()).unwrap();
+    let dir = std::env::temp_dir().join(format!("aeris-ls-{}", std::process::id()));
+    let profile = std::rc::Rc::new(aeris_storage::Profile::open(&dir).unwrap());
+    let run = |h: &mut RendererHost, url: &str, js: &str, epoch: u32| {
+        let u = aeris_net::parse_url(url, None).unwrap();
+        let fetcher = aeris_content::NetFetcher {
+            policy: aeris_net::Policy::default(),
+            storage: aeris_content::OriginStorage::for_document(profile.clone(), &u),
+            document: u,
+        };
+        let html = format!("<script>{js}</script>");
+        h.load_with(&fonts, &fetcher, DocId(20), epoch, url, &html, 100, 100)
+            .unwrap()
+            .console
+    };
+    let c = run(&mut h, "http://127.0.0.1:1/a", "localStorage.setItem('k', 'v1'); localStorage.setItem('n', 5); sessionStorage.setItem('s', 'x'); console.log(localStorage.length, localStorage.getItem('n'), localStorage.key(0), sessionStorage.getItem('s'))", 1);
+    assert_eq!(c, vec!["2 5 k x"]);
+    let c = run(&mut h, "http://127.0.0.1:1/other-page", "console.log(localStorage.getItem('k'), localStorage.getItem('missing'), sessionStorage.length); localStorage.removeItem('n')", 2);
+    assert_eq!(
+        c,
+        vec!["v1 null 0"],
+        "persisted for the same origin; sessionStorage is per page"
+    );
+    let c = run(
+        &mut h,
+        "http://127.0.0.1:2/",
+        "console.log(localStorage.length)",
+        3,
+    );
+    assert_eq!(c, vec!["0"], "different port = different origin");
+    let c = run(
+        &mut h,
+        "http://127.0.0.1:1/",
+        "console.log(localStorage.length); localStorage.clear()",
+        4,
+    );
+    assert_eq!(c, vec!["1"]);
+    let c = run(
+        &mut h,
+        "http://127.0.0.1:1/",
+        "console.log(localStorage.length)",
+        5,
+    );
+    assert_eq!(c, vec!["0"]);
+    // Without storage for the document (e.g. opaque origin), access throws SecurityError.
+    let f = h
+        .render(
+            &fonts,
+            DocId(21),
+            1,
+            "<script>try { localStorage.getItem('x') } catch (e) { console.log(e.name) }</script>",
+            100,
+            100,
+        )
+        .unwrap();
+    assert_eq!(f.console, vec!["SecurityError"]);
+    std::fs::remove_dir_all(&dir).ok();
 }

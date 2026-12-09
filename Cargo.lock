@@ -21,6 +21,7 @@ dependencies = [
  "aeris-layout",
  "aeris-net",
  "aeris-sandbox",
+ "aeris-storage",
  "aeris-style",
  "aeris-text",
  "aeris-webapi",
@@ -45,6 +46,7 @@ dependencies = [
  "aeris-net",
  "aeris-platform",
  "aeris-raster",
+ "aeris-storage",
  "aeris-style",
  "aeris-text",
 ]
@@ -151,6 +153,10 @@ version = "0.0.1"
 dependencies = [
  "libc",
 ]
+
+[[package]]
+name = "aeris-storage"
+version = "0.0.1"
 
 [[package]]
 name = "aeris-style"

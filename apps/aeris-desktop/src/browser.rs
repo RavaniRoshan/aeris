@@ -2,6 +2,7 @@
 use crate::ui::{self, ChromeView, TabView, CHROME_H};
 use aeris_content::{HostError, RendererHost};
 use aeris_ipc::DocId;
+use std::rc::Rc;
 
 /// A rasterized surface (RGBA8, opaque).
 #[derive(Default, Clone)]
@@ -169,7 +170,13 @@ impl Tab {
     }
 
     /// (Re)load the current history entry into a viewport of `w` x `h`.
-    pub fn load(&mut self, fonts: &aeris_text::SystemFonts, w: u32, h: u32) -> Result<(), String> {
+    pub fn load(
+        &mut self,
+        fonts: &aeris_text::SystemFonts,
+        profile: Option<Rc<aeris_storage::Profile>>,
+        w: u32,
+        h: u32,
+    ) -> Result<(), String> {
         self.width = w;
         self.error = false;
         let Some(url) = self.current().cloned() else {
@@ -220,6 +227,8 @@ impl Tab {
         let fetcher = aeris_content::NetFetcher {
             policy: self.policy.clone(),
             document: final_url.clone(),
+            storage: profile
+                .and_then(|p| aeris_content::OriginStorage::for_document(p, &final_url)),
         };
         let host = self.host.as_mut().unwrap();
         let r = host.load_with(
@@ -305,6 +314,7 @@ impl Tab {
     pub fn input(
         &mut self,
         fonts: &aeris_text::SystemFonts,
+        profile: Option<Rc<aeris_storage::Profile>>,
         ev: aeris_ipc::InputEvent,
         h: u32,
     ) -> Result<bool, String> {
@@ -316,6 +326,7 @@ impl Tab {
         };
         let fetcher = aeris_content::NetFetcher {
             policy: self.policy.clone(),
+            storage: profile.and_then(|p| aeris_content::OriginStorage::for_document(p, &doc)),
             document: doc,
         };
         let w = self.width;
@@ -344,6 +355,8 @@ pub enum ChromeHit {
 
 pub struct Browser {
     pub fonts: aeris_text::SystemFonts,
+    /// Persistent profile (localStorage); None if it could not be opened.
+    pub profile: Option<Rc<aeris_storage::Profile>>,
     pub tabs: Vec<Tab>,
     pub active: usize,
     /// Address bar text being edited, and whether the next keystroke replaces it.
@@ -355,8 +368,19 @@ pub struct Browser {
 
 impl Browser {
     pub fn new(fonts: aeris_text::SystemFonts, ww: u32, wh: u32) -> Browser {
+        let profile =
+            aeris_storage::Profile::default_dir().and_then(|d| match aeris_storage::Profile::open(
+                &d,
+            ) {
+                Ok(p) => Some(Rc::new(p)),
+                Err(e) => {
+                    eprintln!("warning: profile unavailable ({e:?}); localStorage disabled");
+                    None
+                }
+            });
         Browser {
             fonts,
+            profile,
             tabs: vec![Tab::new()],
             active: 0,
             editing: None,
@@ -377,7 +401,7 @@ impl Browser {
     pub fn load_active(&mut self) -> Result<(), String> {
         let (w, h) = (self.ww, self.page_h());
         let fonts = &self.fonts;
-        let r = self.tabs[self.active].load(fonts, w, h);
+        let r = self.tabs[self.active].load(fonts, self.profile.clone(), w, h);
         self.invalidate_chrome();
         r?;
         self.follow_pending()
@@ -393,7 +417,7 @@ impl Browser {
                 None => return Ok(()),
                 Some(Ok(u)) => {
                     t.navigate(u);
-                    t.load(&self.fonts, w, h)?;
+                    t.load(&self.fonts, self.profile.clone(), w, h)?;
                 }
                 Some(Err(m)) => {
                     eprintln!("navigation refused: {m}");

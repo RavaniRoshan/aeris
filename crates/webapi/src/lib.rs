@@ -17,6 +17,7 @@ mod cssom;
 mod fetch;
 pub mod forms;
 mod location;
+mod storage;
 pub use cssom::{BoxGeom, LayoutQueries, NoLayout};
 
 const TAG_NODE: u32 = 1;
@@ -102,6 +103,9 @@ struct DomHost {
     navigation: Option<String>,
     /// Embedder network access (external scripts, fetch()).
     loader: Box<dyn PageLoader>,
+    /// localStorage (loaded on first use) and sessionStorage contents.
+    local: Option<Vec<(String, String)>>,
+    session: Vec<(String, String)>,
 }
 
 fn pack(id: NodeId) -> u64 {
@@ -1941,6 +1945,7 @@ fn install(
     location::install_location(vm, document);
     forms::install_forms(vm, element, document);
     fetch::install_fetch(vm);
+    storage::install_storage(vm);
     interface(vm, "EventTarget", et, illegal_ctor);
     let nc = interface(vm, "Node", node, illegal_ctor);
     for (n, v) in [
@@ -2046,6 +2051,8 @@ fn install(
         url: url.to_string(),
         navigation: None,
         loader,
+        local: None,
+        session: vec![],
     };
     let root = host.doc.root;
     let dw = wrap(vm, &mut host, root);
@@ -2100,6 +2107,16 @@ pub trait PageLoader {
         let _ = (url, method);
         Err("network access is not available".into())
     }
+    /// The origin's localStorage contents; None if storage is unavailable (SecurityError).
+    fn local_storage(&mut self) -> Option<Vec<(String, String)>> {
+        None
+    }
+    /// Write-through of setItem/removeItem (value None). Err("quota") if over quota.
+    fn local_storage_set(&mut self, key: &str, value: Option<&str>) -> Result<(), String> {
+        let _ = (key, value);
+        Err("unavailable".into())
+    }
+    fn local_storage_clear(&mut self) {}
 }
 
 /// No network: external scripts are reported unsupported and `fetch()` rejects.
