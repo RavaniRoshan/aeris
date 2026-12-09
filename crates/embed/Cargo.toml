@@ -1,0 +1,17 @@
+[package]
+name = "aeris-embed"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+aeris-content = { path = "../content" }
+aeris-ipc = { path = "../ipc" }
+aeris-net = { path = "../net" }
+aeris-text = { path = "../text" }
+aeris-raster = { path = "../raster" }
+aeris-layout = { path = "../layout" }
+aeris-encoding = { path = "../encoding" }
+
+[dev-dependencies]
+png = "=0.17.16"

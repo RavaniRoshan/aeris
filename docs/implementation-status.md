@@ -377,3 +377,8 @@ All section 8 gates. No license chosen (owner decision). No platform except Linu
 - `tools/test-package.sh` (acceptance `package`): builds, verifies checksums, installs into a temporary prefix, runs the installed headless renderer, JS shell and desktop smoke test, uninstalls, and checks that no files remain.
 - Not done: signing (keys are an owner decision), AppImage/deb/rpm, Windows/macOS packages (no machines), auto-update.
 
+### Embedding API (2026-12-09)
+- `aeris-embed` (pre-1.0, docs/embedding.md): `Engine` (system fonts, renderer executable), `View` (`load_html`, `navigate`, `click`, `key`, `frame`, `render` to RGBA), and `run_renderer_if_requested` for the reuse-own-executable renderer model. Each view has one sandboxed renderer. Navigation and subresources follow the loopback-only `aeris-net` policy.
+- Evidence: acceptance `embed` runs the example. It loads a page with a script, clicks the button and checks that the console shows "clicked" and the re-rendered pixels changed (1029 in the recorded run).
+- Known rendering differences seen there: button content is not vertically centered; named element access on `window` (`window.b` for `id=b`) is not implemented.
+

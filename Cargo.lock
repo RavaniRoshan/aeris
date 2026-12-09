@@ -60,6 +60,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "aeris-embed"
+version = "0.0.1"
+dependencies = [
+ "aeris-content",
+ "aeris-encoding",
+ "aeris-ipc",
+ "aeris-layout",
+ "aeris-net",
+ "aeris-raster",
+ "aeris-text",
+ "png",
+]
+
+[[package]]
 name = "aeris-encoding"
 version = "0.0.1"
 
