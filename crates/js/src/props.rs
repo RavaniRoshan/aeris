@@ -206,39 +206,10 @@ impl Vm {
         if desc.is_empty() {
             return true;
         }
-        if cur.configurable == Some(false) {
-            if desc.configurable == Some(true) {
-                return false;
-            }
-            if desc.enumerable.is_some() && desc.enumerable != cur.enumerable {
-                return false;
-            }
-            let generic = !desc.is_accessor() && !desc.is_data();
-            if !generic && desc.is_accessor() != cur.is_accessor() {
-                return false;
-            }
-            if cur.is_accessor() {
-                if let Some(g) = &desc.get {
-                    if !same_value(g, cur.get.as_ref().unwrap()) {
-                        return false;
-                    }
-                }
-                if let Some(s) = &desc.set {
-                    if !same_value(s, cur.set.as_ref().unwrap()) {
-                        return false;
-                    }
-                }
-            } else if cur.writable == Some(false) {
-                if desc.writable == Some(true) {
-                    return false;
-                }
-                if let Some(v) = &desc.value {
-                    if !same_value(v, cur.value.as_ref().unwrap()) {
-                        return false;
-                    }
-                }
-            }
+        if !descriptor_compatible(true, &desc, Some(&cur)) {
+            return false;
         }
+
         let mut new = cur.clone();
         if desc.is_accessor() && !cur.is_accessor() {
             new.value = None;
@@ -281,6 +252,9 @@ impl Vm {
         k: PKey,
         desc: PropDesc,
     ) -> Result<bool, Abrupt> {
+        if self.is_proxy(o) {
+            return self.proxy_define_own_property(o, k, desc);
+        }
         let extensible = self.heap.get(o).extensible;
         if let Kind::TypedArray(v) = self.heap.get(o).kind {
             if let Some(n) = crate::builtins_typed::canonical_numeric(&k) {
@@ -471,7 +445,7 @@ impl Vm {
             "set",
         ] {
             let k = key(name);
-            if !self.has_property(d, &k) {
+            if !self.x_has(d, &k)? {
                 continue;
             }
             let v = self.get(d, &k)?;
@@ -553,6 +527,9 @@ impl Vm {
     ) -> Result<Value, Abrupt> {
         let mut cur = Some(o);
         while let Some(c) = cur {
+            if self.is_proxy(c) {
+                return self.proxy_get(c, k, receiver);
+            }
             if let Some(d) = self.get_own_property(c, k) {
                 if d.is_accessor() {
                     let g = d.get.unwrap_or(Value::Undefined);
@@ -579,6 +556,9 @@ impl Vm {
         let mut cur = Some(o);
         let mut found = None;
         while let Some(c) = cur {
+            if self.is_proxy(c) {
+                return self.proxy_set(c, k, v, receiver);
+            }
             if let Some(d) = self.get_own_property(c, &k) {
                 found = Some(d);
                 break;
@@ -600,7 +580,7 @@ impl Vm {
         let Value::Obj(r) = receiver else {
             return Ok(false);
         };
-        match self.get_own_property(*r, &k) {
+        match self.x_get_own_property(*r, &k)? {
             Some(e) => {
                 if e.is_accessor() || e.writable == Some(false) {
                     return Ok(false);
@@ -620,17 +600,21 @@ impl Vm {
 
     /// SetIntegrityLevel (7.3.15).
     pub fn set_integrity_level(&mut self, o: ObjRef, frozen: bool) -> Result<bool, Abrupt> {
-        self.heap.get_mut(o).extensible = false;
-        for k in self.own_property_keys(o) {
-            let Some(cur) = self.get_own_property(o, &k) else {
-                continue;
-            };
+        if !self.x_prevent_extensions(o)? {
+            return Err(self.error("TypeError", "Cannot prevent extensions".into()));
+        }
+        for k in self.x_own_property_keys(o)? {
             let mut d = PropDesc {
                 configurable: Some(false),
                 ..Default::default()
             };
-            if frozen && !cur.is_accessor() {
-                d.writable = Some(false);
+            if frozen {
+                let Some(cur) = self.x_get_own_property(o, &k)? else {
+                    continue;
+                };
+                if !cur.is_accessor() {
+                    d.writable = Some(false);
+                }
             }
             if !self.define_own_property(o, k.clone(), d)? {
                 let m = format!("Cannot redefine property: {}", k.display());
@@ -641,20 +625,70 @@ impl Vm {
     }
 
     /// TestIntegrityLevel (7.3.16).
-    pub fn test_integrity_level(&self, o: ObjRef, frozen: bool) -> bool {
-        if self.heap.get(o).extensible {
+    pub fn test_integrity_level(&mut self, o: ObjRef, frozen: bool) -> Result<bool, Abrupt> {
+        if self.x_is_extensible(o)? {
+            return Ok(false);
+        }
+        for k in self.x_own_property_keys(o)? {
+            if let Some(d) = self.x_get_own_property(o, &k)? {
+                if d.configurable == Some(true)
+                    || (frozen && d.is_data() && d.writable == Some(true))
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+}
+
+/// IsCompatiblePropertyDescriptor (10.1.6.2): the validation half of
+/// ValidateAndApplyPropertyDescriptor with no object to apply to.
+pub fn descriptor_compatible(
+    extensible: bool,
+    desc: &PropDesc,
+    current: Option<&PropDesc>,
+) -> bool {
+    let Some(cur) = current else {
+        return extensible;
+    };
+    if desc.is_empty() {
+        return true;
+    }
+    if cur.configurable == Some(false) {
+        if desc.configurable == Some(true) {
             return false;
         }
-        self.own_property_keys(o)
-            .iter()
-            .all(|k| match self.get_own_property(o, k) {
-                None => true,
-                Some(d) => {
-                    d.configurable != Some(true)
-                        && !(frozen && d.is_data() && d.writable == Some(true))
+        if desc.enumerable.is_some() && desc.enumerable != cur.enumerable {
+            return false;
+        }
+        let generic = !desc.is_accessor() && !desc.is_data();
+        if !generic && desc.is_accessor() != cur.is_accessor() {
+            return false;
+        }
+        if cur.is_accessor() {
+            if let Some(g) = &desc.get {
+                if !same_value(g, cur.get.as_ref().unwrap_or(&Value::Undefined)) {
+                    return false;
                 }
-            })
+            }
+            if let Some(s) = &desc.set {
+                if !same_value(s, cur.set.as_ref().unwrap_or(&Value::Undefined)) {
+                    return false;
+                }
+            }
+        } else if cur.writable == Some(false) {
+            if desc.writable == Some(true) {
+                return false;
+            }
+            if let Some(v) = &desc.value {
+                if !same_value(v, cur.value.as_ref().unwrap_or(&Value::Undefined)) {
+                    return false;
+                }
+            }
+        }
     }
+    true
 }
 
 fn compatible_with_immutable(desc: &PropDesc, cur: &PropDesc) -> bool {

@@ -650,3 +650,13 @@ fn typed_arrays_buffers_dataview() {
         "RangeError"
     );
 }
+
+#[test]
+fn proxy_traps_and_invariants() {
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/proxy.js"))
+        .unwrap();
+    let expected =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/proxy.out"))
+            .unwrap();
+    assert_eq!(run(&src), expected.trim_end());
+}

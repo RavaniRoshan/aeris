@@ -68,13 +68,13 @@ fn get_i(vm: &mut Vm, o: ObjRef, i: f64) -> Result<Value, Abrupt> {
     vm.get(&Value::Obj(o), &ikey(i))
 }
 
-fn has_i(vm: &mut Vm, o: ObjRef, i: f64) -> bool {
+fn has_i(vm: &mut Vm, o: ObjRef, i: f64) -> Result<bool, Abrupt> {
     if let Kind::Array(items) = &vm.heap.get(o).kind {
         if i < items.len() as f64 && !matches!(items[i as usize], Value::Empty) {
-            return true;
+            return Ok(true);
         }
     }
-    vm.has_property(&Value::Obj(o), &ikey(i))
+    vm.x_has_property(o, &ikey(i))
 }
 
 fn set_i(vm: &mut Vm, o: ObjRef, i: f64, v: Value) -> Result<(), Abrupt> {
@@ -98,14 +98,15 @@ fn create_i(vm: &mut Vm, o: ObjRef, i: f64, v: Value) -> Result<(), Abrupt> {
 
 /// DeletePropertyOrThrow (7.3.10).
 fn delete_i(vm: &mut Vm, o: ObjRef, i: f64) -> Result<(), Abrupt> {
-    if !vm.delete(o, &ikey(i)) {
+    if !vm.x_delete(o, &ikey(i))? {
         return Err(type_error(vm, format!("Cannot delete property '{i}'")));
     }
     Ok(())
 }
 
-pub fn is_array(vm: &Vm, v: &Value) -> bool {
-    matches!(v, Value::Obj(o) if matches!(vm.heap.get(*o).kind, Kind::Array(_)))
+/// IsArray (7.2.2), seeing through proxies.
+pub fn is_array(vm: &mut Vm, v: &Value) -> Result<bool, Abrupt> {
+    vm.x_is_array(v)
 }
 
 /// ArrayCreate (10.4.2.2).
@@ -124,7 +125,7 @@ pub fn array_create(vm: &mut Vm, len: f64) -> Result<ObjRef, Abrupt> {
 
 /// ArraySpeciesCreate (10.4.2.3).
 fn species_create(vm: &mut Vm, o: ObjRef, len: f64) -> Result<ObjRef, Abrupt> {
-    if !is_array(vm, &Value::Obj(o)) {
+    if !is_array(vm, &Value::Obj(o))? {
         return array_create(vm, len);
     }
     let mut c = vm.get(&Value::Obj(o), &key("constructor"))?;
@@ -219,7 +220,7 @@ fn visit(
         while k < len {
             let idx = if reverse { len - 1.0 - k } else { k };
             k += 1.0;
-            if skip_holes && !has_i(vm, o, idx) {
+            if skip_holes && !has_i(vm, o, idx)? {
                 continue;
             }
             let v = get_i(vm, o, idx)?;
@@ -306,7 +307,7 @@ fn sort_indexed(
     let mut items = vec![];
     let mut k = 0.0;
     while k < len {
-        if !skip_holes || has_i(vm, o, k) {
+        if !skip_holes || has_i(vm, o, k)? {
             let v = get_i(vm, o, k)?;
             vm.temp_roots.push(v.clone());
             items.push(v);
@@ -336,14 +337,14 @@ fn flatten(
     let mut target_index = start;
     let mut si = 0.0;
     while si < source_len {
-        if has_i(vm, source, si) {
+        if has_i(vm, source, si)? {
             let mut e = get_i(vm, source, si)?;
             if let Some((f, t)) = mapper {
                 e = vm.call(f, t.clone(), &[e, Value::Num(si), Value::Obj(source)])?;
             }
             vm.temp_roots.push(e.clone());
             match &e {
-                Value::Obj(eo) if depth > 0.0 && is_array(vm, &e) => {
+                Value::Obj(eo) if depth > 0.0 && is_array(vm, &e)? => {
                     let el = length_of(vm, *eo)?;
                     target_index = flatten(
                         vm,
@@ -380,7 +381,7 @@ fn is_concat_spreadable(vm: &mut Vm, v: &Value) -> Result<bool, Abrupt> {
     if !matches!(s, Value::Undefined) {
         return Ok(vm.truthy(&s));
     }
-    Ok(is_array(vm, v))
+    is_array(vm, v)
 }
 
 fn create_array_iterator(vm: &mut Vm, t: &Value, mode: u8) -> Result<Value, Abrupt> {
@@ -448,7 +449,7 @@ pub fn install(vm: &mut Vm) {
                         }
                         let mut k = 0.0;
                         while k < len {
-                            if has_i(vm, eo, k) {
+                            if has_i(vm, eo, k)? {
                                 let v = get_i(vm, eo, k)?;
                                 create_i(vm, arr, n, v)?;
                             }
@@ -489,7 +490,7 @@ pub fn install(vm: &mut Vm) {
                     1.0
                 };
                 while count > 0.0 {
-                    if has_i(vm, o, from) {
+                    if has_i(vm, o, from)? {
                         let v = get_i(vm, o, from)?;
                         set_i(vm, o, to, v)?;
                     } else {
@@ -810,7 +811,7 @@ pub fn install(vm: &mut Vm) {
                 let mut k = if n >= 0.0 { n } else { (len + n).max(0.0) };
                 let x = arg(a, 0);
                 while k < len {
-                    if has_i(vm, o, k) {
+                    if has_i(vm, o, k)? {
                         let v = get_i(vm, o, k)?;
                         if strict_equals(&v, &x) {
                             return Ok(Value::Num(k));
@@ -845,7 +846,7 @@ pub fn install(vm: &mut Vm) {
                 let mut k = if n >= 0.0 { n.min(len - 1.0) } else { len + n };
                 let x = arg(a, 0);
                 while k >= 0.0 {
-                    if has_i(vm, o, k) {
+                    if has_i(vm, o, k)? {
                         let v = get_i(vm, o, k)?;
                         if strict_equals(&v, &x) {
                             return Ok(Value::Num(k));
@@ -984,7 +985,7 @@ pub fn install(vm: &mut Vm) {
                     }
                     let i = at(k);
                     k += 1.0;
-                    if has_i(vm, o, i) {
+                    if has_i(vm, o, i)? {
                         break get_i(vm, o, i)?;
                     }
                 }
@@ -994,7 +995,7 @@ pub fn install(vm: &mut Vm) {
             while k < len {
                 let i = at(k);
                 k += 1.0;
-                if has_i(vm, o, i) {
+                if has_i(vm, o, i)? {
                     let v = get_i(vm, o, i)?;
                     acc = vm.call(
                         &cb,
@@ -1021,14 +1022,14 @@ pub fn install(vm: &mut Vm) {
                 let mut lower = 0.0;
                 while lower != middle {
                     let upper = len - lower - 1.0;
-                    let le = has_i(vm, o, lower);
+                    let le = has_i(vm, o, lower)?;
                     let lv = if le {
                         get_i(vm, o, lower)?
                     } else {
                         Value::Undefined
                     };
                     vm.temp_roots.push(lv.clone());
-                    let ue = has_i(vm, o, upper);
+                    let ue = has_i(vm, o, upper)?;
                     let uv = if ue {
                         get_i(vm, o, upper)?
                     } else {
@@ -1097,7 +1098,7 @@ pub fn install(vm: &mut Vm) {
                     while k > 0.0 {
                         let from = k - 1.0;
                         let to = k + n - 1.0;
-                        if has_i(vm, o, from) {
+                        if has_i(vm, o, from)? {
                             let v = get_i(vm, o, from)?;
                             set_i(vm, o, to, v)?;
                         } else {
@@ -1130,7 +1131,7 @@ pub fn install(vm: &mut Vm) {
                 vm.temp_roots.push(Value::Obj(arr));
                 let mut n = 0.0;
                 while k < fin {
-                    if has_i(vm, o, k) {
+                    if has_i(vm, o, k)? {
                         let v = get_i(vm, o, k)?;
                         create_i(vm, arr, n, v)?;
                     }
@@ -1198,7 +1199,7 @@ pub fn install(vm: &mut Vm) {
                 vm.temp_roots.push(Value::Obj(arr));
                 let mut k = 0.0;
                 while k < dc {
-                    if has_i(vm, o, start + k) {
+                    if has_i(vm, o, start + k)? {
                         let v = get_i(vm, o, start + k)?;
                         create_i(vm, arr, k, v)?;
                     }
@@ -1209,7 +1210,7 @@ pub fn install(vm: &mut Vm) {
                     let mut k = start;
                     while k < len - dc {
                         let (from, to) = (k + dc, k + ic);
-                        if has_i(vm, o, from) {
+                        if has_i(vm, o, from)? {
                             let v = get_i(vm, o, from)?;
                             set_i(vm, o, to, v)?;
                         } else {
@@ -1226,7 +1227,7 @@ pub fn install(vm: &mut Vm) {
                     let mut k = len - dc;
                     while k > start {
                         let (from, to) = (k + dc - 1.0, k + ic - 1.0);
-                        if has_i(vm, o, from) {
+                        if has_i(vm, o, from)? {
                             let v = get_i(vm, o, from)?;
                             set_i(vm, o, to, v)?;
                         } else {
@@ -1419,7 +1420,7 @@ fn move_range(vm: &mut Vm, o: ObjRef, from: f64, len: f64, delta: f64) -> Result
     let mut k = from;
     while k < len {
         let to = k + delta;
-        if has_i(vm, o, k) {
+        if has_i(vm, o, k)? {
             let v = get_i(vm, o, k)?;
             set_i(vm, o, to, v)?;
         } else {
@@ -1460,7 +1461,7 @@ fn install_statics(vm: &mut Vm, ac: ObjRef) {
     vm.define_native(
         ac,
         "isArray",
-        |vm, _, a| Ok(Value::Bool(is_array(vm, &arg(a, 0)))),
+        |vm, _, a| Ok(Value::Bool(is_array(vm, &arg(a, 0))?)),
         1,
     );
     vm.define_native(

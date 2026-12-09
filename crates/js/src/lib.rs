@@ -12,6 +12,7 @@ mod builtins_function;
 mod builtins_gen;
 mod builtins_json;
 pub mod builtins_promise;
+pub mod builtins_proxy;
 pub mod builtins_regexp;
 pub mod builtins_typed;
 pub mod compiler;

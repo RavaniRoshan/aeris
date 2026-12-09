@@ -377,6 +377,14 @@ pub enum Kind {
         unicode: bool,
         done: bool,
     },
+    /// Proxy exotic object (10.5): target/handler are None once revoked; `call`/`ctor` record
+    /// whether the target was callable/a constructor at creation.
+    Proxy {
+        target: Option<ObjRef>,
+        handler: Option<ObjRef>,
+        call: bool,
+        ctor: bool,
+    },
     /// Host (embedder) object, e.g. a DOM wrapper. `slots` are traced by the GC.
     Host {
         tag: u32,
@@ -607,7 +615,7 @@ pub struct Vm {
     pub host: Option<Box<dyn std::any::Any>>,
     pub limits: Limits,
     steps: u64,
-    native_depth: usize,
+    pub(crate) native_depth: usize,
     gc_threshold: usize,
     pub output: Vec<String>,
     pub rng: u64,
@@ -854,6 +862,7 @@ impl Vm {
         crate::builtins_date::install(&mut vm);
         crate::builtins_function::install(&mut vm);
         crate::builtins_typed::install(&mut vm);
+        crate::builtins_proxy::install(&mut vm);
         vm
     }
 
@@ -878,14 +887,15 @@ impl Vm {
     pub fn native(&mut self, name: &'static str, f: NativeFn, arity: u32, ctor: bool) -> ObjRef {
         let p = self.intr.function_proto;
         let o = self.alloc(Some(p), Kind::Native { f, ctor, name });
-        self.heap
-            .get_mut(o)
-            .props
-            .set(key("name"), js(name), CONFIGURABLE);
+        // Built-in functions define `length` before `name` (ECMA-262 10.3.4 CreateBuiltinFunction).
         self.heap
             .get_mut(o)
             .props
             .set(key("length"), Value::Num(arity as f64), CONFIGURABLE);
+        self.heap
+            .get_mut(o)
+            .props
+            .set(key("name"), js(name), CONFIGURABLE);
         o
     }
     pub fn define_native(
@@ -1137,6 +1147,12 @@ impl Vm {
                         push_val(value, &mut work);
                     }
                     Kind::ForIn { obj, .. } => push_val(obj, &mut work),
+                    Kind::Proxy {
+                        target, handler, ..
+                    } => {
+                        work.extend(*target);
+                        work.extend(*handler);
+                    }
                     Kind::Arguments { env, .. } => work.push(*env),
                     Kind::RegExpIter { rx, .. } => push_val(rx, &mut work),
                     Kind::TypedArray(v) => work.push(v.buffer),
@@ -1297,7 +1313,7 @@ impl Vm {
     }
 
     pub fn is_callable(&self, v: &Value) -> bool {
-        matches!(v, Value::Obj(o) if matches!(self.heap.get(*o).kind, Kind::Closure(_) | Kind::Native { .. } | Kind::NativeClosure { .. } | Kind::Bound { .. }))
+        matches!(v, Value::Obj(o) if matches!(self.heap.get(*o).kind, Kind::Closure(_) | Kind::Native { .. } | Kind::NativeClosure { .. } | Kind::Bound { .. } | Kind::Proxy { call: true, .. }))
     }
 
     /// ToPrimitive (7.1.1) including @@toPrimitive. `hint_string`: Some(true) string,
@@ -1585,6 +1601,9 @@ impl Vm {
             _ => self.proto_of_primitive(v),
         };
         while let Some(o) = cur {
+            if self.is_proxy(o) {
+                return self.proxy_get(o, k, v);
+            }
             // Integer-indexed exotic objects answer numeric keys without the prototype chain.
             if matches!(self.heap.get(o).kind, Kind::TypedArray(_))
                 && crate::builtins_typed::canonical_numeric(k).is_some()
@@ -1688,6 +1707,10 @@ impl Vm {
             _ => {
                 let mut cur = self.proto_of_primitive(target);
                 while let Some(c) = cur {
+                    if self.is_proxy(c) {
+                        return self.proxy_set(c, k, val, target);
+                    }
+
                     if let Some(f) = self.heap.get(c).props.flags(&k) {
                         if f & ACCESSOR != 0 {
                             let setter = self.accessor_part(c, &k, false);
@@ -1716,6 +1739,10 @@ impl Vm {
         // Non-writable or accessor properties on the chain.
         let mut cur = Some(o);
         while let Some(c) = cur {
+            if self.is_proxy(c) {
+                return self.proxy_set(c, k, val, target);
+            }
+
             if let Some(f) = self.own_flags(c, &k) {
                 if f & ACCESSOR != 0 {
                     let setter = self.accessor_part(c, &k, false);
@@ -1968,12 +1995,12 @@ impl Vm {
                 "Function has non-object prototype in instanceof check"
             )
         };
-        let mut cur = self.heap.get(*o).proto;
+        let mut cur = self.x_get_prototype_of(*o)?;
         while let Some(c) = cur {
             if c == p {
                 return Ok(true);
             }
-            cur = self.heap.get(c).proto;
+            cur = self.x_get_prototype_of(c)?;
         }
         Ok(false)
     }
@@ -2076,15 +2103,9 @@ impl Vm {
                         "Cannot use 'in' operator to search for a key in a non-object"
                     )
                 };
+                let o = *o;
                 let k = self.to_key(a)?;
-                let mut cur = Some(*o);
-                while let Some(c) = cur {
-                    if self.has_own(c, &k) {
-                        return Ok(Value::Bool(true));
-                    }
-                    cur = self.heap.get(c).proto;
-                }
-                Value::Bool(false)
+                Value::Bool(self.x_has_property(o, &k)?)
             }
         })
     }
@@ -2146,6 +2167,7 @@ impl Vm {
                 all.extend_from_slice(args);
                 self.call_inner(&Value::Obj(t), bt, &all, construct, desc)
             }
+            Kind::Proxy { call: true, .. } => self.proxy_call(fo, this, args),
             Kind::Closure(_) => {
                 let depth = self.frames.len();
                 let nt = construct.map(|_| f.clone()).unwrap_or(Value::Undefined);
@@ -2170,6 +2192,7 @@ impl Vm {
                 Kind::Closure(c) => c.code.constructable,
                 Kind::Native { ctor, .. } => *ctor,
                 Kind::Bound { target, .. } => self.is_constructor(&Value::Obj(*target)),
+                Kind::Proxy { ctor, .. } => *ctor,
                 _ => false,
             },
             _ => false,
@@ -2218,6 +2241,7 @@ impl Vm {
                 };
                 self.construct_with(&Value::Obj(target), &all, nt, desc)
             }
+            Kind::Proxy { .. } => self.proxy_construct(fo, args, nt.clone()),
             Kind::Closure(c) => {
                 let derived = c.code.derived;
                 let (this, obj) = if derived {
@@ -2719,16 +2743,8 @@ impl Vm {
                         continue;
                     }
                     let name = PKey::S(kk);
-                    let mut cur = Some(self.global);
-                    let mut exists = false;
-                    while let Some(c) = cur {
-                        if self.has_own(c, &name) {
-                            exists = true;
-                            break;
-                        }
-                        cur = self.heap.get(c).proto;
-                    }
-                    if !exists {
+                    let g = self.global;
+                    if !self.x_has_property(g, &name)? {
                         throw!(self, ReferenceError, "{} is not defined", name.display());
                     }
                     let g = Value::Obj(self.global);
@@ -2780,7 +2796,7 @@ impl Vm {
                         continue;
                     }
                     let name = PKey::S(kk);
-                    if frame!().code.strict && !self.has_property(&Value::Obj(self.global), &name) {
+                    if frame!().code.strict && !self.x_has(&Value::Obj(self.global), &name)? {
                         throw!(self, ReferenceError, "{} is not defined", name.display());
                     }
                     let g = Value::Obj(self.global);
@@ -2845,7 +2861,7 @@ impl Vm {
                             None => {
                                 let g = Value::Obj(self.global);
                                 let name = PKey::S(kk.clone());
-                                if !self.has_property(&g, &name) {
+                                if !self.x_has(&g, &name)? {
                                     if typeof_ {
                                         self.stack.push(js("undefined"));
                                         continue;
@@ -2900,7 +2916,7 @@ impl Vm {
                     let g = Value::Obj(self.global);
                     let name = PKey::S(kk);
                     if strict {
-                        if !self.has_property(&g, &name) {
+                        if !self.x_has(&g, &name)? {
                             throw!(self, ReferenceError, "{} is not defined", name.display());
                         }
                         self.set_strict(&g, name, v)?;
@@ -3064,7 +3080,7 @@ impl Vm {
                     let name = PKey::S(frame!().code.code.consts[k as usize].clone());
                     let o = self.pop();
                     let r = match o {
-                        Value::Obj(o) => self.delete(o, &name),
+                        Value::Obj(o) => self.x_delete(o, &name)?,
                         Value::Undefined | Value::Null => throw!(
                             self,
                             TypeError,
@@ -3090,7 +3106,7 @@ impl Vm {
                     let o = self.pop();
                     let k = self.to_key(&k)?;
                     let r = match o {
-                        Value::Obj(o) => self.delete(o, &k),
+                        Value::Obj(o) => self.x_delete(o, &k)?,
                         Value::Undefined | Value::Null => throw!(
                             self,
                             TypeError,
@@ -3439,7 +3455,10 @@ impl Vm {
                         (Value::Undefined, vec![])
                     } else {
                         let o = self.to_object(&v)?;
-                        (Value::Obj(o), self.for_in_keys(o))
+                        self.temp_roots.push(Value::Obj(o));
+                        let keys = self.for_in_keys(o);
+                        self.temp_roots.pop();
+                        (Value::Obj(o), keys?)
                     };
                     let st = self.alloc(None, Kind::ForIn { obj, keys, pos: 0 });
                     *self.stack.last_mut().unwrap() = Value::Obj(st);
@@ -3465,7 +3484,7 @@ impl Vm {
                             break;
                         };
                         // Properties deleted before being visited are skipped.
-                        if self.has_property(&obj, &PKey::S(k.clone())) {
+                        if self.x_has(&obj, &PKey::S(k.clone()))? {
                             self.stack.push(Value::Str(k));
                             break;
                         }
@@ -4592,26 +4611,28 @@ impl Vm {
     }
 
     /// Enumerable string keys of `o` and its prototypes, shadowed keys excluded.
-    fn for_in_keys(&self, o: ObjRef) -> Vec<Key> {
+    fn for_in_keys(&mut self, o: ObjRef) -> Result<Vec<Key>, Abrupt> {
         let mut seen: std::collections::HashSet<Key> = std::collections::HashSet::new();
         let mut out = vec![];
         let mut cur = Some(o);
         while let Some(c) = cur {
-            for k in self.own_property_keys(c) {
+            for k in self.x_own_property_keys(c)? {
                 let PKey::S(s) = &k else { continue };
-                if !seen.insert(s.clone()) {
+                if seen.contains(s) {
                     continue;
                 }
-                if self
-                    .get_own_property(c, &k)
-                    .is_some_and(|d| d.enumerable == Some(true))
-                {
+                let d = self.x_get_own_property(c, &k)?;
+                if d.is_none() {
+                    continue;
+                }
+                seen.insert(s.clone());
+                if d.is_some_and(|d| d.enumerable == Some(true)) {
                     out.push(s.clone());
                 }
             }
-            cur = self.heap.get(c).proto;
+            cur = self.x_get_prototype_of(c)?;
         }
-        out
+        Ok(out)
     }
 
     /// CopyDataProperties (7.3.25).
@@ -4627,12 +4648,12 @@ impl Vm {
         let from = self.to_object(src)?;
         self.temp_roots.push(Value::Obj(from));
         let r = (|| {
-            for k in self.own_property_keys(from) {
+            for k in self.x_own_property_keys(from)? {
                 if excl.contains(&k) {
                     continue;
                 }
                 if self
-                    .get_own_property(from, &k)
+                    .x_get_own_property(from, &k)?
                     .is_some_and(|d| d.enumerable == Some(true))
                 {
                     let v = self.get(&Value::Obj(from), &k)?;

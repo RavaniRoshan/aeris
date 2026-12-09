@@ -33,7 +33,7 @@ This is a local, offline prototype. It is **not** a browser for real websites an
 |---|---|---|---|
 | html5lib-tests tokenizer (all 14 files, every initial state) | c5495c5 (2026-11-05) | **7042 pass, 0 fail**, 4 not representable (inputs containing lone surrogates cannot be a Rust `&str`), 7046 total | tests/expectations/html5lib-tokenizer.txt |
 | WPT html/syntax/parsing tree-construction `.dat` (62 files, document + fragment + scripting-on cases) | 36adfd3 (2026-12-08) | **1967 pass, 0 fail, 6 unsupported** (all 6 require script execution during parsing, `scripted_*.dat`), 1973 total | tests/expectations/wpt-tree-construction.txt |
-| Test262 (all of test/, strict + sloppy variants per INTERPRETING.md, `tools/test262-runner`, fetched by `tools/fetch-test262.sh`) | 2e72a64 (2026-12-08) | **60729 pass, 21576 fail, 20686 unsupported, 19 timeout, 0 crash** of 103010 runs (53837 files; async tests now run both variants). Unsupported = engine reported an unimplemented feature (top: for-in/of, RegExp, classes, async tests, destructuring, generators, BigInt) or module/async test | tests/expectations/test262-pass.txt (passing runs; regressions fail the run), `logs/test262-summary-13.txt` |
+| Test262 (all of test/, strict + sloppy variants per INTERPRETING.md, `tools/test262-runner`, fetched by `tools/fetch-test262.sh`) | 2e72a64 (2026-12-08) | **61768 pass, 20536 fail, 20686 unsupported, 20 timeout, 0 crash** of 103010 runs (53837 files). Unsupported = the engine reported an unimplemented feature (top: async generators, modules, RegExp `\p{}`, for-await, cross-realm) | tests/expectations/test262-pass.txt (passing runs; regressions fail the run), `logs/test262-summary-14.txt` |
 | WPT (other directories) | not pinned | not run | - |
 
 Parse-error reporting is not implemented, so the suites' error lists are not compared. Test262 shows the JS engine passes about 59% of runs; this is the measured starting point, not a compatibility claim. Bug found by the first Test262 run: hoisted top-level functions in strict scripts were created via strict assignment and threw ReferenceError (fixed; +4773 passing runs).
@@ -53,13 +53,13 @@ Parse-error reporting is not implemented, so the suites' error lists are not com
 
 **aeris-raster** (`crates/raster`): tiny-skia CPU raster of rects and glyph outlines, PNG output, size limits (16384 px per side, 64 Mpx).
 
-**aeris-js** (`crates/js`, shell `apps/aeris-js`): independent ECMAScript engine, not connected to the browser (M5). No third-party JS engine.
+**aeris-js** (`crates/js`, shell `apps/aeris-js`): independent ECMAScript engine, not connected to the browser (M5). No third-party JS engine. The bullets below describe the first M3 slice; the dated "JS ... update" sections at the end of this document supersede them.
 - Lexer: identifiers (Unicode letters, no escapes), decimal/hex/octal/binary numbers with separators, strings with all escapes (UTF-16, lone surrogates preserved), templates, comments, ASI line tracking.
 - Parser: var/let/const, functions (declarations, expressions, arrows, defaults), if/while/do-while/for(;;), switch, break/continue (unlabeled), return, throw, try/catch/finally (optional catch binding), object literals (shorthand, methods, computed keys), arrays with holes, templates, all binary/logical/assignment operators including `**`, `??`, logical assignment; early errors: redeclaration, const without initializer, break/continue/return placement, invalid assignment targets, `??` mixing; nesting depth limit 256.
 - Compiler: stack bytecode; static resolution of bindings to (env depth, slot); TDZ; per-iteration `for (let ...)` environments; inline `finally` on break/continue/return.
 - VM: interpreter loop without native recursion for JS->JS calls; precise non-moving mark/sweep GC with generational handles, safepoints at instruction boundaries; limits: step budget, heap object cap (uncatchable termination), call depth 2000 (RangeError), string length 2^28 (RangeError).
 - Builtins: Object (keys, values, entries, assign, create(proto), getPrototypeOf, setPrototypeOf; prototype hasOwnProperty/isPrototypeOf/toString/valueOf), Function.prototype call/apply/bind/toString, Error + Type/Range/Reference/SyntaxError, Array (isArray, of; push pop shift unshift slice splice concat join toString reverse indexOf lastIndexOf includes fill forEach map filter some every find findIndex reduce sort(stable)), String (fromCharCode; charAt charCodeAt codePointAt indexOf lastIndexOf includes startsWith endsWith slice substring toUpperCase toLowerCase trim trimStart trimEnd split(string) concat repeat padStart padEnd at replace/replaceAll(string patterns, function replacers)), Number (constants, isInteger, isSafeInteger, isFinite, isNaN; toString(radix), toFixed exact), Boolean, Math (all common functions, random = xorshift64*), JSON.stringify (indent, toJSON, cycle detection) and JSON.parse, parseInt, parseFloat, isNaN, isFinite, globalThis, console.log/info/warn/error/debug, gcStats (test hook).
-- Explicitly unsupported (SyntaxError-free `unsupported` outcome or TypeError with "unsupported:"): classes, generators, async/await, modules, destructuring, spread/rest, regular expressions, labels, for-in/for-of, optional chaining, tagged templates, getters/setters, `arguments`, `with`, BigInt, Symbol, Map/Set/WeakMap/WeakRef/FinalizationRegistry, Proxy/Reflect, typed arrays, Date, Intl, Promise and the job queue, `eval`/Function constructor, primitive wrapper objects, property descriptors API, Object.freeze, sparse arrays beyond 2^24, legacy octal, Annex B block-function hoisting, strict-mode-only restrictions beyond `this`/global assignment.
+- Explicitly unsupported now (CompileError::Unsupported or TypeError/SyntaxError with "unsupported:"): modules, async generators and `for await`, optional chaining, tagged templates, `with`, BigInt (and BigInt64Array/DataView BigInt accessors), Iterator helpers, SharedArrayBuffer/Atomics, Intl, Temporal, legacy octal literals, Annex B labelled function declarations and `for (var x = 1 in o)`, RegExp `\p{..}`/`v` flag/modifiers/RegExp.escape, cross-realm objects, sparse arrays beyond 2^24.
 - Known deviations: Number.prototype.toString(radix) fraction digits approximate; error objects have no stack; console.log formatting approximates Node/Chrome inspection; function `name` inference for anonymous functions not done.
 - Local micro-benchmarks (release, this machine only, not compared with other engines): fib(25) 0.10 s; 300k-object allocation loop 0.61 s (`logs/m3-bench-local.log`).
 - GC verification: stress mode plus mutation runs (removing closure-env marking or temp roots makes tests fail with stale-reference panics) in `logs/m3b-gc-mutation.log`.
@@ -98,12 +98,12 @@ Parse-error reporting is not implemented, so the suites' error lists are not com
 ## Checks
 | Check | Result | Log |
 |---|---|---|
-| `cargo test --workspace` | 76/76 pass | logs/acceptance-*/tests.log |
+| `cargo test --workspace` | 123/123 pass (2026-12-09) | logs/acceptance-*/tests.log |
 | `cargo clippy --workspace --all-targets -D warnings` | pass | logs/m2-clippy.log |
 | `tools/check-deps.sh` (ADR 0001 denylist) | clean | console |
 | render fixture | 800x600 PNG | logs/m2-render.log |
 | desktop smoke (X11/WSLg) | PASS, 480000/480000 pixels | logs/m0-desktop-smoke.log |
-| full acceptance `tools/acceptance.sh` | 6/6 PASS (an earlier run failed clippy and is kept) | logs/acceptance-*/ |
+| full acceptance `tools/acceptance.sh` | 9/9 PASS (2026-12-09; earlier failing runs are kept) | logs/acceptance-latest.txt, logs/acceptance-*/ |
 | cargo audit/deny, fuzzing, Miri, CI, sandbox tests | **not run** (tools not installed / network) | - |
 
 ## Security notes
@@ -147,3 +147,12 @@ All section 8 gates. No license chosen (owner decision). No platform except Linu
 - Function, GeneratorFunction and AsyncFunction constructors (parameters and body validated separately); %AsyncFunction.prototype%. Function.prototype.apply accepts array-likes.
 - ArrayBuffer (resizable, slice, transfer/transferToFixedLength, detached, isView, species), TypedArrays for Int8/Uint8/Uint8Clamped/Int16/Uint16/Int32/Uint32/Float16/Float32/Float64 (integer-indexed exotic get/set/has/define/delete/ownKeys, length-tracking views, all %TypedArray% methods, from/of, species), DataView (all non-BigInt accessors incl. Float16), Math.f16round. Buffer allocations are fallible (RangeError instead of process abort) and capped at 1 GiB per buffer. Not implemented: BigInt64Array/BigUint64Array and DataView BigInt accessors (need BigInt), SharedArrayBuffer and Atomics.
 - Test262 host: `$262.detachArrayBuffer`.
+
+### JS Proxy slice (2026-12-09)
+- Proxy exotic objects (10.5) with every trap and its invariant checks, Proxy constructor (requires `new`, no `prototype`), Proxy.revocable; callable/constructor proxies; IsArray sees through proxies (revoked: TypeError).
+- Object internal methods are now dispatched through fallible `x_*` methods (`crates/js/src/builtins_proxy.rs`) from Object.*, Reflect.*, `in`, `delete`, for-in, instanceof, object spread/rest, Object.assign/keys/values/entries, JSON.stringify/parse, Array.prototype generic paths, global identifier resolution (a proxy on the global prototype chain sees `has`/`get`/`set`).
+- Object.assign now copies enumerable symbol keys and Object.values/entries check enumerability per key while reading (both were spec deviations).
+- Built-in functions define `length` before `name` (CreateBuiltinFunction order).
+- Proxy recursion (proxy-of-proxy without traps) is bounded by the native depth limit (RangeError).
+- Test262 built-ins/Proxy: 524 pass, 0 fail, 47 unsupported (37 cross-realm, 9 `with`, 1 module); whole suite +1039 passing runs. One staging DST timeout flips with machine load (passes alone in 10.7 s).
+

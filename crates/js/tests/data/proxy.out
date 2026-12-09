@@ -1,0 +1,16 @@
+1 42 true false
+10
+true undefined
+a
+{"a":1}
+get a|get b|has a|has z|set c|delete c|ownKeys|gopd a|get toJSON|ownKeys|gopd a|get a
+function 20 7
+true
+function 2 true
+call true
+invariant true
+true [object Array]
+inherited foo
+key x
+key y
+true true

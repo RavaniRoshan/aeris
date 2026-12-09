@@ -92,7 +92,7 @@ fn serialize_property(
         Value::Obj(o) if !vm.is_callable(&value) => {
             let o = *o;
             return rooted(vm, &[value.clone()], |vm| {
-                if is_array(vm, &value) {
+                if is_array(vm, &value)? {
                     serialize_array(vm, st, o, indent).map(Some)
                 } else {
                     serialize_object(vm, st, o, indent).map(Some)
@@ -146,20 +146,15 @@ fn join(
 }
 
 /// EnumerableOwnProperties(O, key) (7.3.23): own enumerable string keys in order.
-fn enumerable_keys(vm: &Vm, o: ObjRef) -> Vec<Key> {
-    vm.own_property_keys(o)
+fn enumerable_keys(vm: &mut Vm, o: ObjRef) -> Result<Vec<Key>, Abrupt> {
+    Ok(vm
+        .x_own_enumerable_keys(o)?
         .into_iter()
-        .filter_map(|k| match &k {
-            PKey::S(s)
-                if vm
-                    .get_own_property(o, &k)
-                    .is_some_and(|d| d.enumerable == Some(true)) =>
-            {
-                Some(s.clone())
-            }
-            _ => None,
+        .filter_map(|k| match k {
+            PKey::S(s) => Some(s),
+            PKey::Y(_) => None,
         })
-        .collect()
+        .collect())
 }
 
 fn serialize_object(
@@ -173,7 +168,7 @@ fn serialize_object(
     indent.extend_from_slice(&st.gap.clone());
     let keys = match &st.plist {
         Some(l) => l.clone(),
-        None => enumerable_keys(vm, o),
+        None => enumerable_keys(vm, o)?,
     };
     let mut parts = vec![];
     for k in keys {
@@ -249,7 +244,7 @@ fn stringify(vm: &mut Vm, _t: Value, a: &[Value]) -> Result<Value, Abrupt> {
     if let Value::Obj(r) = &replacer {
         if vm.is_callable(&replacer) {
             st.replacer = Some(replacer.clone());
-        } else if is_array(vm, &replacer) {
+        } else if is_array(vm, &replacer)? {
             let len = length_of(vm, *r)? as usize;
             let mut list: Vec<Key> = vec![];
             for i in 0..len {
@@ -320,16 +315,16 @@ fn internalize(
     if let Value::Obj(o) = &val {
         let o = *o;
         rooted(vm, std::slice::from_ref(&val), |vm| {
-            let keys: Vec<Key> = if is_array(vm, &val) {
+            let keys: Vec<Key> = if is_array(vm, &val)? {
                 let len = length_of(vm, o)? as usize;
                 (0..len).map(|i| crate::vm::jstr(&i.to_string())).collect()
             } else {
-                enumerable_keys(vm, o)
+                enumerable_keys(vm, o)?
             };
             for k in keys {
                 let ne = internalize(vm, o, k.clone(), reviver, depth + 1)?;
                 if matches!(ne, Value::Undefined) {
-                    vm.delete(o, &PKey::S(k));
+                    vm.x_delete(o, &PKey::S(k))?;
                 } else {
                     vm.define_own_property(o, PKey::S(k), PropDesc::data(ne, DEFAULT_FLAGS))?;
                 }

@@ -442,7 +442,9 @@ fn install_object_statics(vm: &mut Vm, _op: ObjRef) {
         "preventExtensions",
         |vm, _, a| {
             if let Value::Obj(o) = arg(a, 0) {
-                vm.heap.get_mut(o).extensible = false;
+                if !vm.x_prevent_extensions(o)? {
+                    return Err(vm.error("TypeError", "Cannot prevent extensions".into()));
+                }
             }
             Ok(arg(a, 0))
         },
@@ -452,10 +454,10 @@ fn install_object_statics(vm: &mut Vm, _op: ObjRef) {
         oc,
         "isFrozen",
         |vm, _, a| {
-            Ok(Value::Bool(
-                matches!(arg(a, 0), Value::Obj(o) if vm.test_integrity_level(o, true))
-                    || !matches!(arg(a, 0), Value::Obj(_)),
-            ))
+            Ok(Value::Bool(match arg(a, 0) {
+                Value::Obj(o) => vm.test_integrity_level(o, true)?,
+                _ => true,
+            }))
         },
         1,
     );
@@ -463,10 +465,10 @@ fn install_object_statics(vm: &mut Vm, _op: ObjRef) {
         oc,
         "isSealed",
         |vm, _, a| {
-            Ok(Value::Bool(
-                matches!(arg(a, 0), Value::Obj(o) if vm.test_integrity_level(o, false))
-                    || !matches!(arg(a, 0), Value::Obj(_)),
-            ))
+            Ok(Value::Bool(match arg(a, 0) {
+                Value::Obj(o) => vm.test_integrity_level(o, false)?,
+                _ => true,
+            }))
         },
         1,
     );
@@ -474,9 +476,10 @@ fn install_object_statics(vm: &mut Vm, _op: ObjRef) {
         oc,
         "isExtensible",
         |vm, _, a| {
-            Ok(Value::Bool(
-                matches!(arg(a, 0), Value::Obj(o) if vm.heap.get(o).extensible),
-            ))
+            Ok(Value::Bool(match arg(a, 0) {
+                Value::Obj(o) => vm.x_is_extensible(o)?,
+                _ => false,
+            }))
         },
         1,
     );
@@ -486,7 +489,7 @@ fn install_object_statics(vm: &mut Vm, _op: ObjRef) {
         |vm, _, a| {
             let o = vm.to_object(&arg(a, 0))?;
             let ks: Vec<Value> = vm
-                .own_property_keys(o)
+                .x_own_property_keys(o)?
                 .into_iter()
                 .filter(|k| k.as_str().is_some())
                 .map(|k| k.to_value())
@@ -501,7 +504,7 @@ fn install_object_statics(vm: &mut Vm, _op: ObjRef) {
         |vm, _, a| {
             let o = vm.to_object(&arg(a, 0))?;
             let ks: Vec<Value> = vm
-                .own_property_keys(o)
+                .x_own_property_keys(o)?
                 .into_iter()
                 .filter(|k| k.as_str().is_none())
                 .map(|k| k.to_value())
@@ -525,7 +528,7 @@ fn install_object_statics(vm: &mut Vm, _op: ObjRef) {
         |vm, _, a| {
             let o = vm.to_object(&arg(a, 0))?;
             let k = vm.to_key(&arg(a, 1))?;
-            Ok(Value::Bool(vm.has_own(o, &k)))
+            Ok(Value::Bool(vm.x_get_own_property(o, &k)?.is_some()))
         },
         2,
     );
@@ -537,19 +540,17 @@ fn install_object_statics(vm: &mut Vm, _op: ObjRef) {
             let o = vm.to_object(&arg(a, 0))?;
             let out = vm.new_object();
             vm.temp_roots.push(Value::Obj(out));
-            let gopd = vm
-                .get(&Value::Obj(vm.global), &key("Object"))
-                .and_then(|oc| vm.get(&oc, &key("getOwnPropertyDescriptor")));
+            vm.temp_roots.push(Value::Obj(o));
             let r = (|| {
-                let gopd = gopd?;
-                for k in vm.own_property_keys(o) {
-                    let d = vm.call(&gopd, Value::Undefined, &[Value::Obj(o), k.to_value()])?;
-                    if !matches!(d, Value::Undefined) {
+                for k in vm.x_own_property_keys(o)? {
+                    if let Some(d) = vm.x_get_own_property(o, &k)? {
+                        let d = vm.from_property_descriptor(&d);
                         vm.heap.get_mut(out).props.define(k, d, DEFAULT_FLAGS);
                     }
                 }
                 Ok(())
             })();
+            vm.temp_roots.pop();
             vm.temp_roots.pop();
             r?;
             Ok(Value::Obj(out))
@@ -589,7 +590,8 @@ fn install_object_statics(vm: &mut Vm, _op: ObjRef) {
             let k = vm.to_key(&arg(a, 0))?;
             let o = vm.to_object(&t)?;
             Ok(Value::Bool(
-                vm.own_flags(o, &k).is_some_and(|f| f & ENUMERABLE != 0),
+                vm.x_get_own_property(o, &k)?
+                    .is_some_and(|d| d.enumerable == Some(true)),
             ))
         },
         1,
@@ -608,7 +610,10 @@ fn install_object_statics(vm: &mut Vm, _op: ObjRef) {
         "get __proto__",
         |vm, t, _| {
             let o = vm.to_object(&t)?;
-            Ok(vm.heap.get(o).proto.map(Value::Obj).unwrap_or(Value::Null))
+            Ok(vm
+                .x_get_prototype_of(o)?
+                .map(Value::Obj)
+                .unwrap_or(Value::Null))
         },
         0,
         false,
@@ -630,7 +635,7 @@ fn install_object_statics(vm: &mut Vm, _op: ObjRef) {
                 Value::Null => None,
                 _ => return Ok(Value::Undefined),
             };
-            if !set_prototype(vm, o, p) {
+            if !vm.x_set_prototype_of(o, p)? {
                 return Err(vm.error(
                     "TypeError",
                     "Cyclic __proto__ value or non-extensible object".into(),
@@ -662,6 +667,10 @@ pub fn set_prototype(vm: &mut Vm, o: ObjRef, p: Option<ObjRef>) -> bool {
         if c == o {
             return false;
         }
+        // A proxy's [[GetPrototypeOf]] is not ordinary: the cycle check stops there.
+        if vm.is_proxy(c) {
+            break;
+        }
         cur = vm.heap.get(c).proto;
     }
     vm.heap.get_mut(o).proto = p;
@@ -681,9 +690,9 @@ fn object_define_properties(vm: &mut Vm, _t: Value, a: &[Value]) -> Result<Value
     vm.temp_roots.push(Value::Obj(props));
     let r = (|| {
         let mut descs: Vec<(PKey, PropDesc)> = vec![];
-        for k in vm.own_property_keys(props) {
+        for k in vm.x_own_property_keys(props)? {
             if vm
-                .get_own_property(props, &k)
+                .x_get_own_property(props, &k)?
                 .is_some_and(|d| d.enumerable == Some(true))
             {
                 let dv = vm.get(&Value::Obj(props), &k)?;
@@ -766,7 +775,7 @@ fn install_reflect(vm: &mut Vm) {
         |vm, _, a| {
             let o = target(vm, a)?;
             let k = vm.to_key(&arg(a, 1))?;
-            Ok(Value::Bool(vm.delete(o, &k)))
+            Ok(Value::Bool(vm.x_delete(o, &k)?))
         },
         2,
     );
@@ -800,7 +809,10 @@ fn install_reflect(vm: &mut Vm) {
         "getPrototypeOf",
         |vm, _, a| {
             let o = target(vm, a)?;
-            Ok(vm.heap.get(o).proto.map(Value::Obj).unwrap_or(Value::Null))
+            Ok(vm
+                .x_get_prototype_of(o)?
+                .map(Value::Obj)
+                .unwrap_or(Value::Null))
         },
         1,
     );
@@ -819,7 +831,7 @@ fn install_reflect(vm: &mut Vm) {
                     ))
                 }
             };
-            Ok(Value::Bool(set_prototype(vm, o, p)))
+            Ok(Value::Bool(vm.x_set_prototype_of(o, p)?))
         },
         2,
     );
@@ -829,14 +841,7 @@ fn install_reflect(vm: &mut Vm) {
         |vm, _, a| {
             let o = target(vm, a)?;
             let k = vm.to_key(&arg(a, 1))?;
-            let mut cur = Some(o);
-            while let Some(c) = cur {
-                if vm.has_own(c, &k) {
-                    return Ok(Value::Bool(true));
-                }
-                cur = vm.heap.get(c).proto;
-            }
-            Ok(Value::Bool(false))
+            Ok(Value::Bool(vm.x_has_property(o, &k)?))
         },
         2,
     );
@@ -845,7 +850,7 @@ fn install_reflect(vm: &mut Vm) {
         "isExtensible",
         |vm, _, a| {
             let o = target(vm, a)?;
-            Ok(Value::Bool(vm.heap.get(o).extensible))
+            Ok(Value::Bool(vm.x_is_extensible(o)?))
         },
         1,
     );
@@ -854,8 +859,7 @@ fn install_reflect(vm: &mut Vm) {
         "preventExtensions",
         |vm, _, a| {
             let o = target(vm, a)?;
-            vm.heap.get_mut(o).extensible = false;
-            Ok(Value::Bool(true))
+            Ok(Value::Bool(vm.x_prevent_extensions(o)?))
         },
         1,
     );
@@ -865,7 +869,7 @@ fn install_reflect(vm: &mut Vm) {
         |vm, _, a| {
             let o = target(vm, a)?;
             let ks: Vec<Value> = vm
-                .own_property_keys(o)
+                .x_own_property_keys(o)?
                 .into_iter()
                 .map(|k| k.to_value())
                 .collect();

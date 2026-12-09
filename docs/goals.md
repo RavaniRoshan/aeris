@@ -21,7 +21,7 @@ Status values: DONE (evidence in logs), IN-PROGRESS, TODO, BLOCKED(reason). "Lau
 | G-M3b | Bytecode compiler, interpreter, precise GC | M3 | DONE (subset) |
 | G-M3c | Builtins subset + standalone shell | M3 | DONE (subset) |
 | G-M3d | Test262 harness with published denominator | M3 | DONE (pinned 2e72a64; see implementation-status) |
-| G-M3e | Classes, destructuring, spread, iterators, generators, Promise/jobs, RegExp, Symbol, Map/Set | M3/M10 | DONE (plus eval, Date, TypedArrays, JSON, weak refs); remaining: Proxy, BigInt, async generators, Iterator helpers, Intl, Temporal |
+| G-M3e | Classes, destructuring, spread, iterators, generators, Promise/jobs, RegExp, Symbol, Map/Set | M3/M10 | DONE (plus eval, Date, TypedArrays, JSON, weak refs, Proxy); remaining: BigInt, async generators, Iterator helpers, Intl, Temporal |
 | G-M4a | Linux renderer sandbox + adversarial tests | M4 | DONE (Linux x86_64) |
 | G-M4b | Brokered fonts | M4 | DONE |
 | G-M4c | Typed IPC, renderer process, crash isolation, desktop integration | M4 | DONE (Linux) |

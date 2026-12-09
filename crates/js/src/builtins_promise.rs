@@ -969,7 +969,7 @@ fn install_aggregate_error(vm: &mut Vm) {
                         .define(key("message"), Value::Str(s), HIDDEN);
                 }
                 if let Value::Obj(opts) = arg(a, 2) {
-                    if vm.has_property(&Value::Obj(opts), &key("cause")) {
+                    if vm.x_has_property(opts, &key("cause"))? {
                         let cause = vm.get(&Value::Obj(opts), &key("cause"))?;
                         vm.heap.get_mut(o).props.define(key("cause"), cause, HIDDEN);
                     }

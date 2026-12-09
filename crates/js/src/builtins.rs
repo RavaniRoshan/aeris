@@ -3,6 +3,7 @@
 //!
 //! GC rule for natives: any object held in a Rust local across `vm.call` must be in
 //! `vm.temp_roots` for the duration of the call.
+use crate::builtins_array::rooted;
 use crate::value::number_to_string;
 use crate::vm::*;
 use crate::JsStr;
@@ -94,7 +95,10 @@ pub fn install(vm: &mut Vm) {
         "getPrototypeOf",
         |vm, _, a| {
             let o = vm.to_object(&arg(a, 0))?;
-            Ok(vm.heap.get(o).proto.map(Value::Obj).unwrap_or(Value::Null))
+            Ok(vm
+                .x_get_prototype_of(o)?
+                .map(Value::Obj)
+                .unwrap_or(Value::Null))
         },
         1,
     );
@@ -120,7 +124,7 @@ pub fn install(vm: &mut Vm) {
                 ),
             };
             let Value::Obj(ob) = o else { return Ok(o) };
-            if !crate::builtins_core::set_prototype(vm, ob, p) {
+            if !vm.x_set_prototype_of(ob, p)? {
                 throw!(
                     vm,
                     TypeError,
@@ -144,7 +148,7 @@ pub fn install(vm: &mut Vm) {
         |vm, t, a| {
             let k = vm.to_key(&arg(a, 0))?;
             let o = vm.to_object(&t)?;
-            Ok(Value::Bool(vm.has_own(o, &k)))
+            Ok(Value::Bool(vm.x_get_own_property(o, &k)?.is_some()))
         },
         1,
     );
@@ -155,12 +159,12 @@ pub fn install(vm: &mut Vm) {
             let (Value::Obj(p), Value::Obj(v)) = (t, arg(a, 0)) else {
                 return Ok(Value::Bool(false));
             };
-            let mut cur = vm.heap.get(v).proto;
+            let mut cur = vm.x_get_prototype_of(v)?;
             while let Some(c) = cur {
                 if c == p {
                     return Ok(Value::Bool(true));
                 }
-                cur = vm.heap.get(c).proto;
+                cur = vm.x_get_prototype_of(c)?;
             }
             Ok(Value::Bool(false))
         },
@@ -514,28 +518,36 @@ fn object_ctor(vm: &mut Vm, _t: Value, a: &[Value]) -> Result<Value, Abrupt> {
 
 fn list_from_keys(vm: &mut Vm, v: &Value, mode: u8) -> Result<Value, Abrupt> {
     let o = vm.to_object(v)?;
-    let keys = vm.own_keys(o);
-    let mut out = vec![];
+    // EnumerableOwnProperties (7.3.23): the enumerability check is interleaved with [[Get]].
+    let base = vm.temp_roots.len();
     vm.temp_roots.push(Value::Obj(o));
-    for k in keys {
-        let val = if mode == 0 {
-            Value::Undefined
-        } else {
-            vm.get(&Value::Obj(o), &PKey::S(k.clone()))?
-        };
-        out.push(match mode {
-            0 => Value::Str(k),
-            1 => val,
-            _ => {
-                let pair = vm.new_array(vec![Value::Str(k), val]);
-                // Rooting: pairs are referenced from `out`, which is not traced. No safepoint
-                // runs inside this native, so no collection can happen here.
-                Value::Obj(pair)
+    let r = (|| {
+        let keys = vm.x_own_property_keys(o)?;
+        let mut out = vec![];
+        for k in keys {
+            let PKey::S(ks) = &k else { continue };
+            let ks = ks.clone();
+            if !vm
+                .x_get_own_property(o, &k)?
+                .is_some_and(|d| d.enumerable == Some(true))
+            {
+                continue;
             }
-        });
-    }
-    vm.temp_roots.pop();
-    Ok(Value::Obj(vm.new_array(out)))
+            let item = match mode {
+                0 => Value::Str(ks),
+                1 => vm.get(&Value::Obj(o), &k)?,
+                _ => {
+                    let val = vm.get(&Value::Obj(o), &k)?;
+                    Value::Obj(vm.new_array(vec![Value::Str(ks), val]))
+                }
+            };
+            vm.temp_roots.push(item.clone());
+            out.push(item);
+        }
+        Ok(Value::Obj(vm.new_array(out)))
+    })();
+    vm.temp_roots.truncate(base);
+    r
 }
 
 /// Object.defineProperty (ECMA-262 20.1.2.4).
@@ -560,7 +572,7 @@ fn object_get_own_property_descriptor(
 ) -> Result<Value, Abrupt> {
     let o = vm.to_object(&arg(a, 0))?;
     let k = vm.to_key(&arg(a, 1))?;
-    match vm.get_own_property(o, &k) {
+    match vm.x_get_own_property(o, &k)? {
         Some(d) => Ok(vm.from_property_descriptor(&d)),
         None => Ok(Value::Undefined),
     }
@@ -569,11 +581,23 @@ fn object_get_own_property_descriptor(
 fn object_assign(vm: &mut Vm, _t: Value, a: &[Value]) -> Result<Value, Abrupt> {
     let target = vm.to_object(&arg(a, 0))?;
     for src in a.iter().skip(1) {
-        let Value::Obj(s) = src else { continue };
-        for k in vm.own_keys(*s) {
-            let v = vm.get(src, &PKey::S(k.clone()))?;
-            vm.set_strict(&Value::Obj(target), PKey::S(k), v)?;
+        if matches!(src, Value::Undefined | Value::Null) {
+            continue;
         }
+        let s = vm.to_object(src)?;
+        let sv = Value::Obj(s);
+        rooted(vm, &[sv.clone(), Value::Obj(target)], |vm| {
+            for k in vm.x_own_property_keys(s)? {
+                if vm
+                    .x_get_own_property(s, &k)?
+                    .is_some_and(|d| d.enumerable == Some(true))
+                {
+                    let v = vm.get(&sv, &k)?;
+                    vm.set_strict(&Value::Obj(target), k, v)?;
+                }
+            }
+            Ok(())
+        })?;
     }
     Ok(Value::Obj(target))
 }
@@ -585,8 +609,10 @@ fn object_to_string(vm: &mut Vm, t: Value, _a: &[Value]) -> Result<Value, Abrupt
         Value::Null => return Ok(js("[object Null]")),
         v => vm.to_object(v)?,
     };
+    let is_arr = vm.x_is_array(&Value::Obj(o))?;
     let builtin = match &vm.heap.get(o).kind {
-        Kind::Array(_) => "Array",
+        _ if is_arr => "Array",
+        Kind::Proxy { call: true, .. } => "Function",
         Kind::Arguments { .. } => "Arguments",
         Kind::Date(_) => "Date",
         Kind::Closure(_)
