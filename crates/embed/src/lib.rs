@@ -18,6 +18,8 @@
 //! Network access follows the same policy as the browser (`aeris-net`: loopback only while
 //! the online gate is closed). The API is pre-1.0 and may change.
 #![forbid(unsafe_code)]
+// The doc example shows `main` on purpose: the renderer hook must run first in main.
+#![allow(clippy::needless_doctest_main)]
 
 use aeris_content::{Frame, HostError, NetFetcher, RendererHost};
 use aeris_ipc::{DocId, InputEvent};
