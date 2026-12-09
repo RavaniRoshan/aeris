@@ -250,7 +250,7 @@ fn main() -> ExitCode {
     if args.first().map(String::as_str) == Some("--type=renderer") {
         aeris_content::renderer_main();
     }
-        let mut click: Option<(i16, i16)> = None;
+    let mut click: Option<(i16, i16)> = None;
     let (smoke, file) = match args.as_slice() {
         [f] => (false, f.clone()),
         [s, f] if s == "--smoke" => (true, f.clone()),
@@ -417,7 +417,7 @@ fn main() -> ExitCode {
                 eprintln!("error: {e:?}");
                 return ExitCode::from(5);
             }
-                        if smoke {
+            if smoke {
                 println!("smoke: {}", page.status);
                 return smoke_check(&mut win, &img, ww, wh, &page.status);
             }
@@ -442,7 +442,10 @@ fn main() -> ExitCode {
                             .zip(img.chunks(4))
                             .filter(|(a, b)| a[..3] != b[..3])
                             .count();
-                        println!("smoke-click: {} pixels changed after click at ({cx}, {cy})", changed);
+                        println!(
+                            "smoke-click: {} pixels changed after click at ({cx}, {cy})",
+                            changed
+                        );
                         return if changed > 0 {
                             println!("smoke-click: PASS");
                             ExitCode::SUCCESS
