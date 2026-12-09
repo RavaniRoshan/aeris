@@ -14,6 +14,115 @@ pub(crate) enum Unit {
     Vh,
     Vmin,
     Vmax,
+    /// `calc()`: coefficients per unit, indexed like [`unit_index`]; the `Len` value is 1.
+    Calc([f32; 10]),
+}
+
+pub(crate) const CALC_UNITS: [Unit; 10] = [
+    Unit::Px,
+    Unit::Em,
+    Unit::Ex,
+    Unit::Ch,
+    Unit::Rem,
+    Unit::Percent,
+    Unit::Vw,
+    Unit::Vh,
+    Unit::Vmin,
+    Unit::Vmax,
+];
+
+fn unit_index(u: Unit) -> usize {
+    CALC_UNITS.iter().position(|x| *x == u).unwrap_or(0)
+}
+
+/// A calc() operand: a linear combination of units, or a plain number.
+#[derive(Clone, Copy)]
+enum CalcVal {
+    Num(f32),
+    Len([f32; 10]),
+}
+
+const CALC_MAX_DEPTH: u32 = 32;
+
+fn calc_sum(v: &[Cv], allow_pct: bool, depth: u32) -> Option<CalcVal> {
+    // sum := product (('+' | '-') product)*  -- operators at top level of this slice.
+    let mut parts: Vec<(f32, &[Cv])> = vec![];
+    let mut sign = 1.0;
+    let mut start = 0;
+    for (i, x) in v.iter().enumerate() {
+        if let Cv::Delim(c @ ('+' | '-')) = x {
+            if i == start {
+                return None;
+            }
+            parts.push((sign, &v[start..i]));
+            sign = if *c == '+' { 1.0 } else { -1.0 };
+            start = i + 1;
+        }
+    }
+    if start >= v.len() {
+        return None;
+    }
+    parts.push((sign, &v[start..]));
+    let mut acc: Option<CalcVal> = None;
+    for (s, p) in parts {
+        let t = calc_product(p, allow_pct, depth)?;
+        acc = Some(match (acc, t) {
+            (None, CalcVal::Num(n)) => CalcVal::Num(s * n),
+            (None, CalcVal::Len(l)) => CalcVal::Len(l.map(|x| s * x)),
+            (Some(CalcVal::Num(a)), CalcVal::Num(b)) => CalcVal::Num(a + s * b),
+            (Some(CalcVal::Len(mut a)), CalcVal::Len(b)) => {
+                for k in 0..10 {
+                    a[k] += s * b[k];
+                }
+                CalcVal::Len(a)
+            }
+            // A literal 0 is not a length inside calc(): mixing number and length is invalid.
+            _ => return None,
+        });
+    }
+    acc
+}
+
+fn calc_product(v: &[Cv], allow_pct: bool, depth: u32) -> Option<CalcVal> {
+    let mut acc = calc_operand(v.first()?, allow_pct, depth)?;
+    let mut i = 1;
+    while i < v.len() {
+        let op = match &v[i] {
+            Cv::Delim(c @ ('*' | '/')) => *c,
+            _ => return None,
+        };
+        let rhs = calc_operand(v.get(i + 1)?, allow_pct, depth)?;
+        acc = match (op, acc, rhs) {
+            ('*', CalcVal::Num(a), CalcVal::Num(b)) => CalcVal::Num(a * b),
+            ('*', CalcVal::Num(a), CalcVal::Len(l)) | ('*', CalcVal::Len(l), CalcVal::Num(a)) => {
+                CalcVal::Len(l.map(|x| x * a))
+            }
+            ('/', CalcVal::Num(a), CalcVal::Num(b)) if b != 0.0 => CalcVal::Num(a / b),
+            ('/', CalcVal::Len(l), CalcVal::Num(b)) if b != 0.0 => CalcVal::Len(l.map(|x| x / b)),
+            _ => return None,
+        };
+        i += 2;
+    }
+    Some(acc)
+}
+
+fn calc_operand(v: &Cv, allow_pct: bool, depth: u32) -> Option<CalcVal> {
+    if depth > CALC_MAX_DEPTH {
+        return None;
+    }
+    match v {
+        Cv::Number(n) => Some(CalcVal::Num(*n)),
+        Cv::Function(name, args) if name.is_empty() || name == "calc" => {
+            calc_sum(args, allow_pct, depth + 1)
+        }
+        Cv::Percentage(_) | Cv::Dimension(..) => {
+            let l = parse_len(v, allow_pct, true)?;
+            let mut c = [0.0; 10];
+            c[unit_index(l.1)] = l.0;
+            Some(CalcVal::Len(c))
+        }
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -140,6 +249,23 @@ pub(crate) fn ident(v: &[Cv]) -> Option<String> {
 
 pub(crate) fn parse_len(v: &Cv, allow_pct: bool, allow_neg: bool) -> Option<Len> {
     let l = match v {
+        // calc(): range checks happen at used-value time, so negatives are not rejected here.
+        Cv::Function(name, args) if name == "calc" => {
+            return match calc_sum(args, allow_pct, 0)? {
+                CalcVal::Len(c) => {
+                    let nonzero: Vec<usize> = (0..10).filter(|k| c[*k] != 0.0).collect();
+                    match nonzero.as_slice() {
+                        [] => Some(Len(0.0, Unit::Px)),
+                        // Out-of-range results clamp (e.g. a negative padding becomes 0).
+                        [k] if !allow_neg => Some(Len(c[*k].max(0.0), CALC_UNITS[*k])),
+                        [k] => Some(Len(c[*k], CALC_UNITS[*k])),
+                        _ => Some(Len(1.0, Unit::Calc(c))),
+                    }
+                }
+                // A number is not a length, even calc(0).
+                CalcVal::Num(_) => None,
+            };
+        }
         Cv::Number(n) if *n == 0.0 => Len(0.0, Unit::Px),
         Cv::Percentage(p) if allow_pct => Len(*p, Unit::Percent),
         Cv::Dimension(n, u) => {
@@ -615,7 +741,112 @@ fn line_height_value(v: &[Cv]) -> Option<Sv> {
 }
 
 /// Parse a longhand. `Err(())` = the property itself is unsupported; `Ok(None)` = invalid value.
+/// Maps a logical longhand (CSS Logical Properties 1) to its physical property for a
+/// horizontal-tb writing mode; `rtl` swaps inline-start/end. Vertical writing modes are
+/// unsupported (reported separately via `writing-mode`).
+pub(crate) fn logical_longhand(name: &str, rtl: bool) -> Option<String> {
+    let simple = match name {
+        "inline-size" => Some("width"),
+        "block-size" => Some("height"),
+        "min-inline-size" => Some("min-width"),
+        "min-block-size" => Some("min-height"),
+        "max-inline-size" => Some("max-width"),
+        "max-block-size" => Some("max-height"),
+        _ => None,
+    };
+    if let Some(s) = simple {
+        return Some(s.to_string());
+    }
+    let (prefix, rest) = ["margin-", "padding-", "inset-", "border-"]
+        .iter()
+        .find_map(|p| name.strip_prefix(p).map(|r| (*p, r)))?;
+    let (side, suffix) = ["block-start", "block-end", "inline-start", "inline-end"]
+        .iter()
+        .find_map(|s| rest.strip_prefix(s).map(|r| (*s, r)))?;
+    let ok_suffix = match prefix {
+        "border-" => matches!(suffix, "-width" | "-style" | "-color"),
+        _ => suffix.is_empty(),
+    };
+    if !ok_suffix {
+        return None;
+    }
+    let phys = match (side, rtl) {
+        ("block-start", _) => "top",
+        ("block-end", _) => "bottom",
+        ("inline-start", false) | ("inline-end", true) => "left",
+        _ => "right",
+    };
+    Some(if prefix == "inset-" {
+        phys.to_string()
+    } else {
+        format!("{prefix}{phys}{suffix}")
+    })
+}
+
+/// Expands `margin-block`, `padding-inline`, `border-block-width`, `border-inline`,
+/// `border-block-start`, ... into logical longhands.
+type Expanded = Result<Vec<(String, Vec<Cv>)>, String>;
+
+fn expand_logical(d: &Declaration, global: bool) -> Option<Expanded> {
+    let v = &d.value;
+    let n = d.name.as_str();
+    for axis in ["block", "inline"] {
+        // Two-value pairs: <prefix>-<axis><suffix>  ->  <prefix>-<axis>-start/end<suffix>.
+        for (prefix, suffix) in [
+            ("margin-", ""),
+            ("padding-", ""),
+            ("inset-", ""),
+            ("border-", "-width"),
+            ("border-", "-style"),
+            ("border-", "-color"),
+        ] {
+            if n == format!("{prefix}{axis}{suffix}") {
+                let (a, b) = match v.as_slice() {
+                    _ if global => (v.clone(), v.clone()),
+                    [a] => (vec![a.clone()], vec![a.clone()]),
+                    [a, b] => (vec![a.clone()], vec![b.clone()]),
+                    _ => return Some(Ok(vec![])),
+                };
+                return Some(Ok(vec![
+                    (format!("{prefix}{axis}-start{suffix}"), a),
+                    (format!("{prefix}{axis}-end{suffix}"), b),
+                ]));
+            }
+        }
+        // Border shorthands: border-<axis> and border-<axis>-start/end.
+        let sides: Vec<String> = if n == format!("border-{axis}") {
+            vec![format!("{axis}-start"), format!("{axis}-end")]
+        } else if let Some(side) = n
+            .strip_prefix("border-")
+            .filter(|s| *s == format!("{axis}-start") || *s == format!("{axis}-end"))
+        {
+            vec![side.to_string()]
+        } else {
+            continue;
+        };
+        let top = Declaration {
+            name: "border-top".into(),
+            ..d.clone()
+        };
+        let list = match expand(&top) {
+            Ok(l) => l,
+            Err(e) => return Some(Err(e)),
+        };
+        let mut out = vec![];
+        for side in &sides {
+            for (name, val) in &list {
+                out.push((name.replacen("top", side, 1), val.clone()));
+            }
+        }
+        return Some(Ok(out));
+    }
+    None
+}
+
 pub(crate) fn parse_longhand(name: &str, v: &[Cv]) -> Result<Option<Sv>, ()> {
+    if let Some(phys) = logical_longhand(name, false) {
+        return parse_longhand(&phys, v);
+    }
     if let Some(k) = ident(v) {
         match k.as_str() {
             "inherit" => return Ok(Some(Sv::Inherit)),
@@ -841,6 +1072,9 @@ pub(crate) fn expand(d: &Declaration) -> Result<Vec<(String, Vec<Cv>)>, String> 
             .map(|(s, x)| (format!("{prefix}{s}{suffix}"), x))
             .collect())
     };
+    if let Some(r) = expand_logical(d, global) {
+        return r;
+    }
     match d.name.as_str() {
         "margin" => four("margin-", ""),
         "padding" => four("padding-", ""),
@@ -1079,15 +1313,17 @@ pub(crate) fn expand(d: &Declaration) -> Result<Vec<(String, Vec<Cv>)>, String> 
                     let mut basis = None;
                     for x in v {
                         match x {
-                            Cv::Number(n) if basis.is_none() || nums.is_empty() => {
-                                if nums.len() < 2
-                                    && !(nums.is_empty() && *n == 0.0 && v.len() == 1 && false)
-                                {
-                                    nums.push(*n);
-                                } else {
-                                    return Ok(vec![]);
-                                }
+                            // Numbers before/after the basis are grow/shrink; a
+                            // third unitless 0 is the basis (`flex: 1 1 0`).
+                            Cv::Number(n)
+                                if nums.len() < 2 && (basis.is_none() || nums.is_empty()) =>
+                            {
+                                nums.push(*n);
                             }
+                            Cv::Number(n) if *n == 0.0 && basis.is_none() => {
+                                basis = Some(vec![Cv::Dimension(0.0, "px".into())]);
+                            }
+                            Cv::Number(_) => return Ok(vec![]),
                             x if basis.is_none() => basis = Some(vec![x.clone()]),
                             _ => return Ok(vec![]),
                         }

@@ -554,7 +554,20 @@ fn component_values(t: &[Tok]) -> Option<Vec<ComponentValue>> {
                 i = end;
                 continue;
             }
-            // Simple blocks and bad tokens are not representable yet: the declaration is invalid.
+            // `( ... )` simple blocks are represented as an unnamed function (used by calc()).
+            Tok::Open('(') => {
+                let end = skip_block(t, i);
+                let inner_end = if matches!(t.get(end - 1), Some(Tok::Close(')'))) {
+                    end - 1
+                } else {
+                    end
+                };
+                let args = component_values(&t[i + 1..inner_end.max(i + 1)])?;
+                out.push(ComponentValue::Function(String::new(), args));
+                i = end;
+                continue;
+            }
+            // Other simple blocks and bad tokens are not representable yet: the declaration is invalid.
             _ => return None,
         };
         out.push(v);

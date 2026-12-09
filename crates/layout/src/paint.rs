@@ -94,6 +94,7 @@ impl Painter<'_> {
         let pos = |v: aeris_style::Lpa, area: f32, tile: f32| match v {
             aeris_style::Lpa::Px(p) => p,
             aeris_style::Lpa::Percent(p) => (area - tile) * p / 100.0,
+            aeris_style::Lpa::Calc(px, p) => px + (area - tile) * p / 100.0,
             aeris_style::Lpa::Auto => 0.0,
         };
         let ox = px + pos(style.background_position.0, pw, tw);
@@ -577,6 +578,7 @@ impl Painter<'_> {
         let pos = |v: aeris_style::Lpa, area: f32, tile: f32| match v {
             aeris_style::Lpa::Px(p) => p,
             aeris_style::Lpa::Percent(p) => (area - tile) * p / 100.0,
+            aeris_style::Lpa::Calc(px, p) => px + (area - tile) * p / 100.0,
             aeris_style::Lpa::Auto => 0.0,
         };
         let ox = root.x + pos(s.background_position.0, root.w, tw);

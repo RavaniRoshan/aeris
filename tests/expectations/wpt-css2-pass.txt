@@ -1,4 +1,4 @@
-# PASS 4115, FAIL 2136, ERROR 17, CRASH 0
+# PASS 4120, FAIL 2131, ERROR 17, CRASH 0
 PASS css/CSS2/abspos/abspos-containing-block-initial-004e.xht
 PASS css/CSS2/abspos/abspos-containing-block-initial-004f.xht
 PASS css/CSS2/abspos/abspos-containing-block-initial-005a.xht
@@ -777,6 +777,9 @@ PASS css/CSS2/box/ltr-ib.xht
 PASS css/CSS2/box/ltr-span-only-ib.xht
 PASS css/CSS2/box/ltr-span-only.xht
 PASS css/CSS2/box/negative-margin-end-inline-block-no-wrap.html
+PASS css/CSS2/box/negative-margin-inline-001.html
+PASS css/CSS2/box/negative-margin-inline-002.html
+PASS css/CSS2/box/negative-margin-inline-003.html
 PASS css/CSS2/cascade-import/cascade-import-dynamic-001.xht
 PASS css/CSS2/cascade-import/cascade-import-dynamic-002.xht
 PASS css/CSS2/cascade-import/cascade-import-dynamic-003.xht
@@ -1132,6 +1135,7 @@ PASS css/CSS2/fonts/font-032.xht
 PASS css/CSS2/fonts/font-042.xht
 PASS css/CSS2/fonts/font-043.xht
 PASS css/CSS2/fonts/font-146.xht
+PASS css/CSS2/fonts/font-148.xht
 PASS css/CSS2/fonts/font-applies-to-001.xht
 PASS css/CSS2/fonts/font-applies-to-002.xht
 PASS css/CSS2/fonts/font-applies-to-005.xht
@@ -1481,6 +1485,7 @@ PASS css/CSS2/linebox/line-height-applies-to-015.xht
 PASS css/CSS2/linebox/line-height-applies-to-016.xht
 PASS css/CSS2/linebox/line-height-bleed-001.xht
 PASS css/CSS2/linebox/line-height-oof-descendants-001.html
+PASS css/CSS2/linebox/split-inline-borders.html
 PASS css/CSS2/linebox/vertical-align-baseline-001.xht
 PASS css/CSS2/linebox/vertical-align-baseline-002.xht
 PASS css/CSS2/linebox/vertical-align-baseline-005a.xht

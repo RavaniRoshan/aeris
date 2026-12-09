@@ -16,7 +16,7 @@ Status values: DONE (evidence in logs), IN-PROGRESS, TODO, BLOCKED(reason). "Lau
 | G-M2c | Block/inline layout + display list | M2 | DONE (subset) |
 | G-M2d | System fonts, shaping, CPU raster, PNG CLI | M2 | DONE (Linux) |
 | G-M2e | Native desktop window showing a fixture | M0/M2 | DONE (Linux X11 only, ADR 0004) |
-| G-M2f | WPT reftests with denominator | M2 | IN-PROGRESS: runner + css/CSS2 baseline 1945/6268 (pinned 36adfd3) |
+| G-M2f | WPT reftests with denominator | M2 | IN-PROGRESS: runner; css/CSS2 4120/6268, css/css-flexbox 587/1029 (pinned 36adfd3) |
 | G-M3a | JS lexer + parser (declared subset) | M3 | DONE (subset) |
 | G-M3b | Bytecode compiler, interpreter, precise GC | M3 | DONE (subset) |
 | G-M3c | Builtins subset + standalone shell | M3 | DONE (subset) |

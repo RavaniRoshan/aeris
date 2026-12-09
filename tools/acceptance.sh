@@ -23,6 +23,7 @@ else
 fi
 if [ -f third_party/wpt/fonts/Ahem.ttf ]; then
   run wpt-css2 sh -c "cargo build --offline --release -q -p aeris-wpt-reftest && ulimit -v 8000000 && ./target/release/aeris-wpt-reftest --root third_party/wpt --dir css/CSS2 --threads 8 --expect tests/expectations/wpt-css2-pass.txt --out $out/wpt-css2-results.txt"
+  run wpt-flexbox sh -c "ulimit -v 8000000 && ./target/release/aeris-wpt-reftest --root third_party/wpt --dir css/css-flexbox --threads 8 --expect tests/expectations/wpt-flexbox-pass.txt --out $out/wpt-flexbox-results.txt"
 else
   echo "NOT RUN wpt-css2 (WPT css/CSS2 + fonts not checked out)"
 fi

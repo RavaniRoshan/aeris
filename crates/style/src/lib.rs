@@ -152,6 +152,8 @@ impl Display {
 pub enum Lpa {
     Px(f32),
     Percent(f32),
+    /// calc() mixing a length and a percentage: `px + pct% of the basis`.
+    Calc(f32, f32),
     Auto,
 }
 
@@ -162,6 +164,7 @@ impl Lpa {
         match self {
             Lpa::Px(p) => Some(p),
             Lpa::Percent(p) => cb.map(|c| c * p / 100.0),
+            Lpa::Calc(px, p) => cb.map(|c| px + c * p / 100.0),
             Lpa::Auto => None,
         }
     }
@@ -838,10 +841,10 @@ pub fn compute_with(doc: &Document, ctx: Context, loader: &dyn StyleLoader) -> S
             // Presentational hints: author origin, specificity zero, before all author rules.
             entries.push(((1, (0, 0, 0), 0), d));
         }
-        let won = cascade(&mut entries, &mut unsupported, &rules, loader);
         let parent = parent_el(doc, el).and_then(|p| map.get(&p)).cloned();
         let has_parent = parent.is_some();
         let parent = parent.unwrap_or_else(ComputedStyle::initial);
+        let won = cascade(&mut entries, &mut unsupported, &rules, loader, parent.rtl);
         let mut s = ComputedStyle::inherit_from(&parent);
         apply_all(&mut s, &parent, &won, ctx, root_font);
         fixup(&mut s, has_parent, doc, el, &parent);
@@ -857,7 +860,7 @@ pub fn compute_with(doc: &Document, ctx: Context, loader: &dyn StyleLoader) -> S
             if es.is_empty() && !(p == PseudoElement::Marker && s.display == Display::ListItem) {
                 continue;
             }
-            let won = cascade(&mut es, &mut unsupported, &rules, loader);
+            let won = cascade(&mut es, &mut unsupported, &rules, loader, s.rtl);
             let mut ps = ComputedStyle::inherit_from(&s);
             apply_all(&mut ps, &s, &won, ctx, root_font);
             if matches!(p, PseudoElement::Before | PseudoElement::After) {
@@ -888,9 +891,15 @@ fn cascade(
     unsupported: &mut Vec<String>,
     rules: &[FlatRule],
     loader: &dyn StyleLoader,
+    parent_rtl: bool,
 ) -> HashMap<String, Sv> {
     entries.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
     let mut won: HashMap<String, Sv> = HashMap::new();
+    // Cascade order of each winning declaration, so logical and physical properties
+    // sharing a box side resolve by whichever was declared later.
+    let mut seq: HashMap<String, usize> = HashMap::new();
+    let mut logical: HashMap<String, (Sv, usize)> = HashMap::new();
+    let mut counter = 0usize;
     for (key, d) in entries.iter() {
         let entries_order = key.2;
         match expand(d) {
@@ -921,10 +930,33 @@ fn cascade(
                                 }
                                 x => x,
                             };
-                            won.insert(name, sv);
+                            counter += 1;
+                            if logical_longhand(&name, false).is_some() {
+                                logical.insert(name, (sv, counter));
+                            } else {
+                                seq.insert(name.clone(), counter);
+                                won.insert(name, sv);
+                            }
                         }
                         Ok(None) => {}
                     }
+                }
+            }
+        }
+    }
+    if !logical.is_empty() {
+        let rtl = match won.get("direction") {
+            Some(Sv::Kw(k)) => *k == "rtl",
+            Some(Sv::Initial) => false,
+            _ => parent_rtl,
+        };
+        let mut list: Vec<(String, (Sv, usize))> = logical.into_iter().collect();
+        list.sort_by_key(|(_, (_, n))| *n);
+        for (name, (sv, n)) in list {
+            if let Some(phys) = logical_longhand(&name, rtl) {
+                if seq.get(&phys).is_none_or(|p| *p < n) {
+                    seq.insert(phys.clone(), n);
+                    won.insert(phys, sv);
                 }
             }
         }
@@ -1136,8 +1168,36 @@ fn apply_all(
             x => Ok(x.clone()),
         })
     };
+    let unit_px = |u: Unit, font: f32| -> f32 {
+        match u {
+            Unit::Em => font,
+            Unit::Ex | Unit::Ch => font * 0.5,
+            Unit::Rem => root_font,
+            Unit::Vw => ctx.viewport_w / 100.0,
+            Unit::Vh => ctx.viewport_h / 100.0,
+            Unit::Vmin => ctx.viewport_w.min(ctx.viewport_h) / 100.0,
+            Unit::Vmax => ctx.viewport_w.max(ctx.viewport_h) / 100.0,
+            _ => 1.0,
+        }
+    };
     let len_px = |l: Len, font: f32| -> Lpa {
         match l.1 {
+            Unit::Calc(c) => {
+                let mut px = 0.0;
+                let mut pct = 0.0;
+                for (k, u) in values::CALC_UNITS.iter().enumerate() {
+                    if *u == Unit::Percent {
+                        pct += c[k];
+                    } else {
+                        px += c[k] * unit_px(*u, font);
+                    }
+                }
+                if pct == 0.0 {
+                    Lpa::Px(px)
+                } else {
+                    Lpa::Calc(px, pct)
+                }
+            }
             Unit::Px => Lpa::Px(l.0),
             Unit::Em => Lpa::Px(l.0 * font),
             Unit::Ex => Lpa::Px(l.0 * font * 0.5),
@@ -1183,6 +1243,7 @@ fn apply_all(
             s.font_size = match len_px(l, parent.font_size) {
                 Lpa::Px(p) => p,
                 Lpa::Percent(p) => parent.font_size * p / 100.0,
+                Lpa::Calc(px, p) => px + parent.font_size * p / 100.0,
                 Lpa::Auto => parent.font_size,
             }
         }
@@ -1412,6 +1473,7 @@ fn apply_all(
             s.line_height = match len_px(l, fs) {
                 Lpa::Px(p) => LineHeight::Px(p),
                 Lpa::Percent(p) => LineHeight::Px(fs * p / 100.0),
+                Lpa::Calc(px, p) => LineHeight::Px(px + fs * p / 100.0),
                 Lpa::Auto => LineHeight::Normal,
             }
         }
@@ -1465,6 +1527,7 @@ fn apply_all(
         Sv::Len(l) => Some(VerticalAlign::Len(match len_px(l, fs) {
             // Percentages refer to the element's own line-height.
             Lpa::Percent(p) => Lpa::Px(p / 100.0 * s.line_height_px()),
+            Lpa::Calc(px, p) => Lpa::Px(px + p / 100.0 * s.line_height_px()),
             x => x,
         })),
         _ => None,

@@ -109,3 +109,67 @@ fn table_columns_rows_and_spans() {
         "{d:?}"
     );
 }
+
+#[test]
+fn flex_grow_shrink_and_justify() {
+    let l = lay("<body style='margin:0'><div style='display:flex;width:300px;height:50px'><p style='margin:0;flex:1 1 0;height:10px'></p><p style='margin:0;flex:2 1 0'></p></div>");
+    let d = lines(&l);
+    assert!(
+        d.iter().any(|x| x.starts_with("block <p> 0,0 100x10")),
+        "{d:?}"
+    );
+    // Second item has no height: stretched to the 50px line.
+    assert!(
+        d.iter().any(|x| x.starts_with("block <p> 100,0 200x50")),
+        "{d:?}"
+    );
+    let l = lay("<body style='margin:0'><div style='display:flex;width:300px;justify-content:space-between;align-items:center;height:40px'><i style='display:block;width:50px;height:10px'></i><i style='display:block;width:50px;height:20px'></i></div>");
+    let d = lines(&l);
+    assert!(
+        d.iter().any(|x| x.starts_with("block <i> 0,15 50x10")),
+        "{d:?}"
+    );
+    assert!(
+        d.iter().any(|x| x.starts_with("block <i> 250,10 50x20")),
+        "{d:?}"
+    );
+}
+
+#[test]
+fn flex_column_wrap_and_order() {
+    let l = lay("<body style='margin:0'><div style='display:flex;flex-wrap:wrap;width:100px'><i style='display:block;width:60px;height:10px;order:2'></i><i style='display:block;width:60px;height:20px'></i></div>");
+    let d = lines(&l);
+    // order:2 item placed after: second item first line, first item wraps.
+    assert!(
+        d.iter().any(|x| x.starts_with("block <i> 0,0 60x20")),
+        "{d:?}"
+    );
+    assert!(
+        d.iter().any(|x| x.starts_with("block <i> 0,20 60x10")),
+        "{d:?}"
+    );
+    let l = lay("<body style='margin:0'><div style='display:flex;flex-direction:column;height:100px;width:80px'><i style='display:block;flex-grow:1'></i><i style='display:block;height:30px'></i></div>");
+    let d = lines(&l);
+    assert!(
+        d.iter().any(|x| x.starts_with("block <i> 0,0 80x70")),
+        "{d:?}"
+    );
+    assert!(
+        d.iter().any(|x| x.starts_with("block <i> 0,70 80x30")),
+        "{d:?}"
+    );
+}
+
+#[test]
+fn flex_row_reverse_places_first_item_at_main_end() {
+    let l = lay("<body style='margin:0'><div style='display:flex;flex-direction:row-reverse;width:100px'><i style='display:block;width:30px;height:10px'></i><b style='display:block;width:20px;height:10px;margin-right:5px'></b></div>");
+    let d = lines(&l);
+    assert!(
+        d.iter().any(|x| x.starts_with("block <i> 70,0 30x10")),
+        "{d:?}"
+    );
+    assert!(
+        d.iter().any(|x| x.starts_with("block <b> 45,0 20x10")),
+        "{d:?}"
+    );
+}

@@ -75,12 +75,19 @@ fn unsupported_content_reports_load_error() {
         Err(HostError::Load(m)) => assert!(m.contains("LimitExceeded"), "{m}"),
         other => panic!("{other:?}"),
     }
-    // Tables parse (WHATWG tree builder) but table layout is reported as unsupported.
+    // Grid containers lay out as blocks and are reported as unsupported.
     let f = h
-        .render(&fonts, DocId(4), 9, "<table><tr><td>x</table>", 100, 100)
+        .render(
+            &fonts,
+            DocId(4),
+            9,
+            "<div style='display:grid'>x</div>",
+            100,
+            100,
+        )
         .unwrap();
     assert!(
-        f.unsupported.iter().any(|u| u.contains("table layout")),
+        f.unsupported.iter().any(|u| u.contains("grid layout")),
         "{:?}",
         f.unsupported
     );

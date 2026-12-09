@@ -157,3 +157,38 @@ fn pseudo_elements_shorthands_and_new_properties() {
     assert_eq!(b.content.as_ref().unwrap().len(), 3);
     assert!(s.pseudo(p, PseudoElement::After).is_none());
 }
+
+#[test]
+fn calc_lengths() {
+    let d = doc("<style>div{font-size:10px; margin-left: calc(40px / 4); width: calc(50% - 2 * (1em + 5px)); height: calc(1em * 3); padding-left: calc(5px - 10px); margin-right: calc(10px + 1); margin-top: calc(0); margin-bottom: 7px; margin-bottom: calc(2px +3px)}</style><div></div>");
+    let s = compute(&d, ctx());
+    let div = s.get(find(&d, "div", 0)).unwrap();
+    assert_eq!(div.margin[3], Lpa::Px(10.0));
+    assert_eq!(div.width, Lpa::Calc(-30.0, 50.0));
+    assert_eq!(div.width.resolve(Some(200.0)), Some(70.0));
+    assert_eq!(div.height, Lpa::Px(30.0));
+    // Negative padding clamps to 0.
+    assert_eq!(div.padding[3], Lpa::Px(0.0));
+    // Invalid: number + length, a bare number, and `+3px` without whitespace.
+    assert_eq!(div.margin[1], Lpa::Px(0.0));
+    assert_eq!(div.margin[0], Lpa::Px(0.0));
+    assert_eq!(div.margin[2], Lpa::Px(7.0));
+}
+
+#[test]
+fn logical_properties_map_to_physical_sides() {
+    let d = doc("<style>div{margin-inline-start:5px; margin-left:7px; padding-block:1px 2px; inline-size:30px; border-inline-end: 4px solid red} p{direction:rtl; margin-inline: 1px 2px; inset-inline-start: 3px} </style><div></div><p></p>");
+    let s = compute(&d, ctx());
+    let div = s.get(find(&d, "div", 0)).unwrap();
+    // margin-left declared later wins over margin-inline-start.
+    assert_eq!(div.margin[3], Lpa::Px(7.0));
+    assert_eq!(div.padding[0], Lpa::Px(1.0));
+    assert_eq!(div.padding[2], Lpa::Px(2.0));
+    assert_eq!(div.width, Lpa::Px(30.0));
+    assert_eq!(div.border_width[1], 4.0);
+    assert_eq!(div.border_style[1], BorderStyle::Solid);
+    let p = s.get(find(&d, "p", 0)).unwrap();
+    assert_eq!(p.margin[1], Lpa::Px(1.0));
+    assert_eq!(p.margin[3], Lpa::Px(2.0));
+    assert_eq!(p.inset[1], Lpa::Px(3.0));
+}
