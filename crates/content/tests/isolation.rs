@@ -832,3 +832,37 @@ fn module_scripts_load_through_the_browser() {
     assert_eq!(f.console[1], "hello module undefined");
     assert!(f.console[2].contains("bare specifier"), "{:?}", f.console);
 }
+
+#[test]
+fn pointer_motion_drives_hover_style_and_mouse_events() {
+    use aeris_ipc::InputEvent;
+    let fonts = LocalFonts::load().unwrap();
+    let mut h = RendererHost::spawn(exe(), &[], fonts.catalog()).unwrap();
+    let html = "<style>#box{width:100px;height:50px;background:rgb(0,0,255)} #box:hover{background:rgb(0,128,0)}</style>\
+        <body style='margin:0'><div id=box></div>\
+        <script>var b = document.getElementById('box');\
+        b.addEventListener('mouseover', e => console.log('over', e.target.id));\
+        b.addEventListener('mouseenter', e => console.log('enter', e.bubbles));\
+        b.addEventListener('mouseout', e => console.log('out', e.target.id));\
+        b.addEventListener('mouseleave', e => console.log('leave'));\
+        b.addEventListener('mousemove', e => console.log('move', e.clientX, e.clientY));</script>";
+    let f = h.render(&fonts, DocId(9), 1, html, 400, 300).unwrap();
+    let has = |f: &aeris_content::Frame, c: (u8, u8, u8)| {
+        f.list.items.iter().any(|i| {
+            matches!(i, Item::Rect { color, w, .. } if (color.0, color.1, color.2) == c && *w == 100.0)
+        })
+    };
+    assert!(has(&f, (0, 0, 255)));
+    let mv = |h: &mut RendererHost, x: f32, y: f32| {
+        h.input(&fonts, DocId(9), 1, 400, InputEvent::MouseMove { x, y })
+            .unwrap()
+    };
+    let f = mv(&mut h, 10.0, 10.0);
+    assert_eq!(f.console, vec!["over box", "enter false", "move 10 10"]);
+    assert!(has(&f, (0, 128, 0)), "hover restyled the box");
+    let f = mv(&mut h, 12.0, 11.0);
+    assert_eq!(f.console, vec!["move 12 11"]);
+    let f = mv(&mut h, 300.0, 200.0);
+    assert_eq!(f.console, vec!["out box", "leave"]);
+    assert!(has(&f, (0, 0, 255)));
+}

@@ -149,8 +149,9 @@ impl Window {
         w.id = w.alloc_id();
         w.gc = w.alloc_id();
         // CreateWindow: background-pixel (0x2) | event-mask (0x800)
-        // KeyPress, KeyRelease, ButtonPress, ButtonRelease, Exposure, StructureNotify
-        let ev_mask = 0x1 | 0x2 | 0x4 | 0x8 | 0x8000 | 0x20000;
+        // KeyPress, KeyRelease, ButtonPress, ButtonRelease, LeaveWindow, PointerMotion,
+        // Exposure, StructureNotify
+        let ev_mask = 0x1 | 0x2 | 0x4 | 0x8 | 0x20 | 0x40 | 0x8000 | 0x20000;
         w.send(
             Req::new(1, 24)
                 .u32(w.id)
@@ -368,6 +369,20 @@ impl Window {
         Ok(())
     }
 
+    /// Test aid: deliver a synthetic MotionNotify to this window through the X server.
+    pub fn send_test_motion(&mut self, x: i16, y: i16) -> R<()> {
+        let mut ev = [0u8; 32];
+        ev[0] = 6;
+        ev[12..16].copy_from_slice(&self.id.to_le_bytes()); // event window
+        ev[24..26].copy_from_slice(&x.to_le_bytes());
+        ev[26..28].copy_from_slice(&y.to_le_bytes());
+        ev[30] = 1; // same-screen
+        let id = self.id;
+        // SendEvent(propagate=false, destination, event-mask=PointerMotion)
+        self.send(Req::new(25, 0).u32(id).u32(0x40).bytes(&ev))?;
+        Ok(())
+    }
+
     fn keysym(&self, keycode: u8, shift: bool) -> u32 {
         let (min, per, syms) = &self.keymap;
         let i = (keycode.saturating_sub(*min)) as usize * *per as usize;
@@ -447,6 +462,12 @@ impl Window {
                     _ => None,
                 }
             }
+            6 => Some(Event::Motion {
+                x: u16le(p, 24) as i16 as i32,
+                y: u16le(p, 26) as i16 as i32,
+            }),
+            // LeaveNotify with mode Normal (grab/ungrab crossings are ignored).
+            8 if p[30] == 0 => Some(Event::PointerLeave),
             33 if u32le(p, 12) == self.wm_delete => Some(Event::Close),
             _ => None,
         }
@@ -455,6 +476,31 @@ impl Window {
     /// Wait up to `ms` for the next event (None on timeout). The socket is only peeked
     /// with a timeout, so a timeout never splits a packet.
     pub fn next_event_timeout(&mut self, ms: u64) -> R<Option<Event>> {
+        match self.next_event_timeout_raw(ms)? {
+            Some(e) => Ok(Some(self.coalesce(e)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Replace a motion event by the latest of the motion events that follow it without
+    /// another event in between (reads only what arrives within 1 ms).
+    fn coalesce(&mut self, mut ev: Event) -> R<Event> {
+        if !matches!(ev, Event::Motion { .. }) {
+            return Ok(ev);
+        }
+        loop {
+            match self.next_event_timeout_raw(1)? {
+                Some(e @ Event::Motion { .. }) => ev = e,
+                Some(e) => {
+                    self.pending.push_front(e);
+                    return Ok(ev);
+                }
+                None => return Ok(ev),
+            }
+        }
+    }
+
+    fn next_event_timeout_raw(&mut self, ms: u64) -> R<Option<Event>> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(ms);
         loop {
             if let Some(e) = self.pending.pop_front() {

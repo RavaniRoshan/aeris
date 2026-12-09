@@ -1,0 +1,6 @@
+smoke-governor: pids before [Some(372379), Some(372381), Some(372383)] after [Some(372379), None, Some(372383)]
+smoke-governor: journal t=255ms TrimCaches Applied tab=3 origin=null reason="Critical pressure" delta=None latency=0ms
+smoke-governor: journal t=255ms Hibernate Applied tab=3 origin=null reason="Critical pressure, idle background tab" delta=Some(-2502656) latency=5ms
+smoke-governor: restored tab pid Some(372385) surface 1689600 lifecycle Active live true
+smoke-governor: foreground kept true, background hibernated true, protected kept true, restored true
+smoke-governor: PASS

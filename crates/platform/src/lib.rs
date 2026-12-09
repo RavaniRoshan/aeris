@@ -24,6 +24,14 @@ pub enum Event {
     Scroll {
         down: bool,
     },
+    /// Pointer moved within the window (window coordinates). Consecutive motion events
+    /// already queued are coalesced into the latest one.
+    Motion {
+        x: i32,
+        y: i32,
+    },
+    /// Pointer left the window.
+    PointerLeave,
     Close,
 }
 

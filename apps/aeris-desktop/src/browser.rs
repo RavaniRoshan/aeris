@@ -336,6 +336,9 @@ impl Tab {
             Ok(frame) => {
                 self.pending = frame.navigate.clone();
                 self.edited = frame.edited_forms;
+                // Unchanged display list (e.g. pointer motion without hover styles): keep the
+                // raster.
+                let same = self.live && self.list.as_ref() == Some(&frame.list);
                 self.list = Some(frame.list.clone());
                 for u in &frame.unsupported {
                     eprintln!("unsupported: {u}");
@@ -346,7 +349,9 @@ impl Tab {
                         eprintln!("[console] {c}");
                     }
                 }
-                self.surface = raster(&frame.list, fonts, None)?;
+                if !same {
+                    self.surface = raster(&frame.list, fonts, None)?;
+                }
                 self.title = if frame.title.is_empty() {
                     self.doc_url
                         .as_ref()
@@ -462,12 +467,13 @@ impl Tab {
         let host = self.host.as_mut().unwrap();
         let r = host.input_with(&fonts.source, &fetcher, DocId(1), self.epoch, w, ev);
         let title = self.title.clone();
+        let before = self.list.clone();
         self.accept(fonts, r, w, h)?;
         net.save_cookies();
         if self.title.is_empty() {
             self.title = title;
         }
-        Ok(true)
+        Ok(before != self.list || self.pending.is_some())
     }
 }
 

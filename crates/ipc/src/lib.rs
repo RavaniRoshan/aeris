@@ -9,7 +9,7 @@ use aeris_layout::{DisplayList, Glyph, Item, Rgba};
 use aeris_text::{FaceInfo, FontCatalog};
 use std::io::{Read, Write};
 
-pub const PROTOCOL_VERSION: u32 = 9;
+pub const PROTOCOL_VERSION: u32 = 10;
 pub const MAX_MESSAGE: usize = 64 << 20;
 pub const MAX_ITEMS: usize = 2_000_000;
 pub const MAX_GLYPHS: usize = 8_000_000;
@@ -116,6 +116,12 @@ pub enum InputEvent {
         x: f32,
         y: f32,
         button: u8,
+    },
+    /// Pointer moved to (x, y) in document coordinates (drives `:hover` and mouse
+    /// over/out/enter/leave/move events).
+    MouseMove {
+        x: f32,
+        y: f32,
     },
     /// `key`/`code`: UI Events KeyboardEvent key and code values (at most 64 bytes each).
     Key {
@@ -682,6 +688,11 @@ impl ToRenderer {
                         e.f32(*y);
                         e.u8(*button);
                     }
+                    InputEvent::MouseMove { x, y } => {
+                        e.u8(3);
+                        e.f32(*x);
+                        e.f32(*y);
+                    }
                     InputEvent::Key { down, key, code } => {
                         e.u8(2);
                         e.bool(*down);
@@ -805,6 +816,13 @@ impl ToRenderer {
                             return Err(IpcError::Malformed("key length"));
                         }
                         InputEvent::Key { down, key, code }
+                    }
+                    3 => {
+                        let (x, y) = (d.f32()?, d.f32()?);
+                        if !x.is_finite() || !y.is_finite() {
+                            return Err(IpcError::Malformed("input coordinates"));
+                        }
+                        InputEvent::MouseMove { x, y }
                     }
                     _ => return Err(IpcError::Malformed("input event tag")),
                 };
@@ -1248,6 +1266,11 @@ mod tests {
                     y: 9.0,
                     button: 2,
                 },
+            },
+            ToRenderer::Input {
+                doc: DocId(7),
+                epoch: 3,
+                event: InputEvent::MouseMove { x: 4.25, y: -1.0 },
             },
             ToRenderer::Input {
                 doc: DocId(7),

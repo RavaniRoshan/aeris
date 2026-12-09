@@ -977,6 +977,56 @@ fn handle_input(p: &mut LivePage, ev: &aeris_ipc::InputEvent) -> Rendered {
                 }
             }
         }
+        InputEvent::MouseMove { x, y } => {
+            let t = hit(p, *x, *y);
+            let mk = |kind: &str| UiEvent::Mouse {
+                kind: kind.into(),
+                x: *x,
+                y: *y,
+                button: 0,
+                buttons: 0,
+            };
+            let old = p
+                .page
+                .document()
+                .hovered
+                .filter(|o| p.page.document().node(*o).is_some());
+            if old != t {
+                // UI Events 4.3.3 event order: mouseout, mouseleave (innermost first) on the
+                // old chain; mouseover, mouseenter (outermost first) on the new chain.
+                // Simplified: no relatedTarget.
+                let chain = |p: &LivePage, n: Option<aeris_dom::NodeId>| {
+                    let mut v = vec![];
+                    let mut c = n;
+                    while let Some(id) = c {
+                        v.push(id);
+                        c = p.page.document().node(id).and_then(|x| x.parent);
+                    }
+                    v
+                };
+                let (oc, nc) = (chain(p, old), chain(p, t));
+                if let Some(o) = old {
+                    fx.ui(p, &mk("mouseout"), Some(o));
+                    for n in oc.iter().filter(|n| !nc.contains(n)) {
+                        if p.page.document().name(*n).is_some() {
+                            fx.ui(p, &mk("mouseleave"), Some(*n));
+                        }
+                    }
+                }
+                p.page.document_mut().set_hovered(t);
+                if let Some(n) = t {
+                    fx.ui(p, &mk("mouseover"), Some(n));
+                    for n in nc.iter().rev().filter(|n| !oc.contains(n)) {
+                        if p.page.document().name(*n).is_some() {
+                            fx.ui(p, &mk("mouseenter"), Some(*n));
+                        }
+                    }
+                }
+            }
+            if t.is_some() {
+                fx.ui(p, &mk("mousemove"), t);
+            }
+        }
         InputEvent::Key { down, key, code } => {
             let e = UiEvent::Key {
                 kind: if *down { "keydown" } else { "keyup" }.into(),

@@ -12,6 +12,8 @@
 //! aeris-desktop --smoke-click <file.html> <x> <y>
 //!                                    present, deliver a click at page coordinates (x, y) through
 //!                                    the X server and check that the page re-rendered differently
+//! aeris-desktop --smoke-hover <file.html> <x> <y>
+//!                                    same, with pointer motion (`:hover`) instead of a click
 mod browser;
 mod ui;
 
@@ -30,20 +32,25 @@ fn main() -> ExitCode {
         return smoke_governor(args.get(1).map(String::as_str).unwrap_or(""));
     }
     let mut click: Option<(i16, i16)> = None;
+    let hover = args.first().map(String::as_str) == Some("--smoke-hover");
     let (smoke, target) = match args.as_slice() {
         [] => (false, None),
         [f] => (false, Some(f.clone())),
         [s, f] if s == "--smoke" => (true, Some(f.clone())),
-        [s, f, x, y] if s == "--smoke-click" => match (x.parse(), y.parse()) {
-            (Ok(x), Ok(y)) => {
-                click = Some((x, y));
-                (false, Some(f.clone()))
+        [s, f, x, y] if s == "--smoke-click" || s == "--smoke-hover" => {
+            match (x.parse(), y.parse()) {
+                (Ok(x), Ok(y)) => {
+                    click = Some((x, y));
+                    (false, Some(f.clone()))
+                }
+                _ => {
+                    eprintln!(
+                        "usage: aeris-desktop --smoke-click|--smoke-hover <file.html> <x> <y>"
+                    );
+                    return ExitCode::from(2);
+                }
             }
-            _ => {
-                eprintln!("usage: aeris-desktop --smoke-click <file.html> <x> <y>");
-                return ExitCode::from(2);
-            }
-        },
+        }
         _ => {
             eprintln!("usage: aeris-desktop [--smoke | --smoke-click] [file.html | URL] [x y]");
             return ExitCode::from(2);
@@ -91,6 +98,7 @@ fn main() -> ExitCode {
     // --smoke-click state: the first presented frame, and whether the click was sent.
     let mut first_frame: Option<Vec<u8>> = None;
     let mut click_sent = false;
+    let mut pointer_in_page = false;
     let step = 40;
     loop {
         // Wake up every 2 s for the resource governor when idle.
@@ -357,6 +365,29 @@ fn main() -> ExitCode {
                     }
                 }
             }
+            Event::Motion { x, y } if (*y as u32) >= CHROME_H || pointer_in_page => {
+                // Pointer over the page (document coordinates), or leaving it for the chrome.
+                let inside = *y >= CHROME_H as i32;
+                pointer_in_page = inside;
+                let scroll = b.tabs[b.active].scroll as i32;
+                let (px, py) = if inside {
+                    (*x as f32, (*y - CHROME_H as i32 + scroll) as f32)
+                } else {
+                    (-1.0, -1.0)
+                };
+                if let Some(code) = page_move(&mut b, px, py, page_h, &mut redraw) {
+                    return code;
+                }
+            }
+            Event::Motion { .. } => {}
+            Event::PointerLeave => {
+                if pointer_in_page {
+                    pointer_in_page = false;
+                    if let Some(code) = page_move(&mut b, -1.0, -1.0, page_h, &mut redraw) {
+                        return code;
+                    }
+                }
+            }
             Event::Scroll { down } => {
                 let t = &mut b.tabs[b.active];
                 let max_scroll = t.surface.h.saturating_sub(page_h);
@@ -368,7 +399,12 @@ fn main() -> ExitCode {
                 redraw = true;
             }
         }
-        if click.is_some() && matches!(ev, Event::Button { down: false, .. }) {
+        let probe_done = if hover {
+            matches!(ev, Event::Motion { .. })
+        } else {
+            matches!(ev, Event::Button { down: false, .. })
+        };
+        if click.is_some() && probe_done {
             redraw = true; // --smoke-click evaluates after the release even without a new frame
         }
         if reload {
@@ -406,23 +442,27 @@ fn main() -> ExitCode {
                         if !click_sent {
                             click_sent = true;
                             let wy = cy + CHROME_H as i16;
-                            let r = win
-                                .send_test_button(true, 1, cx, wy)
-                                .and_then(|_| win.send_test_button(false, 1, cx, wy));
+                            let r = if hover {
+                                win.send_test_motion(cx, wy)
+                            } else {
+                                win.send_test_button(true, 1, cx, wy)
+                                    .and_then(|_| win.send_test_button(false, 1, cx, wy))
+                            };
                             if let Err(e) = r {
                                 eprintln!("smoke-click: SendEvent failed: {e:?}");
                                 return ExitCode::from(6);
                             }
                         }
                     }
-                    Some(before) if matches!(ev, Event::Button { down: false, .. }) => {
+                    Some(before) if probe_done => {
                         let changed = before
                             .chunks(4)
                             .zip(img.chunks(4))
                             .filter(|(a, b)| a[..3] != b[..3])
                             .count();
                         println!(
-                            "smoke-click: {changed} pixels changed after click at ({cx}, {cy})"
+                            "smoke-click: {changed} pixels changed after {} at ({cx}, {cy})",
+                            if hover { "pointer motion" } else { "click" }
                         );
                         return if changed > 0 {
                             println!("smoke-click: PASS");
@@ -539,4 +579,28 @@ fn smoke_governor(file: &str) -> ExitCode {
         println!("smoke-governor: FAIL");
         ExitCode::from(6)
     }
+}
+
+/// Forward pointer motion to the active page; `Some(code)` on a fatal error.
+fn page_move(b: &mut Browser, x: f32, y: f32, page_h: u32, redraw: &mut bool) -> Option<ExitCode> {
+    let fonts = &b.fonts;
+    let net = b.net.clone();
+    let t = &mut b.tabs[b.active];
+    match t.input(
+        fonts,
+        &net,
+        aeris_ipc::InputEvent::MouseMove { x, y },
+        page_h,
+    ) {
+        Ok(shown) => *redraw |= shown,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return Some(ExitCode::from(3));
+        }
+    }
+    if let Err(e) = b.follow_pending() {
+        eprintln!("error: {e}");
+        return Some(ExitCode::from(3));
+    }
+    None
 }

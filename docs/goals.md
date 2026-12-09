@@ -16,18 +16,18 @@ Status values: DONE (evidence in logs), IN-PROGRESS, TODO, BLOCKED(reason). "Lau
 | G-M2c | Block/inline layout + display list | M2 | DONE (subset) |
 | G-M2d | System fonts, shaping, CPU raster, PNG CLI | M2 | DONE (Linux) |
 | G-M2e | Native desktop window showing a fixture | M0/M2 | DONE (Linux X11 only, ADR 0004) |
-| G-M2f | WPT reftests with denominator | M2 | IN-PROGRESS: runner; css/CSS2 4586/6257, css/css-flexbox 583/1029 (pinned 36adfd3) |
+| G-M2f | WPT reftests with denominator | M2 | IN-PROGRESS: runner; css/CSS2 4586/6257, css/css-flexbox 590/1029 (pinned 36adfd3) |
 | G-M3a | JS lexer + parser (declared subset) | M3 | DONE (subset) |
 | G-M3b | Bytecode compiler, interpreter, precise GC | M3 | DONE (subset) |
 | G-M3c | Builtins subset + standalone shell | M3 | DONE (subset) |
 | G-M3d | Test262 harness with published denominator | M3 | DONE (pinned 2e72a64; see implementation-status) |
-| G-M3e | Classes, destructuring, spread, iterators, generators, Promise/jobs, RegExp, Symbol, Map/Set | M3/M10 | DONE (plus eval, Date, TypedArrays, JSON, weak refs, Proxy, BigInt, async generators, for-await, iterator helpers); modules done (Test262 78225/103010); remaining: Intl, Temporal, `with`, RegExp properties of strings, exotic module namespaces |
+| G-M3e | Classes, destructuring, spread, iterators, generators, Promise/jobs, RegExp, Symbol, Map/Set | M3/M10 | DONE (plus eval, Date, TypedArrays, JSON, weak refs, Proxy, BigInt, async generators, for-await, iterator helpers); modules done (Test262 78228/103010); remaining: Intl, Temporal, `with`, RegExp properties of strings, exotic module namespaces |
 | G-M4a | Linux renderer sandbox + adversarial tests | M4 | DONE (Linux x86_64) |
 | G-M4b | Brokered fonts | M4 | DONE |
 | G-M4c | Typed IPC, renderer process, crash isolation, desktop integration | M4 | DONE (Linux) |
 | G-M4d | Windows/macOS sandboxes, GPU/utility processes, async IPC | M4 | TODO (no Windows/macOS machine here) |
 | G-M5a | DOM bindings, events, timers, scripts in sandboxed renderer | M5 | DONE (subset) |
-| G-M5b | Input events + hit testing, layout queries, getComputedStyle, cross-heap DOM GC | M5 | IN-PROGRESS: mouse/key events, hit testing, CSSOM View geometry, getComputedStyle, focus, text input, forms (GET), link navigation done; hover (pointer motion), renderer scrolling, cross-heap GC TODO |
+| G-M5b | Input events + hit testing, layout queries, getComputedStyle, cross-heap DOM GC | M5 | IN-PROGRESS: mouse/key events, hit testing, CSSOM View geometry, getComputedStyle, focus, text input, forms (GET), link navigation, hover (pointer motion) done; renderer scrolling, cross-heap GC TODO |
 | G-M6 | Network, TLS, security policy, online gate | M6 | IN-PROGRESS: HTTP/1.1+TLS client, loopback-only policy, navigation, brokered subresources (ADR 0010), fetch() with CORS, cookies, localStorage done; HTTP cache, POST/request bodies, CSP, iframes, site isolation, HSTS, certificate UI TODO; online gate CLOSED |
 | G-M7 | Desktop UI: tabs, address bar with origin display, history | M7 | IN-PROGRESS: Linux X11 tabs/address bar/history done; link navigation, selection/clipboard, downloads, Windows/macOS shells TODO |
 | G-M9 | Resource governor: sampling, pressure, lifecycle policy, diagnostics | M9 | IN-PROGRESS: Linux sampling, pressure with hysteresis, deterministic policy, hibernate/trim/restore, aeris:memory, journal done; benchmarks, OS pressure events, Windows/macOS TODO |

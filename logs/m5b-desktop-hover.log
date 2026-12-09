@@ -1,0 +1,6 @@
+renderer pid=376426 seccomp=true namespaces=true
+smoke-click: 59961 pixels changed after pointer motion at (50, 50)
+smoke-click: PASS
+renderer pid=376429 seccomp=true namespaces=true
+smoke-click: 0 pixels changed after pointer motion at (500, 500)
+smoke-click: FAIL

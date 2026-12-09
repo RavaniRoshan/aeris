@@ -468,8 +468,9 @@ pub(crate) fn new_mouse_event(
     button: i16,
     buttons: u16,
 ) -> ObjRef {
-    // mousemove is not cancelable in practice for our purposes; others bubble and cancel.
-    let e = new_event(vm, proto, ty, true, ty != "mousemove");
+    // UI Events 3.4: mouseenter/mouseleave neither bubble nor cancel; the others do both.
+    let boundary = matches!(ty, "mouseenter" | "mouseleave");
+    let e = new_event(vm, proto, ty, !boundary, !boundary);
     let (x, y) = (x as f64, y as f64);
     for (k, v) in [
         ("screenX", x),
