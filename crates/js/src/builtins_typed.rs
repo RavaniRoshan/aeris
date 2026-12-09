@@ -918,7 +918,7 @@ fn same_value_zero(a: f64, b: f64) -> bool {
 fn ta_method(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
     let name = vm.native_name;
     let (o, v, len) = validate(vm, &t, name)?;
-        rooted(vm, std::slice::from_ref(&t), |vm| {
+    rooted(vm, std::slice::from_ref(&t), |vm| {
         ta_method_inner(vm, name, t.clone(), o, v, len, a)
     })
 }
@@ -1232,7 +1232,7 @@ fn ta_method_inner(
                 };
                 let rv = view(vm, r).unwrap();
                 let fin = fin.min(len2 as f64) as usize;
-                                for (n, i) in (k as usize..fin).enumerate() {
+                for (n, i) in (k as usize..fin).enumerate() {
                     let x = get_el(vm, &v, i).unwrap_or(0.0);
                     if rv.kind == v.kind {
                         put_el(vm, &rv, n, x);

@@ -1,0 +1,37 @@
+Diff in /home/shiva/Rustanium/crates/js/src/builtins_typed.rs:918:
+ fn ta_method(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+     let name = vm.native_name;
+     let (o, v, len) = validate(vm, &t, name)?;
+[31m-        rooted(vm, std::slice::from_ref(&t), |vm| {
+(B[m[32m+    rooted(vm, std::slice::from_ref(&t), |vm| {
+(B[m         ta_method_inner(vm, name, t.clone(), o, v, len, a)
+     })
+ }
+Diff in /home/shiva/Rustanium/crates/js/src/builtins_typed.rs:1232:
+                 };
+                 let rv = view(vm, r).unwrap();
+                 let fin = fin.min(len2 as f64) as usize;
+[31m-                                for (n, i) in (k as usize..fin).enumerate() {
+(B[m[32m+                for (n, i) in (k as usize..fin).enumerate() {
+(B[m                     let x = get_el(vm, &v, i).unwrap_or(0.0);
+                     if rv.kind == v.kind {
+                         put_el(vm, &rv, n, x);
+Diff in /home/shiva/Rustanium/crates/js/src/vm_tests.rs:639:
+ 
+ #[test]
+ fn typed_arrays_buffers_dataview() {
+[31m-    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/typed.js")).unwrap();
+(B[m[31m-    let expected = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/typed.out")).unwrap();
+(B[m[32m+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/typed.js"))
+(B[m[32m+        .unwrap();
+(B[m[32m+    let expected =
+(B[m[32m+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/typed.out"))
+(B[m[32m+            .unwrap();
+(B[m     assert_eq!(run(&src), expected.trim_end());
+[31m-    assert_eq!(run("try { new Uint8Array({length: 2 ** 53}) } catch (e) { console.log(e.name) }"), "RangeError");
+(B[m[32m+    assert_eq!(
+(B[m[32m+        run("try { new Uint8Array({length: 2 ** 53}) } catch (e) { console.log(e.name) }"),
+(B[m[32m+        "RangeError"
+(B[m[32m+    );
+(B[m }
+ 
