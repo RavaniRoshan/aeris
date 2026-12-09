@@ -9,7 +9,7 @@ use aeris_layout::{DisplayList, Glyph, Item, Rgba};
 use aeris_text::{FaceInfo, FontCatalog};
 use std::io::{Read, Write};
 
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 pub const MAX_MESSAGE: usize = 64 << 20;
 pub const MAX_ITEMS: usize = 2_000_000;
 pub const MAX_GLYPHS: usize = 8_000_000;
@@ -107,6 +107,7 @@ pub enum InputEvent {
 
 pub const MAX_KEY_LEN: usize = 64;
 pub const MAX_URL_LEN: usize = 8192;
+pub const MAX_TITLE_LEN: usize = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResourceKind {
@@ -160,6 +161,8 @@ pub enum ToBrowser {
         list: DisplayList,
         unsupported: Vec<String>,
         console: Vec<String>,
+        /// Document title (untrusted page content; at most MAX_TITLE_LEN bytes).
+        title: String,
     },
     LoadError {
         doc: DocId,
@@ -690,6 +693,7 @@ impl ToBrowser {
                 list,
                 unsupported,
                 console,
+                title,
             } => {
                 e.u8(4);
                 e.u64(doc.0);
@@ -701,6 +705,7 @@ impl ToBrowser {
                         e.str(u);
                     }
                 }
+                e.str(title);
             }
             ToBrowser::LoadError {
                 doc,
@@ -748,12 +753,17 @@ impl ToBrowser {
                     }
                 }
                 let [unsupported, console] = lists;
+                let title = d.str()?;
+                if title.len() > MAX_TITLE_LEN {
+                    return Err(IpcError::Malformed("title length"));
+                }
                 ToBrowser::Frame {
                     doc,
                     epoch,
                     list,
                     unsupported,
                     console,
+                    title,
                 }
             }
             5 => ToBrowser::LoadError {
@@ -1010,6 +1020,7 @@ mod tests {
                 list: sample_list(),
                 unsupported: vec!["x".into()],
                 console: vec!["c".into()],
+                title: "T".into(),
             },
             ToBrowser::LoadError {
                 doc: DocId(1),
@@ -1068,6 +1079,7 @@ mod tests {
             list: sample_list(),
             unsupported: vec![],
             console: vec![],
+            title: String::new(),
         }
         .encode();
         for n in 0..full.len() {

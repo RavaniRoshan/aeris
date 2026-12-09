@@ -62,6 +62,8 @@ pub struct Window {
     wm_delete: u32,
     keymap: (u8, u8, Vec<u32>),
     pending: VecDeque<Event>,
+    /// X modifier state of the last key/button event.
+    last_state: u16,
     pub width: u32,
     pub height: u32,
 }
@@ -137,6 +139,7 @@ impl Window {
             wm_delete: 0,
             keymap: (min_kc, 0, vec![]),
             pending: VecDeque::new(),
+            last_state: 0,
             width,
             height,
         };
@@ -380,7 +383,20 @@ impl Window {
         }
     }
 
+    /// Modifiers held during the last key or button event.
+    pub fn modifiers(&self) -> crate::Modifiers {
+        let s = self.last_state;
+        crate::Modifiers {
+            shift: s & 1 != 0,
+            ctrl: s & 4 != 0,
+            alt: s & 8 != 0,
+        }
+    }
+
     fn decode(&mut self, p: &[u8]) -> Option<Event> {
+        if matches!(p[0] & 0x7f, 2..=5) {
+            self.last_state = u16le(p, 28);
+        }
         match p[0] & 0x7f {
             12 => Some(Event::Expose),
             22 => {

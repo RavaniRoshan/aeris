@@ -1,0 +1,463 @@
+//! Tabs, navigation, history and frame composition (browser process).
+use crate::ui::{self, ChromeView, TabView, CHROME_H};
+use aeris_content::{HostError, RendererHost};
+use aeris_ipc::DocId;
+
+/// A rasterized surface (RGBA8, opaque).
+#[derive(Default, Clone)]
+pub struct Surface {
+    pub rgba: Vec<u8>,
+    pub w: u32,
+    pub h: u32,
+}
+
+pub fn raster(
+    list: &aeris_layout::DisplayList,
+    fonts: &aeris_text::SystemFonts,
+    max_h: Option<u32>,
+) -> Result<Surface, String> {
+    let r = aeris_raster::rasterize(list, fonts, max_h).map_err(|e| format!("{e:?}"))?;
+    if r.clipped {
+        eprintln!("warning: page clipped to {} px", r.pixmap.height());
+    }
+    Ok(Surface {
+        w: r.pixmap.width(),
+        h: r.pixmap.height(),
+        rgba: r
+            .pixmap
+            .pixels()
+            .iter()
+            .flat_map(|p| {
+                let c = p.demultiply();
+                [c.red(), c.green(), c.blue(), 255]
+            })
+            .collect(),
+    })
+}
+
+/// Lay out trusted internal markup in this process (never page content).
+pub fn internal_layout(
+    html: &str,
+    fonts: &aeris_text::SystemFonts,
+    w: u32,
+    h: u32,
+) -> Result<(aeris_dom::Document, aeris_layout::Layout), String> {
+    let doc =
+        aeris_dom::parse(html, aeris_html::Limits::default()).map_err(|e| format!("{e:?}"))?;
+    let ctx = aeris_style::Context {
+        viewport_w: w as f32,
+        viewport_h: h as f32,
+        scripting: false,
+    };
+    let styles = aeris_style::compute(&doc, ctx);
+    let lay = aeris_layout::layout(&doc, &styles, fonts, ctx);
+    Ok((doc, lay))
+}
+
+pub struct Tab {
+    /// History entries and the current position.
+    pub history: Vec<aeris_net::Url>,
+    pub pos: usize,
+    /// Final URL of the shown document (after redirects); None for internal pages.
+    pub doc_url: Option<aeris_net::Url>,
+    pub title: String,
+    pub surface: Surface,
+    pub scroll: u32,
+    /// The frame comes from the renderer (input can be forwarded).
+    pub live: bool,
+    pub error: bool,
+    host: Option<RendererHost>,
+    epoch: u32,
+    width: u32,
+    policy: aeris_net::Policy,
+    pub status: String,
+}
+
+pub fn policy_for(url: &aeris_net::Url) -> aeris_net::Policy {
+    let mut policy = aeris_net::Policy {
+        max_body_bytes: 16 << 20,
+        ..aeris_net::Policy::default()
+    };
+    if url.scheme() == "file" {
+        // A local document may load files from its own directory (and below) only.
+        if let Ok(p) = url.to_file_path() {
+            policy.file_root = p.parent().map(|d| d.to_path_buf());
+        }
+    }
+    policy
+}
+
+/// Fetch the top-level document: (final URL, HTML text).
+pub fn fetch_document(
+    url: &aeris_net::Url,
+    policy: &aeris_net::Policy,
+) -> Result<(aeris_net::Url, String), String> {
+    let r = aeris_net::fetch(url, policy).map_err(|e| e.to_string())?;
+    if !r.ok() {
+        return Err(format!(
+            "The server answered with HTTP status {}.",
+            r.status
+        ));
+    }
+    let (mime, charset) = r.mime();
+    if !matches!(mime.as_str(), "text/html" | "" | "application/octet-stream") {
+        return Err(format!("Content of type {mime} cannot be displayed yet."));
+    }
+    if let Some(c) = charset.filter(|c| c != "utf-8" && c != "us-ascii") {
+        return Err(format!(
+            "Text encoding {c} is not supported yet (UTF-8 only)."
+        ));
+    }
+    let html = String::from_utf8(r.body).map_err(|_| {
+        "The document is not valid UTF-8 (other encodings are not supported yet).".to_string()
+    })?;
+    Ok((r.url, html))
+}
+
+impl Tab {
+    pub fn new() -> Tab {
+        Tab {
+            history: vec![],
+            pos: 0,
+            doc_url: None,
+            title: "New tab".into(),
+            surface: Surface::default(),
+            scroll: 0,
+            live: false,
+            error: false,
+            host: None,
+            epoch: 0,
+            width: 0,
+            policy: aeris_net::Policy::default(),
+            status: String::new(),
+        }
+    }
+
+    pub fn current(&self) -> Option<&aeris_net::Url> {
+        self.history.get(self.pos)
+    }
+
+    pub fn can_back(&self) -> bool {
+        self.pos > 0 && !self.history.is_empty()
+    }
+    pub fn can_forward(&self) -> bool {
+        self.pos + 1 < self.history.len()
+    }
+
+    /// Navigate to a new URL (adds a history entry).
+    pub fn navigate(&mut self, url: aeris_net::Url) {
+        if !self.history.is_empty() {
+            self.history.truncate(self.pos + 1);
+            self.pos += 1;
+        }
+        self.history.push(url);
+        self.pos = self.history.len() - 1;
+        self.scroll = 0;
+    }
+
+    fn show_internal(
+        &mut self,
+        fonts: &aeris_text::SystemFonts,
+        title: &str,
+        html: &str,
+        w: u32,
+        h: u32,
+    ) -> Result<(), String> {
+        let (_, lay) = internal_layout(html, fonts, w, h)?;
+        self.surface = raster(&aeris_layout::display_list(&lay), fonts, None)?;
+        self.title = title.to_string();
+        self.live = false;
+        Ok(())
+    }
+
+    /// (Re)load the current history entry into a viewport of `w` x `h`.
+    pub fn load(&mut self, fonts: &aeris_text::SystemFonts, w: u32, h: u32) -> Result<(), String> {
+        self.width = w;
+        self.error = false;
+        let Some(url) = self.current().cloned() else {
+            self.doc_url = None;
+            return self.show_internal(fonts, "New tab", &ui::new_tab_page(), w, h);
+        };
+        if self.host.as_ref().is_none_or(|h| !h.is_alive()) {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            match RendererHost::spawn(
+                &exe,
+                &["--type=renderer"],
+                aeris_text::FontSource::catalog(&fonts.source),
+            ) {
+                Ok(h) => {
+                    self.status = format!(
+                        "renderer pid={} seccomp=true namespaces={}",
+                        h.pid, h.namespaces
+                    );
+                    self.host = Some(h);
+                }
+                Err(HostError::SandboxUnavailable) => {
+                    self.status = "sandbox unavailable".into();
+                    self.error = true;
+                    let p = ui::internal_page(
+                        "Sandbox unavailable",
+                        "Aeris will not display web content without its process sandbox on this system.",
+                    );
+                    return self.show_internal(fonts, "Sandbox unavailable", &p, w, h);
+                }
+                Err(e) => return Err(format!("cannot start renderer: {e:?}")),
+            }
+        }
+        self.epoch += 1;
+        self.policy = policy_for(&url);
+        // Navigation: the browser process fetches the document (renderers have no network).
+        let (final_url, html) = match fetch_document(&url, &self.policy) {
+            Ok(x) => x,
+            Err(m) => {
+                // The URL is user input, not page content: safe to report locally.
+                eprintln!("navigation failed: {m}");
+                self.doc_url = Some(url.clone());
+                self.error = true;
+                let p = ui::internal_page("This page could not be loaded", &m);
+                return self.show_internal(fonts, "Not loaded", &p, w, h);
+            }
+        };
+        self.doc_url = Some(final_url.clone());
+        let fetcher = aeris_content::NetFetcher {
+            policy: self.policy.clone(),
+            document: final_url.clone(),
+        };
+        let host = self.host.as_mut().unwrap();
+        let r = host.load_with(
+            &fonts.source,
+            &fetcher,
+            DocId(1),
+            self.epoch,
+            final_url.as_str(),
+            &html,
+            w,
+            h,
+        );
+        self.accept(fonts, r, w, h)
+    }
+
+    fn accept(
+        &mut self,
+        fonts: &aeris_text::SystemFonts,
+        r: Result<aeris_content::Frame, HostError>,
+        w: u32,
+        h: u32,
+    ) -> Result<(), String> {
+        match r {
+            Ok(frame) => {
+                for u in &frame.unsupported {
+                    eprintln!("unsupported: {u}");
+                }
+                // Console output is page content: printed only when the user opts in.
+                if std::env::var_os("AERIS_DEVTOOLS_CONSOLE").is_some() {
+                    for c in &frame.console {
+                        eprintln!("[console] {c}");
+                    }
+                }
+                self.surface = raster(&frame.list, fonts, None)?;
+                self.title = if frame.title.is_empty() {
+                    self.doc_url
+                        .as_ref()
+                        .map(|u| u.to_string())
+                        .unwrap_or_default()
+                } else {
+                    frame.title
+                };
+                self.live = true;
+                Ok(())
+            }
+            Err(HostError::Load(m)) => {
+                self.error = true;
+                let p = ui::internal_page("This page uses unsupported features", &m);
+                self.show_internal(fonts, "Unsupported", &p, w, h)
+            }
+            Err(e) => {
+                eprintln!("renderer failure: {e:?}");
+                self.status = format!("renderer failure: {e:?}");
+                self.error = true;
+                let p = ui::internal_page(
+                    "This page crashed",
+                    "The renderer process stopped. Other tabs are not affected.",
+                );
+                self.show_internal(fonts, "Crashed", &p, w, h)
+            }
+        }
+    }
+
+    /// Forward input to the page; true if a new frame was shown.
+    pub fn input(
+        &mut self,
+        fonts: &aeris_text::SystemFonts,
+        ev: aeris_ipc::InputEvent,
+        h: u32,
+    ) -> Result<bool, String> {
+        if !self.live || self.host.as_ref().is_none_or(|h| !h.is_alive()) {
+            return Ok(false);
+        }
+        let Some(doc) = self.doc_url.clone() else {
+            return Ok(false);
+        };
+        let fetcher = aeris_content::NetFetcher {
+            policy: self.policy.clone(),
+            document: doc,
+        };
+        let w = self.width;
+        let host = self.host.as_mut().unwrap();
+        let r = host.input_with(&fonts.source, &fetcher, DocId(1), self.epoch, w, ev);
+        let title = self.title.clone();
+        self.accept(fonts, r, w, h)?;
+        if self.title.is_empty() {
+            self.title = title;
+        }
+        Ok(true)
+    }
+}
+
+/// Which chrome control a point hits.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChromeHit {
+    Tab(usize),
+    NewTab,
+    Back,
+    Forward,
+    Reload,
+    Address,
+    None,
+}
+
+pub struct Browser {
+    pub fonts: aeris_text::SystemFonts,
+    pub tabs: Vec<Tab>,
+    pub active: usize,
+    /// Address bar text being edited, and whether the next keystroke replaces it.
+    pub editing: Option<(String, bool)>,
+    pub ww: u32,
+    pub wh: u32,
+    chrome: Option<(aeris_dom::Document, aeris_layout::Layout, Surface)>,
+}
+
+impl Browser {
+    pub fn new(fonts: aeris_text::SystemFonts, ww: u32, wh: u32) -> Browser {
+        Browser {
+            fonts,
+            tabs: vec![Tab::new()],
+            active: 0,
+            editing: None,
+            ww,
+            wh,
+            chrome: None,
+        }
+    }
+
+    pub fn page_h(&self) -> u32 {
+        self.wh.saturating_sub(CHROME_H).max(1)
+    }
+
+    pub fn tab(&mut self) -> &mut Tab {
+        &mut self.tabs[self.active]
+    }
+
+    pub fn load_active(&mut self) -> Result<(), String> {
+        let (w, h) = (self.ww, self.page_h());
+        let fonts = &self.fonts;
+        let r = self.tabs[self.active].load(fonts, w, h);
+        self.invalidate_chrome();
+        r
+    }
+
+    pub fn invalidate_chrome(&mut self) {
+        self.chrome = None;
+    }
+
+    fn chrome_view(&self) -> String {
+        let t = &self.tabs[self.active];
+        let v = ChromeView {
+            tabs: self
+                .tabs
+                .iter()
+                .enumerate()
+                .map(|(i, t)| TabView {
+                    title: &t.title,
+                    active: i == self.active,
+                })
+                .collect(),
+            url: t.doc_url.as_ref().or(t.current()),
+            editing: self.editing.as_ref().map(|(s, _)| s.as_str()),
+            can_back: t.can_back(),
+            can_forward: t.can_forward(),
+            loading_error: t.error,
+        };
+        ui::chrome_html(&v, self.ww)
+    }
+
+    fn ensure_chrome(&mut self) -> Result<(), String> {
+        if self.chrome.is_none() {
+            let html = self.chrome_view();
+            let (doc, lay) = internal_layout(&html, &self.fonts, self.ww, CHROME_H)?;
+            let s = raster(
+                &aeris_layout::display_list(&lay),
+                &self.fonts,
+                Some(CHROME_H),
+            )?;
+            self.chrome = Some((doc, lay, s));
+        }
+        Ok(())
+    }
+
+    pub fn hit_chrome(&mut self, x: i32, y: i32) -> ChromeHit {
+        if self.ensure_chrome().is_err() {
+            return ChromeHit::None;
+        }
+        let (doc, lay, _) = self.chrome.as_ref().unwrap();
+        let mut n = aeris_layout::hit_test(lay, x as f32, y as f32);
+        // Walk up to the nearest element with an id.
+        while let Some(id) = n {
+            if let Some(v) = doc.attr(id, "id") {
+                return match v {
+                    "newtab" => ChromeHit::NewTab,
+                    "back" => ChromeHit::Back,
+                    "fwd" => ChromeHit::Forward,
+                    "reload" => ChromeHit::Reload,
+                    "addr" => ChromeHit::Address,
+                    t => t
+                        .strip_prefix("tab-")
+                        .and_then(|i| i.parse().ok())
+                        .map(ChromeHit::Tab)
+                        .unwrap_or(ChromeHit::None),
+                };
+            }
+            n = doc.node(id).and_then(|x| x.parent);
+        }
+        ChromeHit::None
+    }
+
+    /// The full window image: chrome on top, the active tab's viewport below.
+    pub fn compose(&mut self) -> Result<Vec<u8>, String> {
+        self.ensure_chrome()?;
+        let (ww, wh) = (self.ww, self.wh);
+        let mut out = vec![255u8; (ww * wh * 4) as usize];
+        let chrome = &self.chrome.as_ref().unwrap().2;
+        let blit = |out: &mut Vec<u8>, s: &Surface, sy0: u32, dy0: u32, rows: u32| {
+            let cw = ww.min(s.w) as usize;
+            for r in 0..rows {
+                let (sy, dy) = (sy0 + r, dy0 + r);
+                if sy >= s.h || dy >= wh {
+                    break;
+                }
+                let src = &s.rgba[(sy * s.w) as usize * 4..][..cw * 4];
+                out[(dy * ww) as usize * 4..][..cw * 4].copy_from_slice(src);
+            }
+        };
+        blit(&mut out, chrome, 0, 0, CHROME_H.min(wh));
+        let t = &self.tabs[self.active];
+        blit(
+            &mut out,
+            &t.surface,
+            t.scroll,
+            CHROME_H,
+            wh.saturating_sub(CHROME_H),
+        );
+        Ok(out)
+    }
+}

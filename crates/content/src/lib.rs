@@ -183,6 +183,25 @@ struct Rendered {
     list: DisplayList,
     unsupported: Vec<String>,
     console: Vec<String>,
+    title: String,
+}
+
+/// The document title (HTML "document.title" getter: first <title>, whitespace collapsed),
+/// with control characters removed and length capped for the browser UI.
+fn document_title(doc: &aeris_dom::Document) -> String {
+    let Some(t) = doc.find_first("title") else {
+        return String::new();
+    };
+    let raw = doc.text_content(t);
+    let collapsed: String = raw.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = String::new();
+    for c in collapsed.chars().filter(|c| !c.is_control()) {
+        if out.len() + c.len_utf8() > 200 {
+            break;
+        }
+        out.push(c);
+    }
+    out
 }
 
 const MAX_CONSOLE_LINES: usize = 1000;
@@ -388,6 +407,7 @@ fn frame_of(p: &LivePage, extra_unsupported: Vec<String>, console: Vec<String>) 
         list: aeris_layout::display_list(&c.layout),
         unsupported,
         console,
+        title: document_title(p.page.document()),
     }
 }
 
@@ -557,6 +577,7 @@ pub fn renderer_main() -> ! {
                 list: r.list,
                 unsupported: r.unsupported,
                 console: r.console,
+                title: r.title,
             },
         ),
         Err(message) => send(
@@ -637,6 +658,8 @@ pub struct Frame {
     pub unsupported: Vec<String>,
     /// Page console output (page content: do not log unless the user enabled it).
     pub console: Vec<String>,
+    /// Document title (untrusted page content: escape before display).
+    pub title: String,
 }
 
 /// Fetches subresources for a renderer, applying the browser's network policy.
@@ -934,6 +957,7 @@ impl RendererHost {
                     list,
                     unsupported,
                     console,
+                    title,
                 } => {
                     if d != doc || e != epoch {
                         self.kill();
@@ -949,6 +973,7 @@ impl RendererHost {
                         list,
                         unsupported,
                         console,
+                        title,
                     });
                 }
                 ToBrowser::LoadError {

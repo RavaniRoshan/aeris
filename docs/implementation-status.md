@@ -95,7 +95,7 @@ Parse-error reporting is not implemented, so the suites' error lists are not com
 - CSS: @font-face, @supports, @namespace, @page and other at-rules besides @media/@import; custom properties and `var()`; `min()`/`max()`/`clamp()` and other math functions besides `calc()`; calc() in non-length values (numbers, colors, angles); vertical writing modes (`writing-mode`, `text-orientation`); `aspect-ratio`; transforms; multiple backgrounds; `background-size`.
 - Layout: `::first-line` styles (reported, not applied), grid (laid out as block, reported), multi-column, `position: sticky` (laid out as relative, reported), list-style-image, SVG and other replaced content besides PNG `<img>`, bidi reordering, UAX #14 line breaking (breaks at spaces only), `flex-line-count`, flex baseline alignment across multi-line containers. Collapsed table borders use a widest-wins approximation.
 - Paint: tree-order painting equals CSS 2.2 Appendix E only for non-overlapping normal flow; underline offset/thickness approximated.
-- Not started: storage, resource governor (M9), browser UI (tabs, address bar: M7), GPU process. Network (M6) phase 1 is loopback-only (see below).
+- Not started: storage, resource governor (M9), GPU process. Browser UI (M7) is in progress (see below). Network (M6) phase 1 is loopback-only (see below).
 
 ## Checks
 | Check | Result | Log |
@@ -259,4 +259,14 @@ All section 8 gates. No license chosen (owner decision). No platform except Linu
   - `aeris-net` unit tests against in-process loopback HTTP and HTTPS servers, using a test CA in `crates/net/src/testdata` that is trusted only via `extra_roots`. HTTPS without the CA fails with a certificate error.
   - Content integration test `subresources_are_fetched_by_the_browser_with_policy`: a real sandboxed renderer, with the stylesheet, script and image fetched over loopback, and an Internet script blocked.
   - Acceptance `desktop-http`: an X11 smoke test of tests/fixtures/m6-subresources.html served by a local `python3 -m http.server`.
+
+### M7 phase 1: browser UI (2026-12-09)
+- Desktop (X11) has browser chrome rendered by the engine in the browser process from trusted markup, where every title, URL and typed string is HTML-escaped (`apps/aeris-desktop/src/ui.rs`). It has a tab strip and a toolbar with Back, Forward, Reload and an address bar with an origin/security label ("Local file", "Not secure" for http, "Loopback (TLS)" for https). Screenshot: artifacts/m7-chrome.png.
+- Tabs: each tab has its own history and its own sandboxed renderer process (crash isolation per tab). Ctrl+T opens a tab and Ctrl+W closes one; Ctrl+Tab and Ctrl+Shift+Tab switch; clicking a tab activates it. Ctrl+Q quits; Esc no longer quits and instead cancels address editing.
+- Address bar: Ctrl+L or a click starts editing (the first keystroke replaces the text), Enter navigates, Esc cancels.
+  - Accepted input: URLs (http, https, file, data); existing local paths; `/`, `./`, `../` and `~/` paths; bare host names, which get `http://` (and are still blocked unless loopback).
+  - Anything else gets an explicit "Searching is not available" page; there is no search provider.
+- History: Back/Forward buttons, Alt+Left/Right, F5 reload. Page titles come from `<title>` (IPC protocol v4 Frame.title: control characters stripped, at most 200 bytes from the renderer, at most 1024 accepted by the decoder).
+- Not done: text selection and clipboard in the address bar, a caret position other than the end, link navigation from pages (no default actions yet), favicons, downloads, a bookmarks/history UI, settings, multiple windows, native title updates, HiDPI scaling, Windows and macOS shells.
+- Tests: `ui::tests::address_input`, `ui::tests::chrome_escapes_untrusted_text`, and the acceptance smoke tests (click coordinates are now relative to the page area below the 72 px chrome).
 
