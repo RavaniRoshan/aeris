@@ -680,6 +680,8 @@ pub struct Vm {
     pub async_generator_proto: Option<ObjRef>,
     pub async_generator_function_proto: Option<ObjRef>,
     pub async_from_sync_proto: Option<ObjRef>,
+    /// [[TemplateMap]]: template objects by site identity (the Rc keeps the key alive).
+    template_cache: HashMap<usize, (Rc<crate::ast::TemplateSite>, ObjRef)>,
 }
 
 #[derive(Clone, Copy)]
@@ -871,6 +873,7 @@ impl Vm {
             async_generator_proto: None,
             async_generator_function_proto: None,
             async_from_sync_proto: None,
+            template_cache: HashMap::new(),
         };
         crate::builtins::install(&mut vm);
         crate::builtins_core::install(&mut vm);
@@ -1045,6 +1048,7 @@ impl Vm {
             }
         };
         work.extend(self.host_roots.iter().copied());
+        work.extend(self.template_cache.values().map(|(_, o)| *o));
         work.extend(self.gen_stack.iter().copied());
         work.extend(self.kept_alive.iter().copied());
         for (v, _) in self.global_lex.values() {
@@ -3670,6 +3674,20 @@ impl Vm {
                         return Err(Abrupt::Throw(v));
                     }
                 }
+                Op::JumpIfNullish(t, d) => {
+                    let n = self.stack.len();
+                    if matches!(
+                        self.stack[n - 1 - d as usize],
+                        Value::Undefined | Value::Null
+                    ) {
+                        frame!().pc = t as usize;
+                    }
+                }
+                Op::TemplateObject(k) => {
+                    let site = frame!().code.code.templates[k as usize].clone();
+                    let v = self.template_object(site)?;
+                    self.stack.push(v);
+                }
                 Op::ThrowTypeError(k) => {
                     let m = rust_string(&frame!().code.code.consts[k as usize]);
                     throw!(self, TypeError, "{m}");
@@ -4833,6 +4851,43 @@ impl Vm {
             }
         }
         res
+    }
+
+    /// GetTemplateObject (13.2.8.4): one frozen template array per site, cached per realm.
+    fn template_object(&mut self, site: Rc<crate::ast::TemplateSite>) -> Result<Value, Abrupt> {
+        let id = Rc::as_ptr(&site) as usize;
+        if let Some((_, o)) = self.template_cache.get(&id) {
+            return Ok(Value::Obj(*o));
+        }
+        let cooked: Vec<Value> = site
+            .cooked
+            .iter()
+            .map(|c| match c {
+                Some(s) => Value::Str(s.clone().into()),
+                None => Value::Undefined,
+            })
+            .collect();
+        let raw: Vec<Value> = site
+            .raw
+            .iter()
+            .map(|s| Value::Str(s.clone().into()))
+            .collect();
+        let t = self.new_array(cooked);
+        self.temp_roots.push(Value::Obj(t));
+        let r = self.new_array(raw);
+        self.temp_roots.push(Value::Obj(r));
+        let res = (|| {
+            self.set_integrity_level(r, true)?;
+            self.heap
+                .get_mut(t)
+                .props
+                .define(key("raw"), Value::Obj(r), 0);
+            self.set_integrity_level(t, true)
+        })();
+        self.temp_roots.truncate(self.temp_roots.len() - 2);
+        res?;
+        self.template_cache.insert(id, (site, t));
+        Ok(Value::Obj(t))
     }
 
     /// The record's iterator if it is not done (for IteratorClose).

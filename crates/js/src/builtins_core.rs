@@ -116,6 +116,39 @@ pub fn install(vm: &mut Vm) {
         false,
     );
     hidden(vm, sc, key("fromCharCode"), Value::Obj(fcc));
+    // String.raw (22.1.2.4).
+    vm.define_native(
+        sc,
+        "raw",
+        |vm, _, a| {
+            let cooked = vm.to_object(&arg(a, 0))?;
+            let base = vm.temp_roots.len();
+            vm.temp_roots.push(Value::Obj(cooked));
+            let r = (|| {
+                let raw = vm.get(&Value::Obj(cooked), &key("raw"))?;
+                let literals = vm.to_object(&raw)?;
+                vm.temp_roots.push(Value::Obj(literals));
+                let len = crate::builtins_array::length_of(vm, literals)?;
+                let mut out: Vec<u16> = vec![];
+                let mut i = 0f64;
+                while i < len {
+                    let seg = vm.get(&Value::Obj(literals), &key(&(i as u64).to_string()))?;
+                    out.extend_from_slice(&vm.to_string(&seg)?);
+                    if i + 1.0 >= len {
+                        break;
+                    }
+                    if let Some(sub) = a.get(i as usize + 1) {
+                        out.extend_from_slice(&vm.to_string(sub)?);
+                    }
+                    i += 1.0;
+                }
+                vm.make_str(out)
+            })();
+            vm.temp_roots.truncate(base);
+            r
+        },
+        1,
+    );
     vm.define_native(
         sc,
         "fromCodePoint",

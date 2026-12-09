@@ -10,8 +10,9 @@ pub enum Tok {
     /// BigInt literal (12.9.3 NumericLiteral with BigIntLiteralSuffix).
     Big(crate::bigint::BigInt),
     Str(JsStr),
-    /// Template chunk: cooked value and whether it ends the template (`` ` ``) or opens `${`.
-    Template(JsStr, bool),
+    /// Template chunk: cooked value (None when it contains a NotEscapeSequence, allowed only in
+    /// tagged templates), raw value, and whether it ends the template or opens `${`.
+    Template(Option<JsStr>, JsStr, bool),
     Punct(&'static str),
     /// RegularExpressionLiteral: body and flags (12.9.5).
     Regex(JsStr, JsStr),
@@ -167,8 +168,8 @@ impl Lexer {
         }
         if c == '`' {
             self.i += 1;
-            let (s, tail) = self.template()?;
-            return mk(Tok::Template(s, tail));
+            let (s, raw, tail) = self.template()?;
+            return mk(Tok::Template(s, raw, tail));
         }
         if c == '/' && regex_ok {
             return mk(self.regex_literal()?);
@@ -193,9 +194,9 @@ impl Lexer {
     /// `self.i` must point just after that `}`.
     pub fn template_continue(&mut self) -> Result<Token, ParseError> {
         let line = self.line;
-        let (s, tail) = self.template()?;
+        let (s, raw, tail) = self.template()?;
         Ok(Token {
-            tok: Tok::Template(s, tail),
+            tok: Tok::Template(s, raw, tail),
             nl_before: false,
             line,
             escaped: false,
@@ -511,38 +512,72 @@ impl Lexer {
         }
     }
 
-    fn template(&mut self) -> Result<(JsStr, bool), ParseError> {
+    /// One template chunk: (cooked, raw, tail). Cooked is None after a NotEscapeSequence
+    /// (12.9.6 TV/TRV; the parser rejects that outside tagged templates).
+    fn template(&mut self) -> Result<(Option<JsStr>, JsStr, bool), ParseError> {
         let mut out = vec![];
+        let mut raw: JsStr = vec![];
+        let mut valid = true;
+        let push = |v: &mut JsStr, c: char| {
+            let mut b = [0u16; 2];
+            v.extend_from_slice(c.encode_utf16(&mut b));
+        };
         loop {
             match self.peek(0) {
                 None => return Err(self.err("unterminated template")),
                 Some('`') => {
                     self.i += 1;
-                    return Ok((out, true));
+                    return Ok((valid.then_some(out), raw, true));
                 }
                 Some('$') if self.peek(1) == Some('{') => {
                     self.i += 2;
-                    return Ok((out, false));
+                    return Ok((valid.then_some(out), raw, false));
                 }
                 Some('\\') => {
+                    let start = self.i;
+                    let line = self.line;
                     self.i += 1;
-                    self.escape(&mut out, true)?;
+                    let mut tmp = vec![];
+                    match self.escape(&mut tmp, true) {
+                        Ok(()) => out.extend_from_slice(&tmp),
+                        Err(ParseError::SyntaxError(..)) => {
+                            // NotEscapeSequence: the following characters are template text.
+                            valid = false;
+                            self.i = start + 1;
+                            self.line = line;
+                        }
+                        Err(e) => return Err(e),
+                    }
+                    let mut k = start;
+                    while k < self.i {
+                        match self.c[k] {
+                            '\r' => {
+                                raw.push(10);
+                                if self.c.get(k + 1) == Some(&'\n') && k + 1 < self.i {
+                                    k += 1;
+                                }
+                            }
+                            c => push(&mut raw, c),
+                        }
+                        k += 1;
+                    }
                 }
                 Some('\r') => {
-                    // Template line terminators are normalized to LF.
+                    // Template line terminators are normalized to LF (cooked and raw).
                     self.i += 1;
                     if self.peek(0) == Some('\n') {
                         self.i += 1;
                     }
                     self.line += 1;
                     out.push(10);
+                    raw.push(10);
                 }
                 Some(c) => {
                     if c == '\n' {
                         self.line += 1;
                     }
-                    let mut b = [0u16; 2];
-                    out.extend_from_slice(c.encode_utf16(&mut b));
+                    push(&mut out, c);
+                    push(&mut raw, c);
                     self.i += 1;
                 }
             }

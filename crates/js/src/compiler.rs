@@ -138,6 +138,10 @@ pub enum Op {
     AwaitResume,
     /// Throw a TypeError with the given string constant as message.
     ThrowTypeError(u32),
+    /// Jump when the value `depth` slots below the top is null or undefined (keeps the stack).
+    JumpIfNullish(u32, u8),
+    /// [] -> [template object] for `Code::templates[i]` (GetTemplateObject, cached per site).
+    TemplateObject(u32),
     /// [v] -> [for-in state]
     ForInPrep,
     /// [state] -> [state key], or jump when exhausted.
@@ -262,6 +266,8 @@ pub struct Code {
     pub consts: Vec<Rc<[u16]>>,
     pub nums: Vec<f64>,
     pub bigs: Vec<Rc<crate::bigint::BigInt>>,
+    pub templates: Vec<Rc<crate::ast::TemplateSite>>,
+
     pub functions: Vec<Rc<FuncCode>>,
     pub lines: Vec<u32>,
     /// Binding name (const index) for env access instructions, for TDZ error messages.
@@ -412,6 +418,8 @@ struct Fn {
     frozen: bool,
     /// Async generator body: `yield` awaits its operand, `return` awaits its value.
     async_gen: bool,
+    /// Short-circuit jumps of the enclosing optional chains: (jump index, values to pop).
+    opt_pads: Vec<Vec<(usize, u8)>>,
 }
 
 /// Per-class compile state (private methods needing installation).
@@ -533,6 +541,8 @@ impl Fn {
                 consts: vec![],
                 nums: vec![],
                 bigs: vec![],
+                templates: vec![],
+
                 functions: vec![],
                 lines: vec![],
                 env_names: HashMap::new(),
@@ -550,6 +560,7 @@ impl Fn {
             completion: false,
             frozen: false,
             async_gen: false,
+            opt_pads: vec![],
         }
     }
 }
@@ -652,6 +663,7 @@ impl Compiler {
             Op::EnterTry(_) => Op::EnterTry(target),
             Op::ForOfStep(_) => Op::ForOfStep(target),
             Op::AsyncIterStep(_) => Op::AsyncIterStep(target),
+            Op::JumpIfNullish(_, d) => Op::JumpIfNullish(target, d),
             Op::AsyncIterCloseCall(_) => Op::AsyncIterCloseCall(target),
             Op::AsyncCloseOnThrow(_) => Op::AsyncCloseOnThrow(target),
             Op::ForInStep(_) => Op::ForInStep(target),
@@ -2154,6 +2166,34 @@ impl Compiler {
                     Expr::Ident(_) => {
                         self.emit(Op::Bool(false));
                     }
+                    // delete a?.b: true when the chain short-circuits (13.5.1.2).
+                    Expr::Optional(x) => {
+                        self.f().opt_pads.push(vec![]);
+                        match &**x {
+                            Expr::Member(o, p) | Expr::OptMember(o, p) => {
+                                self.expr(o)?;
+                                if matches!(**x, Expr::OptMember(..)) {
+                                    self.opt_check(0, 1);
+                                }
+                                let k = self.konst(p);
+                                self.emit(Op::DeleteProp(k));
+                            }
+                            Expr::Index(o, k) | Expr::OptIndex(o, k) => {
+                                self.expr(o)?;
+                                if matches!(**x, Expr::OptIndex(..)) {
+                                    self.opt_check(0, 1);
+                                }
+                                self.expr(k)?;
+                                self.emit(Op::DeleteIndex);
+                            }
+                            x => {
+                                self.expr(x)?;
+                                self.emit(Op::Pop);
+                                self.emit(Op::Bool(true));
+                            }
+                        }
+                        self.finish_optional(&[Op::Bool(true)]);
+                    }
                     x => {
                         self.expr(x)?;
                         self.emit(Op::Pop);
@@ -2273,49 +2313,49 @@ impl Compiler {
             }
             Expr::Call(f, args) => {
                 let desc = self.konst(&describe(f));
-                match &**f {
-                    Expr::Member(o, p) => {
-                        self.expr(o)?;
-                        self.emit(Op::Dup);
-                        let k = self.konst(p);
-                        self.emit(Op::GetProp(k));
-                        self.emit(Op::Swap);
-                    }
-                    Expr::PrivateMember(o, n) => {
-                        self.expr(o)?;
-                        self.emit(Op::Dup);
-                        self.get_var(&format!("#{n}"))?;
-                        self.emit(Op::GetPrivate);
-                        self.emit(Op::Swap);
-                    }
-                    t @ (Expr::SuperMember(_) | Expr::SuperIndex(_)) => {
-                        // [this] [this key base] -> [this f] -> [f this]
-                        self.this_value()?;
-                        self.ref_push(t)?;
-                        self.emit(Op::SuperGet);
-                        self.emit(Op::Swap);
-                    }
-                    Expr::Index(o, i) => {
-                        self.expr(o)?;
-                        self.emit(Op::Dup);
-                        self.expr(i)?;
-                        self.emit(Op::GetIndex);
-                        self.emit(Op::Swap);
-                    }
-                    f => {
-                        self.expr(f)?;
-                        self.emit(Op::Undef);
-                    }
+                self.callee_this(f)?;
+                self.call_args(args, desc)?;
+            }
+            Expr::OptCall(f, args) => {
+                let desc = self.konst(&describe(f));
+                self.callee_this(f)?;
+                self.opt_check(1, 2);
+                self.call_args(args, desc)?;
+            }
+            Expr::TaggedTemplate(f, site, xs) => {
+                let desc = self.konst(&describe(f));
+                self.callee_this(f)?;
+                let t = &mut self.f().code.templates;
+                t.push(site.clone());
+                let k = (t.len() - 1) as u32;
+                self.emit(Op::TemplateObject(k));
+                for x in xs {
+                    self.expr(x)?;
                 }
-                if args.iter().any(|a| matches!(a, Expr::Spread(_))) {
-                    self.spread_list(args.iter().map(Some))?;
-                    self.emit(Op::CallArray(desc));
-                } else {
-                    for a in args {
-                        self.expr(a)?;
-                    }
-                    self.emit(Op::Call(args.len() as u16, desc));
-                }
+                self.emit(Op::Call(xs.len() as u16 + 1, desc));
+            }
+            Expr::Optional(x) => {
+                self.f().opt_pads.push(vec![]);
+                self.expr(x)?;
+                self.finish_optional(&[Op::Undef]);
+            }
+            Expr::OptMember(o, p) => {
+                self.expr(o)?;
+                self.opt_check(0, 1);
+                let k = self.konst(p);
+                self.emit(Op::GetProp(k));
+            }
+            Expr::OptIndex(o, i) => {
+                self.expr(o)?;
+                self.opt_check(0, 1);
+                self.expr(i)?;
+                self.emit(Op::GetIndex);
+            }
+            Expr::OptPrivate(o, n) => {
+                self.expr(o)?;
+                self.opt_check(0, 1);
+                self.get_var(&format!("#{n}"))?;
+                self.emit(Op::GetPrivate);
             }
             Expr::New(f, args) => {
                 let desc = self.konst(&describe(f));
@@ -2970,6 +3010,116 @@ impl Compiler {
     }
 
     /// After a suspension point: [v mode] -> [v], or throw / run the return path.
+    /// Push [f this] for a call whose callee is `f` (member callees supply `this`).
+    fn callee_this(&mut self, f: &Expr) -> CResult<()> {
+        match f {
+            Expr::Member(o, p) => {
+                self.expr(o)?;
+                self.emit(Op::Dup);
+                let k = self.konst(p);
+                self.emit(Op::GetProp(k));
+                self.emit(Op::Swap);
+            }
+            Expr::OptMember(o, p) => {
+                self.expr(o)?;
+                self.opt_check(0, 1);
+                self.emit(Op::Dup);
+                let k = self.konst(p);
+                self.emit(Op::GetProp(k));
+                self.emit(Op::Swap);
+            }
+            Expr::PrivateMember(o, n) | Expr::OptPrivate(o, n) => {
+                self.expr(o)?;
+                if matches!(f, Expr::OptPrivate(..)) {
+                    self.opt_check(0, 1);
+                }
+                self.emit(Op::Dup);
+                self.get_var(&format!("#{n}"))?;
+                self.emit(Op::GetPrivate);
+                self.emit(Op::Swap);
+            }
+            t @ (Expr::SuperMember(_) | Expr::SuperIndex(_)) => {
+                // [this] [this key base] -> [this f] -> [f this]
+                self.this_value()?;
+                self.ref_push(t)?;
+                self.emit(Op::SuperGet);
+                self.emit(Op::Swap);
+            }
+            Expr::Index(o, i) | Expr::OptIndex(o, i) => {
+                self.expr(o)?;
+                if matches!(f, Expr::OptIndex(..)) {
+                    self.opt_check(0, 1);
+                }
+                self.emit(Op::Dup);
+                self.expr(i)?;
+                self.emit(Op::GetIndex);
+                self.emit(Op::Swap);
+            }
+            // `(a?.b)()` keeps `a` as the receiver; a short-circuit calls undefined.
+            Expr::Optional(x) => {
+                self.f().opt_pads.push(vec![]);
+                self.callee_this(x)?;
+                self.finish_optional(&[Op::Undef, Op::Undef]);
+            }
+            f => {
+                self.expr(f)?;
+                self.emit(Op::Undef);
+            }
+        }
+        Ok(())
+    }
+
+    fn call_args(&mut self, args: &[Expr], desc: u32) -> CResult<()> {
+        if args.iter().any(|a| matches!(a, Expr::Spread(_))) {
+            self.spread_list(args.iter().map(Some))?;
+            self.emit(Op::CallArray(desc));
+        } else {
+            for a in args {
+                self.expr(a)?;
+            }
+            self.emit(Op::Call(args.len() as u16, desc));
+        }
+        Ok(())
+    }
+
+    /// Short-circuit the innermost optional chain when the value `depth` below the top is
+    /// null/undefined, dropping `pops` chain values.
+    fn opt_check(&mut self, depth: u8, pops: u8) {
+        let j = self.emit(Op::JumpIfNullish(0, depth));
+        self.f()
+            .opt_pads
+            .last_mut()
+            .expect("optional link outside an optional chain")
+            .push((j, pops));
+    }
+
+    /// End an optional chain: landing pads drop the chain values and push `short`.
+    fn finish_optional(&mut self, short: &[Op]) {
+        let pads = self.f().opt_pads.pop().expect("optional chain");
+        if pads.is_empty() {
+            return;
+        }
+        let over = self.emit(Op::Jump(0));
+        let mut to_common = vec![];
+        for (j, pops) in pads {
+            let h = self.here();
+            self.patch(j, h);
+            for _ in 0..pops {
+                self.emit(Op::Pop);
+            }
+            to_common.push(self.emit(Op::Jump(0)));
+        }
+        let common = self.here();
+        for j in to_common {
+            self.patch(j, common);
+        }
+        for op in short {
+            self.emit(*op);
+        }
+        let end = self.here();
+        self.patch(over, end);
+    }
+
     /// AsyncIteratorClose with a normal completion: [rec] -> [].
     fn emit_async_close(&mut self) -> CResult<()> {
         let skip = self.emit(Op::AsyncIterCloseCall(0));
@@ -3300,6 +3450,11 @@ fn expr_eval(e: &Expr) -> bool {
         Expr::AssignPattern(p, v) => pat_eval(p) || expr_eval(v),
         Expr::Yield(a, _) => a.as_deref().is_some_and(expr_eval),
         Expr::FieldDefine(_, v) => v.as_deref().is_some_and(expr_eval),
+        Expr::TaggedTemplate(f, _, xs) | Expr::OptCall(f, xs) => {
+            expr_eval(f) || xs.iter().any(expr_eval)
+        }
+        Expr::Optional(a) | Expr::OptMember(a, _) | Expr::OptPrivate(a, _) => expr_eval(a),
+        Expr::OptIndex(a, b) => expr_eval(a) || expr_eval(b),
         _ => false,
     }
 }

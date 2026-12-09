@@ -687,3 +687,18 @@ fn async_generators_and_for_await() {
     .unwrap();
     assert_eq!(run(&src), expected.trim_end());
 }
+
+#[test]
+fn optional_chaining_and_tagged_templates() {
+    let src = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/data/optchain.js"
+    ))
+    .unwrap();
+    let expected = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/data/optchain.out"
+    ))
+    .unwrap();
+    assert_eq!(run(&src), expected.trim_end());
+}

@@ -2,6 +2,14 @@
 use crate::JsStr;
 use std::rc::Rc;
 
+/// A template literal's strings for GetTemplateObject (13.2.8.4): cooked (None for a
+/// NotEscapeSequence) and raw values. Identity of the Rc is the template's Parse Node.
+#[derive(Debug, PartialEq)]
+pub struct TemplateSite {
+    pub cooked: Vec<Option<JsStr>>,
+    pub raw: Vec<JsStr>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VarKind {
     Var,
@@ -171,6 +179,15 @@ pub enum Expr {
     Assign(&'static str, Box<Expr>, Box<Expr>),
     Cond(Box<Expr>, Box<Expr>, Box<Expr>),
     Call(Box<Expr>, Vec<Expr>),
+    /// Tagged template: tag, call site (template object source), substitutions.
+    TaggedTemplate(Box<Expr>, Rc<TemplateSite>, Vec<Expr>),
+    /// OptionalExpression (13.3.9): the extent of a chain's short-circuit.
+    Optional(Box<Expr>),
+    /// `?.` links: their object short-circuits the enclosing Optional when null/undefined.
+    OptMember(Box<Expr>, String),
+    OptIndex(Box<Expr>, Box<Expr>),
+    OptPrivate(Box<Expr>, String),
+    OptCall(Box<Expr>, Vec<Expr>),
     New(Box<Expr>, Vec<Expr>),
     Member(Box<Expr>, String),
     Index(Box<Expr>, Box<Expr>),
@@ -326,6 +343,30 @@ fn e(x: &Expr) -> String {
             format!("({op} {} {})", e(a), e(b))
         }
         Expr::Cond(a, b, c) => format!("(? {} {} {})", e(a), e(b), e(c)),
+        Expr::TaggedTemplate(f, site, xs) => {
+            let mut s = format!("(tagged {}", e(f));
+            for r in &site.raw {
+                s.push(' ');
+                s.push_str(&str_lit(r));
+            }
+            for a in xs {
+                s.push(' ');
+                s.push_str(&e(a));
+            }
+            s + ")"
+        }
+        Expr::Optional(x) => format!("(optional {})", e(x)),
+        Expr::OptMember(o, p) => format!("(?. {} {p})", e(o)),
+        Expr::OptIndex(o, i) => format!("(?.[] {} {})", e(o), e(i)),
+        Expr::OptPrivate(o, n) => format!("(?. {} #{n})", e(o)),
+        Expr::OptCall(f, args) => {
+            let mut s = format!("(?.call {}", e(f));
+            for a in args {
+                s.push(' ');
+                s.push_str(&e(a));
+            }
+            s + ")"
+        }
         Expr::Call(f, args) => {
             let mut s = format!("(call {}", e(f));
             for a in args {

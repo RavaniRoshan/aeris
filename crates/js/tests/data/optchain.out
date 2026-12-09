@@ -1,0 +1,9 @@
+1 undefined undefined undefined 1 1 1 true true undefined
+0
+[["a","b","c"],["a","b","c"],[1,2],true] [[null],["\\unicode and \\u{55}"],[],true]
+true
+a\nb1
+SyntaxError
+SyntaxError
+SyntaxError
+true true

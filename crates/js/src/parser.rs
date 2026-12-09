@@ -151,7 +151,7 @@ fn ends_expr(t: &Tok) -> bool {
                 | "await"
         ),
         Tok::Num(_) | Tok::Big(_) | Tok::Str(_) | Tok::Private(_) | Tok::Regex(..) => true,
-        Tok::Template(_, tail) => *tail,
+        Tok::Template(_, _, tail) => *tail,
         Tok::Punct(p) => matches!(*p, ")" | "]" | "}" | "++" | "--"),
         Tok::Eof => false,
     }
@@ -1977,6 +1977,11 @@ impl Parser {
                 if matches!(a, Expr::PrivateMember(..)) {
                     return self.err("private fields cannot be deleted");
                 }
+                if let Expr::Optional(x) = &a {
+                    if matches!(**x, Expr::PrivateMember(..) | Expr::OptPrivate(..)) {
+                        return self.err("private fields cannot be deleted");
+                    }
+                }
                 if self.strict && matches!(a, Expr::Ident(_)) {
                     return self.err("delete of an unqualified identifier in strict mode");
                 }
@@ -2057,6 +2062,7 @@ impl Parser {
     }
 
     fn member_tail(&mut self, mut e: Expr, calls: bool) -> PResult<Expr> {
+        let mut in_chain = false;
         loop {
             if self.is(".") {
                 self.advance()?;
@@ -2079,14 +2085,75 @@ impl Parser {
             } else if calls && self.is("(") {
                 let a = self.args()?;
                 e = Expr::Call(Box::new(e), a);
-            } else if self.is("?.") {
-                return Err(ParseError::Unsupported("optional chaining"));
-            } else if matches!(self.cur.tok, Tok::Template(..)) {
-                return Err(ParseError::Unsupported("tagged templates"));
+            } else if calls && self.is("?.") {
+                self.advance()?;
+                in_chain = true;
+                e = if self.is("(") {
+                    let a = self.args()?;
+                    Expr::OptCall(Box::new(e), a)
+                } else if self.is("[") {
+                    self.advance()?;
+                    let saved = self.no_in;
+                    self.no_in = false;
+                    let i = self.expression()?;
+                    self.no_in = saved;
+                    self.expect("]")?;
+                    Expr::OptIndex(Box::new(e), Box::new(i))
+                } else if let Tok::Private(n) = self.cur.tok.clone() {
+                    self.advance()?;
+                    self.use_private(&n)?;
+                    Expr::OptPrivate(Box::new(e), n)
+                } else if matches!(self.cur.tok, Tok::Template(..)) {
+                    return self.err("tagged template cannot be used in an optional chain");
+                } else {
+                    let n = self.property_name_after_dot()?;
+                    Expr::OptMember(Box::new(e), n)
+                };
+            } else if let Tok::Template(..) = self.cur.tok {
+                if in_chain {
+                    return self.err("tagged template cannot be used in an optional chain");
+                }
+                let (site, xs) = self.tagged_template()?;
+                e = Expr::TaggedTemplate(Box::new(e), site, xs);
             } else {
-                return Ok(e);
+                return Ok(if in_chain {
+                    Expr::Optional(Box::new(e))
+                } else {
+                    e
+                });
             }
         }
+    }
+
+    /// Template literal after a tag: cooked strings may be undefined (NotEscapeSequence).
+    fn tagged_template(&mut self) -> PResult<(Rc<crate::ast::TemplateSite>, Vec<Expr>)> {
+        let Tok::Template(c, r, tail) = self.cur.tok.clone() else {
+            unreachable!()
+        };
+        let mut cooked = vec![c];
+        let mut raw = vec![r];
+        let mut exprs = vec![];
+        let mut done = tail;
+        self.advance()?;
+        while !done {
+            let saved = self.no_in;
+            self.no_in = false;
+            exprs.push(self.expression()?);
+            self.no_in = saved;
+            if !self.is("}") {
+                return self.err("expected } in template");
+            }
+            let t = self.lx.template_continue()?;
+            let Tok::Template(c, r, tail) = t.tok.clone() else {
+                unreachable!()
+            };
+            cooked.push(c);
+            raw.push(r);
+            done = tail;
+            self.cur = t;
+            self.advance()?;
+        }
+        Ok((Rc::new(crate::ast::TemplateSite { cooked, raw }), exprs))
     }
 
     fn new_expr(&mut self) -> PResult<Expr> {
@@ -2105,6 +2172,9 @@ impl Parser {
                 return self.member_tail(Expr::NewTarget, false);
             }
             let callee = self.new_expr()?;
+            if self.is("?.") {
+                return self.err("invalid optional chain from new expression");
+            }
             let args = if self.is("(") { self.args()? } else { vec![] };
             self.leave();
             return Ok(Expr::New(Box::new(callee), args));
@@ -2136,7 +2206,12 @@ impl Parser {
                 self.advance()?;
                 Ok(Expr::Str(s))
             }
-            Tok::Template(s, tail) => self.template(s, tail),
+            Tok::Template(s, _, tail) => {
+                let Some(s) = s else {
+                    return self.err("invalid escape sequence in template");
+                };
+                self.template(s, tail)
+            }
             Tok::Punct("(") => {
                 self.advance()?;
                 let saved = self.no_in;
@@ -2259,8 +2334,11 @@ impl Parser {
                 return self.err("expected } in template");
             }
             let t = self.lx.template_continue()?;
-            let Tok::Template(s, tail) = t.tok.clone() else {
+            let Tok::Template(s, _, tail) = t.tok.clone() else {
                 unreachable!()
+            };
+            let Some(s) = s else {
+                return self.err("invalid escape sequence in template");
             };
             quasis.push(s);
             done = tail;
@@ -2438,6 +2516,9 @@ fn contains_in_params(p: &Params, hit: &dyn Fn(&Expr) -> bool) -> bool {
                     .any(|p| ex(&p.value) || matches!(&p.key, PropKey::Computed(k) if ex(k))),
                 Expr::Template(_, xs) => xs.iter().any(ex),
                 Expr::AssignPattern(p, v) => pat(p, hit) || ex(v),
+                Expr::TaggedTemplate(f, _, xs) | Expr::OptCall(f, xs) => ex(f) || xs.iter().any(ex),
+                Expr::Optional(a) | Expr::OptMember(a, _) | Expr::OptPrivate(a, _) => ex(a),
+                Expr::OptIndex(a, b) => ex(a) || ex(b),
                 _ => false,
             }
     }
