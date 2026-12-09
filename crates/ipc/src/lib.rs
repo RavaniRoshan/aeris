@@ -9,7 +9,7 @@ use aeris_layout::{DisplayList, Glyph, Item, Rgba};
 use aeris_text::{FaceInfo, FontCatalog};
 use std::io::{Read, Write};
 
-pub const PROTOCOL_VERSION: u32 = 12;
+pub const PROTOCOL_VERSION: u32 = 13;
 pub const MAX_MESSAGE: usize = 64 << 20;
 pub const MAX_ITEMS: usize = 2_000_000;
 pub const MAX_GLYPHS: usize = 8_000_000;
@@ -373,12 +373,13 @@ fn enc_catalog(e: &mut Enc, c: &FontCatalog) {
         }
         e.u16(f.weight);
         e.bool(f.italic);
+        e.u16(f.stretch);
     }
 }
 
 fn dec_catalog(d: &mut Dec) -> D<FontCatalog> {
     let (serif, sans_serif, monospace) = (d.str()?, d.str()?, d.str()?);
-    let n = d.count(7, 100_000)?;
+    let n = d.count(9, 100_000)?;
     let mut faces = Vec::with_capacity(n);
     for _ in 0..n {
         let k = d.count(4, 64)?;
@@ -390,6 +391,10 @@ fn dec_catalog(d: &mut Dec) -> D<FontCatalog> {
             families,
             weight: d.u16()?,
             italic: d.bool()?,
+            stretch: match d.u16()? {
+                s @ 1..=9 => s,
+                _ => return Err(IpcError::Malformed("font stretch")),
+            },
         });
     }
     Ok(FontCatalog {
@@ -1270,6 +1275,7 @@ mod tests {
                 families: vec!["A".into()],
                 weight: 400,
                 italic: false,
+                stretch: 5,
             }],
             serif: "A".into(),
             sans_serif: "A".into(),

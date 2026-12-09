@@ -23,7 +23,7 @@ jobs:
       - name: System setup
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q fonts-dejavu-core fontconfig
+          sudo apt-get install -y -q fonts-dejavu-core fonts-droid-fallback fontconfig
           # The renderer sandbox needs unprivileged user namespaces; Ubuntu 24.04 restricts
           # them with AppArmor by default. The renderer refuses to run unsandboxed.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true

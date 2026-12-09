@@ -17,6 +17,8 @@ pub struct FaceInfo {
     pub families: Vec<String>,
     pub weight: u16,
     pub italic: bool,
+    /// OS/2 width class 1 (ultra-condensed) to 9 (ultra-expanded); 5 is normal.
+    pub stretch: u16,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -103,6 +105,7 @@ impl LocalFonts {
                 families: f.families.iter().map(|(n, _)| n.clone()).collect(),
                 weight: f.weight.0,
                 italic: f.style != fontdb::Style::Normal,
+                stretch: f.stretch.to_number(),
             });
         }
         let pick = |list: &[&str]| {
@@ -202,6 +205,55 @@ impl SystemFonts {
 }
 
 /// CSS Fonts 4 section 5.2 weight matching: pick the face index from `cands` closest to `w`.
+/// The face for a font key (CSS Fonts 4 section 5.2, subset): the first listed family with
+/// faces (generic families map to the catalog's choices; the serif default comes last), then
+/// font-stretch (normal requested: the closest width at or below normal, then above), then
+/// style (italic if requested), then weight ([`match_weight`]).
+pub fn select_face(cat: &FontCatalog, key: &FontKey) -> Option<u32> {
+    let names = key
+        .families
+        .iter()
+        .map(|f| match f.to_ascii_lowercase().as_str() {
+            "serif" => cat.serif.clone(),
+            "sans-serif" | "system-ui" | "ui-sans-serif" | "cursive" | "fantasy" => {
+                cat.sans_serif.clone()
+            }
+            "monospace" | "ui-monospace" => cat.monospace.clone(),
+            _ => f.clone(),
+        });
+    for name in names.chain(std::iter::once(cat.serif.clone())) {
+        let fam: Vec<(u32, &FaceInfo)> = cat
+            .faces
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.families.iter().any(|n| n.eq_ignore_ascii_case(&name)))
+            .map(|(i, f)| (i as u32, f))
+            .collect();
+        let width_rank = |s: u16| if s <= 5 { (0, 5 - s) } else { (1, s - 5) };
+        let Some(best) = fam.iter().map(|(_, f)| width_rank(f.stretch)).min() else {
+            continue;
+        };
+        let fam: Vec<&(u32, &FaceInfo)> = fam
+            .iter()
+            .filter(|(_, f)| width_rank(f.stretch) == best)
+            .collect();
+        let styled: Vec<(u32, u16)> = fam
+            .iter()
+            .filter(|(_, f)| f.italic == key.italic)
+            .map(|(i, f)| (*i, f.weight))
+            .collect();
+        let pool: Vec<(u32, u16)> = if styled.is_empty() {
+            fam.iter().map(|(i, f)| (*i, f.weight)).collect()
+        } else {
+            styled
+        };
+        if let Some(r) = match_weight(&pool, key.weight) {
+            return Some(r);
+        }
+    }
+    None
+}
+
 pub fn match_weight(cands: &[(u32, u16)], w: u16) -> Option<u32> {
     let below = |x: u16| {
         cands
@@ -306,46 +358,7 @@ impl<S: FontSource> Fonts<S> {
         if let Some(v) = self.query_cache.borrow().get(&ck) {
             return *v;
         }
-        let cat = self.source.catalog();
-        let mut r = None;
-        let names = key
-            .families
-            .iter()
-            .map(|f| match f.to_ascii_lowercase().as_str() {
-                "serif" => cat.serif.clone(),
-                "sans-serif" | "system-ui" | "ui-sans-serif" | "cursive" | "fantasy" => {
-                    cat.sans_serif.clone()
-                }
-                "monospace" | "ui-monospace" => cat.monospace.clone(),
-                _ => f.clone(),
-            });
-        for name in names.chain(std::iter::once(cat.serif.clone())) {
-            let fam: Vec<(u32, &FaceInfo)> = cat
-                .faces
-                .iter()
-                .enumerate()
-                .filter(|(_, f)| f.families.iter().any(|n| n.eq_ignore_ascii_case(&name)))
-                .map(|(i, f)| (i as u32, f))
-                .collect();
-            if fam.is_empty() {
-                continue;
-            }
-            // Style first (italic preferred if requested, else normal), then weight.
-            let styled: Vec<(u32, u16)> = fam
-                .iter()
-                .filter(|(_, f)| f.italic == key.italic)
-                .map(|(i, f)| (*i, f.weight))
-                .collect();
-            let pool: Vec<(u32, u16)> = if styled.is_empty() {
-                fam.iter().map(|(i, f)| (*i, f.weight)).collect()
-            } else {
-                styled
-            };
-            r = match_weight(&pool, key.weight);
-            if r.is_some() {
-                break;
-            }
-        }
+        let r = select_face(self.source.catalog(), key);
         self.query_cache.borrow_mut().insert(ck, r);
         r
     }
@@ -508,6 +521,46 @@ mod tests {
         let mut c = Count(0);
         assert!(f.outline(s.glyphs[0].font, s.glyphs[0].id, &mut c));
         assert!(c.0 > 0);
+    }
+
+    #[test]
+    fn face_selection_prefers_normal_stretch_then_style_then_weight() {
+        let face = |fams: &[&str], weight: u16, italic: bool, stretch: u16| FaceInfo {
+            families: fams.iter().map(|s| s.to_string()).collect(),
+            weight,
+            italic,
+            stretch,
+        };
+        let cat = FontCatalog {
+            faces: vec![
+                face(&["DejaVu Sans", "DejaVu Sans Condensed"], 700, false, 3),
+                face(&["DejaVu Sans", "DejaVu Sans Condensed"], 400, false, 3),
+                face(&["DejaVu Sans"], 700, false, 5),
+                face(&["DejaVu Sans"], 400, false, 5),
+                face(&["DejaVu Sans"], 400, true, 5),
+                face(&["Narrow Only"], 400, false, 2),
+            ],
+            serif: "DejaVu Sans".into(),
+            sans_serif: "DejaVu Sans".into(),
+            monospace: "DejaVu Sans".into(),
+        };
+        let key = |fam: &str, weight: u16, italic: bool| FontKey {
+            families: vec![fam.into()],
+            size: 16.0,
+            weight,
+            italic,
+        };
+        // Condensed faces sharing the family name never win over normal-width ones.
+        assert_eq!(select_face(&cat, &key("sans-serif", 700, false)), Some(2));
+        assert_eq!(select_face(&cat, &key("sans-serif", 400, false)), Some(3));
+        assert_eq!(select_face(&cat, &key("DejaVu Sans", 400, true)), Some(4));
+        // The condensed family is still reachable by its own name.
+        assert_eq!(
+            select_face(&cat, &key("DejaVu Sans Condensed", 700, false)),
+            Some(0)
+        );
+        // A family with only narrow faces still matches.
+        assert_eq!(select_face(&cat, &key("Narrow Only", 400, false)), Some(5));
     }
 
     #[test]
