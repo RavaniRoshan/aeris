@@ -266,7 +266,7 @@ pub struct CapturedFn {
     pub arrow: bool,
     pub is_script: bool,
     pub dynamic: bool,
-        /// (names -> (slot, kind code 0 var / 1 let / 2 const), has environment)
+    /// (names -> (slot, kind code 0 var / 1 let / 2 const), has environment)
     pub scopes: Vec<CapturedScope>,
 }
 

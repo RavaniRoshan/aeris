@@ -358,6 +358,12 @@ pub enum Kind {
     },
     /// WeakMap (false) / WeakSet (true): object keys are weak (ephemerons).
     WeakColl(Box<crate::builtins_collections::WeakData>, bool),
+    /// ArrayBuffer instance (bytes; None when detached).
+    ArrayBuffer(Box<crate::builtins_typed::BufData>),
+    /// TypedArray instance (integer-indexed exotic object).
+    TypedArray(crate::builtins_typed::TaView),
+    /// DataView: buffer, byte offset, byte length (None = length-tracking).
+    DataView(ObjRef, usize, Option<usize>),
     /// Date instance: [[DateValue]] (time value, NaN when invalid).
     Date(f64),
     /// WeakRef target (None once collected).
@@ -638,6 +644,9 @@ pub struct Vm {
     pub set_iter_proto: Option<ObjRef>,
     /// [[KeptAlive]] (9.10): WeakRef targets observed during the current job.
     pub kept_alive: Vec<ObjRef>,
+    pub array_buffer_proto: Option<ObjRef>,
+    /// Prototypes of the concrete TypedArray constructors (builtins_typed::KINDS order).
+    pub typed_protos: Vec<ObjRef>,
     /// Local time zone: offset in ms east of UTC for a UTC time value (None = UTC).
     pub local_tz_offset: Option<Box<dyn Fn(f64) -> f64>>,
     /// The realm's global lexical environment (top-level let/const/class): (value, const).
@@ -827,6 +836,8 @@ impl Vm {
             set_iter_proto: None,
             kept_alive: vec![],
             local_tz_offset: None,
+            array_buffer_proto: None,
+            typed_protos: vec![],
             global_lex: HashMap::default(),
             global_var_names: Default::default(),
             eval_fn: None,
@@ -842,6 +853,7 @@ impl Vm {
         crate::builtins_collections::install(&mut vm);
         crate::builtins_date::install(&mut vm);
         crate::builtins_function::install(&mut vm);
+        crate::builtins_typed::install(&mut vm);
         vm
     }
 
@@ -1127,6 +1139,8 @@ impl Vm {
                     Kind::ForIn { obj, .. } => push_val(obj, &mut work),
                     Kind::Arguments { env, .. } => work.push(*env),
                     Kind::RegExpIter { rx, .. } => push_val(rx, &mut work),
+                    Kind::TypedArray(v) => work.push(v.buffer),
+                    Kind::DataView(b, _, _) => work.push(*b),
                     Kind::Coll(d, _) => {
                         for (k, v) in d.entries.iter().flatten() {
                             push_val(k, &mut work);
@@ -1425,6 +1439,12 @@ impl Vm {
     /// Own property value (data value, or the accessor pair object) without invoking getters.
     fn own_get(&self, o: ObjRef, k: &PKey) -> Option<Value> {
         let obj = self.heap.get(o);
+        if let Kind::TypedArray(v) = &obj.kind {
+            if let Some(n) = crate::builtins_typed::canonical_numeric(k) {
+                let i = crate::builtins_typed::valid_index(self, o, n)?;
+                return crate::builtins_typed::get_el(self, v, i).map(Value::Num);
+            }
+        }
         if let PKey::S(s) = k {
             match &obj.kind {
                 Kind::Array(items) => {
@@ -1502,6 +1522,11 @@ impl Vm {
     /// Own property flags including virtual array/string-wrapper properties.
     pub fn own_flags(&self, o: ObjRef, k: &PKey) -> Option<u8> {
         let obj = self.heap.get(o);
+        if matches!(obj.kind, Kind::TypedArray(_)) {
+            if let Some(n) = crate::builtins_typed::canonical_numeric(k) {
+                return crate::builtins_typed::valid_index(self, o, n).map(|_| DEFAULT_FLAGS);
+            }
+        }
         if let PKey::S(s) = k {
             match &obj.kind {
                 Kind::Array(_) if **s == *LENGTH => {
@@ -1560,6 +1585,12 @@ impl Vm {
             _ => self.proto_of_primitive(v),
         };
         while let Some(o) = cur {
+            // Integer-indexed exotic objects answer numeric keys without the prototype chain.
+            if matches!(self.heap.get(o).kind, Kind::TypedArray(_))
+                && crate::builtins_typed::canonical_numeric(k).is_some()
+            {
+                return Ok(self.own_get(o, k).unwrap_or(Value::Undefined));
+            }
             if self
                 .heap
                 .get(o)
@@ -1672,6 +1703,16 @@ impl Vm {
                 return Ok(false);
             }
         };
+        if let Kind::TypedArray(v) = self.heap.get(o).kind {
+            if let Some(n) = crate::builtins_typed::canonical_numeric(&k) {
+                // TypedArraySetElement: convert first, then store if the index is valid.
+                let num = self.to_number(&val)?;
+                if let Some(i) = crate::builtins_typed::valid_index(self, o, n) {
+                    crate::builtins_typed::put_el(self, &v, i, num);
+                }
+                return Ok(true);
+            }
+        }
         // Non-writable or accessor properties on the chain.
         let mut cur = Some(o);
         while let Some(c) = cur {
@@ -1777,6 +1818,11 @@ impl Vm {
     }
 
     pub fn delete(&mut self, o: ObjRef, k: &PKey) -> bool {
+        if matches!(self.heap.get(o).kind, Kind::TypedArray(_)) {
+            if let Some(n) = crate::builtins_typed::canonical_numeric(k) {
+                return crate::builtins_typed::valid_index(self, o, n).is_none();
+            }
+        }
         if self.mapped_slot(o, k).is_some()
             && self
                 .heap
@@ -1828,6 +1874,12 @@ impl Vm {
         let mut strs = vec![];
         let mut syms = vec![];
         match &obj.kind {
+            Kind::TypedArray(v) => {
+                let len = crate::builtins_typed::ta_length(self, v).unwrap_or(0);
+                for i in 0..len {
+                    ints.push((i as u32, PKey::S(jstr(&i.to_string()))));
+                }
+            }
             Kind::Array(items) => {
                 for (i, v) in items.iter().enumerate() {
                     if !matches!(v, Value::Empty) {

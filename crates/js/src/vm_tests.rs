@@ -629,7 +629,18 @@ fn global_lexical_environment_is_shared_across_scripts() {
 
 #[test]
 fn eval_direct_indirect_and_function_constructor() {
-    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/eval.js")).unwrap();
-    let expected = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/eval.out")).unwrap();
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/eval.js"))
+        .unwrap();
+    let expected =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/eval.out"))
+            .unwrap();
     assert_eq!(run(&src), expected.trim_end());
+}
+
+#[test]
+fn typed_arrays_buffers_dataview() {
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/typed.js")).unwrap();
+    let expected = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/typed.out")).unwrap();
+    assert_eq!(run(&src), expected.trim_end());
+    assert_eq!(run("try { new Uint8Array({length: 2 ** 53}) } catch (e) { console.log(e.name) }"), "RangeError");
 }

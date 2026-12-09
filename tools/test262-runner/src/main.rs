@@ -58,6 +58,15 @@ fn install_host(vm: &mut Vm) {
         },
         1,
     );
+    vm.define_native(
+        o,
+        "detachArrayBuffer",
+        |vm, _, a| {
+            aeris_js::builtins_typed::detach(vm, &a.first().cloned().unwrap_or(Value::Undefined))?;
+            Ok(Value::Null)
+        },
+        1,
+    );
     let _ = Kind::Ordinary;
     vm.heap.get_mut(g).props.set(
         aeris_js::vm::key("$262"),
@@ -188,7 +197,6 @@ fn run_one(root: &Path, harness: &HashMap<String, String>, path: &Path) -> Vec<R
     for (needle, why) in [
         ("$262.createRealm", "cross-realm ($262.createRealm)"),
         ("$262.agent", "agents ($262.agent)"),
-        ("$262.detachArrayBuffer", "$262.detachArrayBuffer"),
         ("$262.IsHTMLDDA", "IsHTMLDDA"),
         ("$262.AbstractModuleSource", "module source"),
     ] {

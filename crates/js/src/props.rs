@@ -77,6 +77,13 @@ impl Vm {
     /// [[GetOwnProperty]]: a complete descriptor, or None.
     pub fn get_own_property(&self, o: ObjRef, k: &PKey) -> Option<PropDesc> {
         let obj = self.heap.get(o);
+        if let Kind::TypedArray(v) = &obj.kind {
+            if let Some(n) = crate::builtins_typed::canonical_numeric(k) {
+                let i = crate::builtins_typed::valid_index(self, o, n)?;
+                let x = crate::builtins_typed::get_el(self, v, i)?;
+                return Some(PropDesc::data(Value::Num(x), DEFAULT_FLAGS));
+            }
+        }
         if let PKey::S(s) = k {
             match &obj.kind {
                 Kind::Array(items) => {
@@ -275,6 +282,28 @@ impl Vm {
         desc: PropDesc,
     ) -> Result<bool, Abrupt> {
         let extensible = self.heap.get(o).extensible;
+        if let Kind::TypedArray(v) = self.heap.get(o).kind {
+            if let Some(n) = crate::builtins_typed::canonical_numeric(&k) {
+                // 10.4.5.3 [[DefineOwnProperty]] for integer-indexed exotic objects.
+                let Some(i) = crate::builtins_typed::valid_index(self, o, n) else {
+                    return Ok(false);
+                };
+                if desc.configurable == Some(false)
+                    || desc.enumerable == Some(false)
+                    || desc.is_accessor()
+                    || desc.writable == Some(false)
+                {
+                    return Ok(false);
+                }
+                if let Some(val) = desc.value {
+                    let num = self.to_number(&val)?;
+                    if crate::builtins_typed::valid_index(self, o, n).is_some() {
+                        crate::builtins_typed::put_el(self, &v, i, num);
+                    }
+                }
+                return Ok(true);
+            }
+        }
         match (&self.heap.get(o).kind, &k) {
             (Kind::Array(_), PKey::S(s)) if **s == *LENGTH => {
                 return self.array_set_length(o, desc)
