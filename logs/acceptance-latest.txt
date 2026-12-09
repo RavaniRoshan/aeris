@@ -6,10 +6,11 @@ PASS    js-shell
 PASS    test262
 PASS    wpt-css2
 PASS    wpt-flexbox
+PASS    governor
 PASS    render-scripts
 PASS    render
 PASS    desktop-smoke
 PASS    desktop-http
 PASS    desktop-link
 PASS    desktop-click
-tests: 169 passed, 0 failed, 0 ignored
+tests: 174 passed, 0 failed, 0 ignored
