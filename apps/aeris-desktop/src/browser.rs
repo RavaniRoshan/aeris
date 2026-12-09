@@ -288,10 +288,13 @@ impl Tab {
                         "renderer pid={} seccomp=true namespaces={}",
                         h.pid, h.namespaces
                     );
+                    // Local diagnostics: one line per renderer process (no page content).
+                    eprintln!("{}", self.status);
                     self.host = Some(h);
                 }
                 Err(HostError::SandboxUnavailable) => {
                     self.status = "sandbox unavailable".into();
+                    eprintln!("{}", self.status);
                     self.error = true;
                     let p = ui::internal_page(
                         "Sandbox unavailable",

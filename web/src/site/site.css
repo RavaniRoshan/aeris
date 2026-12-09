@@ -1,0 +1,414 @@
+/* Aeris site. Palette from the product's own UI (apps/aeris-desktop/src/ui.rs):
+   page #F7F8FA, ink #17212B, teal #176C65, chrome #DEE1E6. Teal marks actions and
+   passing results only. System fonts only (no font requests). */
+:root {
+  --paper: #f7f8fa;
+  --ink: #17212b;
+  --muted: #56626e;
+  --teal: #176c65;
+  --teal-deep: #10504b;
+  --chrome: #dee1e6;
+  --track: #d3d9df;
+  --line: #d5dbe1;
+  --serif: Charter, 'Bitstream Charter', 'Iowan Old Style', 'Sitka Text', Cambria, 'Noto Serif', Georgia, serif;
+  --sans: system-ui, -apple-system, 'Segoe UI', 'Noto Sans', 'DejaVu Sans', sans-serif;
+  --mono: ui-monospace, 'SFMono-Regular', 'DejaVu Sans Mono', Menlo, Consolas, monospace;
+  --page: 64rem;
+  --pad: 1.5rem;
+}
+
+* {
+  box-sizing: border-box;
+}
+html {
+  background: var(--paper);
+  color: var(--ink);
+}
+body {
+  margin: 0;
+  font: 1.0625rem/1.6 var(--serif);
+  -webkit-text-size-adjust: 100%;
+}
+a:where(:not(:where(.ss-stage *))) {
+  color: var(--ink);
+  text-underline-offset: 0.18em;
+}
+a:where(:not(:where(.ss-stage *))):hover {
+  color: var(--teal);
+}
+:focus-visible {
+  outline: 3px solid var(--teal);
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+code:where(:not(:where(.ss-stage *))) {
+  font-family: var(--mono);
+  font-size: 0.88em;
+}
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* ---- Header and footer ---- */
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 1.5rem;
+  max-width: var(--page);
+  margin: 0 auto;
+  padding: 1.1rem var(--pad);
+  font-family: var(--sans);
+  font-size: 0.95rem;
+}
+.bar__name {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  margin-right: auto;
+  font-weight: 700;
+  font-size: 1.1rem;
+  text-decoration: none;
+}
+.bar__name img {
+  border-radius: 5px;
+}
+.bar__nav {
+  display: flex;
+  gap: 1.25rem;
+}
+.bar__nav a[aria-current='page'] {
+  text-decoration-thickness: 2px;
+}
+
+main,
+.foot {
+  max-width: var(--page);
+  margin: 0 auto;
+  padding: 0 var(--pad);
+}
+
+.foot {
+  margin-top: 5rem;
+  padding-top: 1.25rem;
+  padding-bottom: 3rem;
+  border-top: 1px solid var(--line);
+  font-family: var(--sans);
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+.foot a {
+  color: var(--muted);
+}
+.foot p {
+  max-width: 42rem;
+}
+
+/* ---- Type ---- */
+
+h1,
+h2,
+h3 {
+  font-family: var(--sans);
+  line-height: 1.12;
+  letter-spacing: -0.015em;
+  margin: 0;
+}
+h1 {
+  font-size: clamp(2.2rem, 5.6vw, 3.6rem);
+  font-weight: 760;
+  max-width: 17ch;
+}
+h2 {
+  font-size: 1.55rem;
+  font-weight: 700;
+  margin-bottom: 0.9rem;
+}
+p {
+  margin: 0 0 1rem;
+}
+.lede {
+  max-width: 38rem;
+  margin-top: 1.1rem;
+  font-size: 1.22rem;
+  line-height: 1.5;
+}
+.note {
+  font-family: var(--sans);
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+
+/* ---- Actions ---- */
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1.4rem;
+  margin: 1.6rem 0 0.9rem;
+  font-family: var(--sans);
+}
+.button {
+  display: inline-block;
+  padding: 0.72rem 1.2rem;
+  font-family: var(--sans);
+  line-height: 1.3;
+  border-radius: 7px;
+  background: var(--teal);
+  color: #ffffff;
+  font-weight: 650;
+  text-decoration: none;
+  transition: background-color 150ms ease;
+}
+.button:hover {
+  background: var(--teal-deep);
+}
+.link-quiet {
+  font-weight: 550;
+}
+
+/* ---- Hero: copy, then the demo at full content width (the one loud element) ---- */
+
+.hero {
+  padding-top: 2.4rem;
+}
+.hero__copy {
+  max-width: 42rem;
+}
+.hero__demo {
+  margin: 2.4rem 0 0;
+}
+.hero__demo figcaption {
+  max-width: 40rem;
+  margin-top: 0.75rem;
+  font-family: var(--sans);
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+
+/* ---- Sections ---- */
+
+.section {
+  margin-top: 4.5rem;
+}
+.section__intro {
+  max-width: 40rem;
+}
+
+/* What is inside: a ruled two-column list, not a card grid */
+.parts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 2.5rem;
+  margin: 0;
+}
+.parts__item {
+  padding: 0.95rem 0 1.05rem;
+  border-top: 1px solid var(--line);
+}
+.parts dt {
+  font-family: var(--sans);
+  font-weight: 700;
+  margin-bottom: 0.25rem;
+}
+.parts dd {
+  margin: 0;
+  max-width: 28rem;
+}
+
+/* Conformance ledger */
+.ledger {
+  width: 100%;
+  max-width: 48rem;
+  border-collapse: collapse;
+  font-family: var(--sans);
+  font-size: 0.95rem;
+}
+.ledger th,
+.ledger td {
+  padding: 0.65rem 0.9rem 0.65rem 0;
+  border-top: 1px solid var(--line);
+  text-align: left;
+  vertical-align: middle;
+}
+.ledger thead th {
+  border-top: 0;
+  color: var(--muted);
+  font-weight: 600;
+}
+.ledger .num {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.ledger__meter {
+  width: 30%;
+  min-width: 7rem;
+}
+.meter {
+  display: block;
+  height: 0.55rem;
+  border-radius: 3px;
+  background: var(--track);
+  overflow: hidden;
+}
+.meter i {
+  display: block;
+  height: 100%;
+  background: var(--teal);
+}
+.ledger + .note {
+  margin-top: 0.9rem;
+  max-width: 44rem;
+}
+
+/* Real output */
+.proof figure {
+  margin: 0;
+}
+.proof img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #ffffff;
+}
+.proof figcaption {
+  max-width: 40rem;
+  margin-top: 0.7rem;
+  font-family: var(--sans);
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+
+.limits {
+  max-width: 40rem;
+  padding-left: 1.2rem;
+}
+.limits li {
+  margin-bottom: 0.55rem;
+}
+
+.cta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem 2rem;
+  margin-top: 4.5rem;
+  padding: 1.6rem 1.8rem;
+  border-radius: 12px;
+  background: var(--chrome);
+}
+.cta__text {
+  margin: 0;
+  font-family: var(--sans);
+  font-size: 1.25rem;
+  font-weight: 650;
+}
+
+/* ---- Download page ---- */
+
+.dl-head {
+  padding-top: 2.4rem;
+}
+.platforms {
+  display: grid;
+  gap: 1rem;
+  max-width: 48rem;
+  margin-top: 2rem;
+  font-family: var(--sans);
+}
+.platform {
+  padding: 1.25rem 1.4rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #eef1f4;
+}
+.platform--available {
+  border-color: var(--ink);
+  background: #ffffff;
+}
+.platform[data-mine] {
+  box-shadow: inset 4px 0 0 var(--teal);
+}
+.platform__head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+  margin-bottom: 0.45rem;
+}
+.platform h2 {
+  font-size: 1.15rem;
+  margin: 0;
+}
+.platform__mine {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--teal);
+}
+.platform p {
+  font-size: 0.97rem;
+  max-width: 40rem;
+}
+.platform .actions {
+  margin-top: 1.1rem;
+}
+
+pre {
+  max-width: 40rem;
+  margin: 0 0 1rem;
+  padding: 0.85rem 1rem;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: #ffffff;
+  font-size: 0.88rem;
+  line-height: 1.55;
+}
+pre code {
+  font-size: 1em;
+}
+.steps {
+  max-width: 40rem;
+  padding-left: 1.3rem;
+}
+.steps li {
+  margin-bottom: 1.1rem;
+}
+.steps p {
+  margin-bottom: 0.5rem;
+}
+
+/* ---- Small screens ---- */
+
+@media (max-width: 44rem) {
+  :root {
+    --pad: 1rem;
+  }
+  body {
+    font-size: 1rem;
+  }
+  .bar {
+    gap: 0.75rem;
+  }
+  .bar__nav {
+    gap: 0.9rem;
+  }
+  .parts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ledger__meter {
+    display: none;
+  }
+  .cta {
+    padding: 1.25rem;
+  }
+}

@@ -51,11 +51,13 @@ cargo test --workspace
 
 ## Releases and site
 
-- `.github/workflows/ci.yml` runs format, lint, tests, the engine denylist and the package install test on every push.
+- `.github/workflows/ci.yml` runs format, lint, tests, the engine denylist, the package install test and the website build on every push.
 - `.github/workflows/release.yml` builds and publishes the Linux package, checksums and SBOM when a `v*` tag matching the crate version is pushed.
-- `.github/workflows/pages.yml` deploys `site/` (landing and download pages) to GitHub Pages.
+- `.github/workflows/pages.yml` builds `web/` (React and Vite: the landing page with an animated product hero, and the download page) and deploys it to GitHub Pages. Run it locally with `cd web && npm ci && npm run dev`.
 
 `crates/net/src/testdata` holds a throwaway certificate authority and key used only by the loopback TLS tests. It is not a real credential.
+
+The website's hero animation uses the Stageshow kit (MIT, vendored in `web/src/kit` with its license, logo artwork removed). The website's npm dependencies are not part of the browser.
 
 ## License
 

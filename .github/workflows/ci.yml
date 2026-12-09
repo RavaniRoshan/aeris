@@ -1,5 +1,6 @@
 # Continuous integration: format, lint, unit/integration tests (including the sandboxed
-# renderer), engine denylist, and the Linux package install/uninstall test.
+# renderer), engine denylist, the Linux package install/uninstall test, and the website
+# typecheck and build.
 name: CI
 on:
   push:
@@ -40,3 +41,19 @@ jobs:
       - run: cargo test --offline --workspace
       - run: bash tools/check-deps.sh
       - run: bash tools/test-package.sh
+
+  site:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build

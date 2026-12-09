@@ -1,0 +1,482 @@
+/* The Aeris hero. Wide hero layout: the window one gutter in from the top and left,
+   running off the bottom; the terminal satellite straddles its right edge over the
+   page's empty right margin. Chrome sizes and colors are Aeris's own (ui.rs). */
+.ah {
+  & .ss-stage {
+    --gutter: 32px;
+    --ah-ink: #17212b;
+    --ah-teal: #176c65;
+    --ah-font: 'DejaVu Sans', Verdana, 'Bitstream Vera Sans', sans-serif;
+    overflow: hidden;
+    border-radius: 14px;
+    background: #e4e9ee;
+  }
+
+  .ah-window {
+    position: absolute;
+    top: var(--gutter);
+    left: var(--gutter);
+    width: 1000px;
+    height: 520px;
+    box-shadow: var(--ss-shadow-hero);
+  }
+
+  .ah-app {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    font-family: var(--ah-font);
+    color: var(--ah-ink);
+    background: #f7f8fa;
+  }
+
+  /* ---- Aeris chrome: 32px tab strip, 40px toolbar ---- */
+
+  .ah-tabs {
+    flex: none;
+    background: #dee1e6;
+    display: flex;
+    align-items: flex-start;
+    height: 32px;
+    padding-left: 6px;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+
+  .ah-tab {
+    flex: none;
+    display: block;
+    box-sizing: border-box;
+    width: 180px;
+    height: 26px;
+    margin-top: 6px;
+    margin-right: 6px;
+    padding: 6px 8px 0;
+    overflow: hidden;
+    background: #cdd1d6;
+    transition: background-color 150ms ease;
+  }
+
+  .ah-tab[data-active='true'] {
+    background: #ffffff;
+  }
+
+  .ah-tab__title {
+    display: block;
+    overflow: hidden;
+    white-space: nowrap;
+    font-size: 13px;
+    line-height: 16px;
+    color: var(--ah-ink);
+  }
+
+  /* The new tab opens its width so the + moves with it, and closes the same way */
+  /* Grows out of the strip: its surface turns white and its title fades in once the
+     growing edge has passed the words */
+  .ah-tab--new {
+    width: 0;
+    margin-right: 0;
+    padding-inline: 0;
+    background: #dee1e6;
+    transition:
+      width 420ms cubic-bezier(0.45, 0, 0.1, 1),
+      margin-right 420ms cubic-bezier(0.45, 0, 0.1, 1),
+      padding 420ms cubic-bezier(0.45, 0, 0.1, 1),
+      background-color 240ms ease;
+  }
+
+  .ah-tab--new[data-open='true'][data-active='true'] {
+    background: #ffffff;
+    transition:
+      width 420ms cubic-bezier(0.45, 0, 0.1, 1),
+      margin-right 420ms cubic-bezier(0.45, 0, 0.1, 1),
+      padding 420ms cubic-bezier(0.45, 0, 0.1, 1),
+      background-color 260ms ease 80ms;
+  }
+
+  .ah-tab--new[data-open='true'][data-active='false'] {
+    background: #cdd1d6;
+  }
+
+  .ah-tab--new .ah-tab__title {
+    opacity: 0;
+    transition: opacity 120ms ease;
+  }
+
+  .ah-tab--new[data-open='true'] {
+    width: 180px;
+    margin-right: 6px;
+    padding-inline: 8px;
+  }
+
+  .ah-tab--new[data-open='true'] .ah-tab__title {
+    opacity: 1;
+    transition: opacity 200ms ease 200ms;
+  }
+
+  .ah-newtab {
+    flex: none;
+    margin-top: 6px;
+    padding: 5px 10px;
+    font-size: 13px;
+    line-height: 16px;
+    color: var(--ah-ink);
+    /* Carried along as the new tab grows: a lasting layer keeps the glyph from hopping */
+    will-change: transform;
+    transition: background-color 120ms ease;
+  }
+
+  .ah-newtab[data-pressed] {
+    background: #cdd1d6;
+  }
+
+  .ah-toolbar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    height: 40px;
+    background: #ffffff;
+  }
+
+  /* ui.rs pads each button 4px 8px with 6px margins; the same text positions with the
+     horizontal padding folded into the margins, so text edges line up with the tabs */
+  .ah-btn {
+    flex: none;
+    margin-left: 22px;
+    padding: 4px 0;
+    font-size: 13px;
+    line-height: 16px;
+    color: var(--ah-ink);
+  }
+
+  /* The first button's box starts on the tab title's edge (same visual spot as ui.rs) */
+  .ah-btn:first-child {
+    margin-left: 14px;
+  }
+
+  .ah-btn[data-disabled] {
+    color: #a0a4a8;
+  }
+
+  .ah-addr {
+    position: relative;
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    align-items: center;
+    gap: 9px;
+    height: 26px;
+    margin: 0 10px 0 18px;
+    padding: 0 12px;
+    overflow: hidden;
+    white-space: nowrap;
+    background: #f1f3f4;
+    font-size: 13px;
+    line-height: 16px;
+    transition: background-color 150ms ease;
+  }
+
+  .ah-addr[data-editing] {
+    background: #e8f0fe;
+  }
+
+  .ah-origin {
+    flex: none;
+    font-weight: 700;
+    color: #555555;
+    transition: color 200ms ease;
+  }
+
+  .ah-origin[data-tone='warn'] {
+    color: #aa3333;
+  }
+
+  .ah-url {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ah-ink);
+  }
+
+  .ah-url__view {
+    display: block;
+    transition: opacity 160ms ease;
+  }
+
+  .ah-url__view[data-hidden] {
+    opacity: 0;
+  }
+
+  .ah-url__edit {
+    position: absolute;
+    top: 0;
+    right: 12px;
+    bottom: 0;
+    display: flex;
+    align-items: center;
+    overflow: hidden;
+    white-space: nowrap;
+    opacity: 0;
+    transition: opacity 120ms ease;
+  }
+
+  .ah-url__edit[data-show] {
+    opacity: 1;
+    transition: opacity 140ms ease 130ms;
+  }
+
+  .ah-caret {
+    color: var(--ah-teal);
+  }
+
+  /* ---- The page, as Aeris renders it ---- */
+
+  .ah-viewport {
+    position: relative;
+    flex: 1;
+    overflow: hidden;
+  }
+
+  /* Page swap inside one window: only the body crossfades, with an 8px rise */
+  .ah-page {
+    position: absolute;
+    inset: 0;
+    padding: 30px 40px;
+    opacity: 0;
+    transform: translateY(8px);
+    display: flex;
+    gap: 64px;
+    background: #f7f8fa;
+    will-change: transform, opacity;
+    /* Page swap: the old page stays until the new one, on top and opaque, has faded in
+       over it; then the old one goes out of sight underneath */
+    transition:
+      opacity 0ms linear 240ms,
+      transform 0ms linear 240ms;
+    pointer-events: none;
+  }
+
+  .ah-page[data-show] {
+    z-index: 1;
+    opacity: 1;
+    transform: none;
+    transition:
+      opacity 200ms ease,
+      transform 260ms cubic-bezier(0.25, 0.8, 0.25, 1);
+  }
+
+  .ah-main {
+    flex: none;
+    width: 440px;
+  }
+
+  /* A page sidebar (flex item): fills the page's right half above the terminal */
+  .ah-aside {
+    flex: none;
+    align-self: flex-start;
+    width: 288px;
+    margin-top: 4px;
+    padding-left: 14px;
+    border-left: 2px solid #c9d3d9;
+    font-size: 13px;
+    line-height: 1.5;
+    color: #555555;
+  }
+
+  .ah-aside__label {
+    margin-bottom: 4px;
+    font-weight: 700;
+    color: var(--ah-ink);
+  }
+
+  .ah-aside ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .ah-page--internal {
+    padding: 44px 48px;
+  }
+
+  .ah-h1 {
+    font-size: 26px;
+    line-height: 1.25;
+    font-weight: 700;
+    color: var(--ah-teal);
+    margin: 0 0 14px;
+  }
+
+  .ah-h1--rule {
+    padding-bottom: 6px;
+    border-bottom: 2px solid var(--ah-teal);
+  }
+
+  .ah-p {
+    margin: 0 0 12px;
+    font-size: 14px;
+    line-height: 1.45;
+  }
+
+  .ah-p--muted {
+    color: #555555;
+  }
+
+  .ah-p code {
+    font-family: 'DejaVu Sans Mono', Menlo, Consolas, monospace;
+    font-size: 13px;
+  }
+
+  .ah-links,
+  .ah-steps {
+    margin: 0 0 14px;
+    padding-left: 24px;
+    font-size: 14px;
+    line-height: 1.75;
+  }
+
+  .ah-link {
+    color: #0000ee;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  /* ---- The terminal satellite: the desktop shell's stderr ---- */
+
+  /* Three rows: 38px bar + 4px + 3 x 18px + 3px gaps + 14px */
+  .ah-term {
+    position: absolute;
+    left: 576px;
+    top: 312px;
+    z-index: 2;
+    width: 352px;
+    height: 116px;
+    box-shadow: var(--ss-shadow-satellite);
+  }
+
+  .ah-term__body {
+    gap: 0;
+    padding: 4px 16px 14px;
+    font-size: 11px;
+    line-height: 18px;
+  }
+
+  .ah-term .ss-term__prompt {
+    margin-top: 0;
+  }
+
+  /* Output: older lines dim, the newest renderer reads at the command's ink */
+  .ah-term__out {
+    color: #7c7c86;
+    white-space: nowrap;
+    transition: color 220ms ease;
+  }
+
+  .ah-term__out[data-latest] {
+    color: #c9c9d1;
+  }
+
+  .ah-rest {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+  }
+
+  /* ---- Compact (phone column). The window runs off the right and bottom; the terminal
+     straddles its right edge below the page's short content and runs off the right too.
+     Long addresses and tab titles truncate inside their field and tab. The title bar,
+     left without its title, holds the keycaps. ---- */
+
+  & .ss-stage[data-layout='compact'] {
+    --gutter: 16px;
+  }
+
+  & .ss-stage[data-layout='compact'] .ah-window {
+    width: 400px;
+    height: 420px;
+  }
+
+  & .ss-stage[data-layout='compact'] .ss-keys[data-at='top'] {
+    top: 21px; /* 16px gutter + (38px bar - 28px keycap) / 2 */
+  }
+
+  & .ss-stage[data-layout='compact'] .ah-tab:not(.ah-tab--new),
+  & .ss-stage[data-layout='compact'] .ah-tab--new[data-open='true'] {
+    width: 136px;
+  }
+
+  & .ss-stage[data-layout='compact'] .ah-tab__title {
+    font-size: 12px;
+  }
+
+  & .ss-stage[data-layout='compact'] .ah-tab--new[data-open='true'] .ah-tab__title {
+    transition-delay: 230ms;
+  }
+
+  & .ss-stage[data-layout='compact'] .ah-btn--fwd {
+    display: none;
+  }
+
+  /* The address field ends a gutter inside the stage edge (the window runs past it) */
+  & .ss-stage[data-layout='compact'] .ah-addr {
+    flex: none;
+    width: 194px;
+    padding: 0 10px;
+  }
+
+  & .ss-stage[data-layout='compact'] .ah-url {
+    mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
+  }
+
+  & .ss-stage[data-layout='compact'] .ah-url .ss-states__item {
+    max-width: 100%;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+
+  & .ss-stage[data-layout='compact'] .ah-page,
+  & .ss-stage[data-layout='compact'] .ah-page--internal {
+    padding: 14px 14px;
+  }
+
+  & .ss-stage[data-layout='compact'] .ah-main {
+    width: 298px;
+  }
+
+  & .ss-stage[data-layout='compact'] .ah-aside,
+  & .ss-stage[data-layout='compact'] .ah-links,
+  & .ss-stage[data-layout='compact'] .ah-steps,
+  & .ss-stage[data-layout='compact'] .ah-p--muted {
+    display: none;
+  }
+
+  & .ss-stage[data-layout='compact'] .ah-h1 {
+    font-size: 20px;
+    margin-bottom: 8px;
+  }
+
+  & .ss-stage[data-layout='compact'] .ah-p {
+    font-size: 13px;
+    line-height: 1.4;
+  }
+
+  & .ss-stage[data-layout='compact'] .ah-page--internal .ah-p {
+    font-size: 12px;
+    line-height: 1.35;
+  }
+
+  /* Two rows: 38px bar + 4px + 2 x 16px + 12px */
+  & .ss-stage[data-layout='compact'] .ah-term {
+    left: 48px;
+    top: 254px;
+    width: 360px;
+    height: 86px;
+  }
+
+  & .ss-stage[data-layout='compact'] .ah-term__body {
+    padding: 4px 12px 12px;
+    font-size: 10px;
+    line-height: 16px;
+  }
+}

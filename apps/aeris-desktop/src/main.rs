@@ -79,7 +79,6 @@ fn main() -> ExitCode {
         eprintln!("error: {e}");
         return ExitCode::from(3);
     }
-    eprintln!("{}", b.tabs[0].status);
     let name = target.as_deref().unwrap_or("new tab");
     let mut win = match Window::open(
         &format!(

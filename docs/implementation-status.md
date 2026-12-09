@@ -413,7 +413,11 @@ All section 8 gates. No license chosen (owner decision). No platform except Linu
 
 ### Release pipeline and website (G-M14)
 - GitHub Actions: `ci.yml` (fmt, clippy `-D warnings`, workspace tests including the sandboxed renderer, engine denylist, package install/uninstall test on ubuntu-24.04). `release.yml` runs on a `v*` tag that must equal the crate version. It builds and tests the Linux x86_64 package, then publishes a GitHub prerelease with the versioned tarball, a stable-name copy `aeris-linux-x86_64.tar.gz`, `SHA256SUMS` and the CycloneDX SBOM. `pages.yml` deploys `site/` to GitHub Pages.
-- Site: `site/index.html` (landing) and `site/download.html` (per-platform download; `download.js` resolves the newest release's assets through the GitHub API and falls back to the releases page). System fonts only, no third-party requests except the GitHub API call on the download page. The hero image is Aeris's own render of the landing page.
+- Site: `web/` (React 18, Vite 6, TypeScript), built by the Pages workflow. Two pages: the landing page and the download page.
+  - The landing hero is an animated illustration built with the vendored Stageshow kit (MIT). It shows a new tab, a typed loopback address, the rendered page, and the tab's renderer line. All of these use the desktop shell's real chrome, new-tab text, window title and stderr format. Its caption says it is an illustration, not a recording. Reduced motion shows a still poster. Rehearsal notes are in `web/src/hero/REHEARSAL.md`.
+  - The page also shows Aeris's own render of `tests/fixtures/m2-render.html`, unedited.
+  - The download page resolves the newest release's assets through the GitHub API (prereleases included) and falls back to the releases page.
+  - System fonts only. There are no third-party requests except the GitHub API call on the download page.
 - Limits: Linux x86_64 only, because there is no Windows or macOS shell or sandbox (G-M4d). Packages are unsigned (G-M12). No license has been chosen, so the site and README state that all rights are reserved.
 
 ### Font face selection: font-stretch (IPC v13)
@@ -426,3 +430,6 @@ All section 8 gates. No license chosen (owner decision). No platform except Linu
 - Release v0.0.1 (prerelease, unsigned), built by the Release workflow: `aeris-0.0.1-linux-x86_64.tar.gz` and its stable-name copy (9,582,553 bytes), `SHA256SUMS`, `sbom.cdx.json`. Verified from a clean temporary directory: `sha256sum -c` OK, install into a temporary prefix, `aeris-js` prints 42, `aeris-headless render` writes 800x600, `aeris-desktop --smoke` PASS with seccomp=true namespaces=true, and uninstall removes everything.
 - The live download page resolves the v0.0.1 asset URLs and reports "Aeris v0.0.1 (developer preview), published 2026-12-09 (9.1 MB)".
 - Local acceptance: 20/20 steps PASS (`logs/acceptance-latest.txt`).
+
+### Renderer diagnostics line per process
+- `aeris-desktop` prints `renderer pid=<pid> seccomp=true namespaces=<bool>` (or `sandbox unavailable`) to stderr each time it starts a renderer process. Before this change it printed the line once, for the first tab only. The line holds no page content or URLs. Evidence: `--smoke-governor` (3 tabs and a restore) printed 0 such lines before the change and 4 after; `--smoke` still prints one line and passes.
