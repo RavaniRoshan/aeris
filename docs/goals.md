@@ -16,7 +16,7 @@ Status values: DONE (evidence in logs), IN-PROGRESS, TODO, BLOCKED(reason). "Lau
 | G-M2c | Block/inline layout + display list | M2 | DONE (subset) |
 | G-M2d | System fonts, shaping, CPU raster, PNG CLI | M2 | DONE (Linux) |
 | G-M2e | Native desktop window showing a fixture | M0/M2 | DONE (Linux X11 only, ADR 0004) |
-| G-M2f | WPT reftests with denominator | M2 | IN-PROGRESS: runner; css/CSS2 4568/6268, css/css-flexbox 587/1029 (pinned 36adfd3) |
+| G-M2f | WPT reftests with denominator | M2 | IN-PROGRESS: runner; css/CSS2 4568/6268, css/css-flexbox 583/1029 (pinned 36adfd3) |
 | G-M3a | JS lexer + parser (declared subset) | M3 | DONE (subset) |
 | G-M3b | Bytecode compiler, interpreter, precise GC | M3 | DONE (subset) |
 | G-M3c | Builtins subset + standalone shell | M3 | DONE (subset) |
@@ -27,7 +27,7 @@ Status values: DONE (evidence in logs), IN-PROGRESS, TODO, BLOCKED(reason). "Lau
 | G-M4c | Typed IPC, renderer process, crash isolation, desktop integration | M4 | DONE (Linux) |
 | G-M4d | Windows/macOS sandboxes, GPU/utility processes, async IPC | M4 | TODO (no Windows/macOS machine here) |
 | G-M5a | DOM bindings, events, timers, scripts in sandboxed renderer | M5 | DONE (subset) |
-| G-M5b | Input events + hit testing, layout queries, getComputedStyle, cross-heap DOM GC | M5 | IN-PROGRESS: mouse/key events through IPC to page scripts, hit testing, CSSOM View geometry, getComputedStyle (snapshot) done; focus/text input, hover, renderer scrolling, cross-heap GC, default actions TODO |
+| G-M5b | Input events + hit testing, layout queries, getComputedStyle, cross-heap DOM GC | M5 | IN-PROGRESS: mouse/key events, hit testing, CSSOM View geometry, getComputedStyle, focus, text input, forms (GET), link navigation done; hover (pointer motion), renderer scrolling, cross-heap GC TODO |
 | G-M6 | Network, TLS, security policy, online gate | M6 | IN-PROGRESS: HTTP/1.1+TLS client, loopback-only policy, navigation, brokered subresources (ADR 0010); cookies, cache, CORS/fetch(), CSP, iframes, site isolation TODO; online gate CLOSED |
 | G-M7 | Desktop UI: tabs, address bar with origin display, history | M7 | IN-PROGRESS: Linux X11 tabs/address bar/history done; link navigation, selection/clipboard, downloads, Windows/macOS shells TODO |
 | G-M8..M11 | Desktop alpha ... beta | | TODO |

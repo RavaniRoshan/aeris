@@ -158,8 +158,16 @@ fn match_simple(doc: &Document, el: NodeId, s: &Simple) -> bool {
                             .as_deref(),
                         Some("checkbox" | "radio")
                     )
-                    && attr(doc, el, "checked").is_some())
+                    && doc.checkedness(el))
                     || (doc.name(el) == Some("option") && attr(doc, el, "selected").is_some())
+            }
+            "focus" | "focus-visible" => doc.focused == Some(el),
+            "focus-within" => inclusive_ancestor(doc, el, doc.focused),
+            "hover" => inclusive_ancestor(doc, el, doc.hovered),
+            "placeholder-shown" => {
+                matches!(doc.name(el), Some("input" | "textarea"))
+                    && attr(doc, el, "placeholder").is_some()
+                    && doc.control_value(el).is_empty()
             }
             "disabled" => form_disabled(doc, el),
             "enabled" => {
@@ -187,6 +195,23 @@ fn match_simple(doc: &Document, el: NodeId, s: &Simple) -> bool {
             _ => false,
         },
     }
+}
+
+/// True if `el` is `n` or an ancestor of it.
+fn inclusive_ancestor(doc: &Document, el: NodeId, n: Option<NodeId>) -> bool {
+    let mut cur = n;
+    let mut depth = 0;
+    while let Some(c) = cur {
+        if c == el {
+            return true;
+        }
+        depth += 1;
+        if depth > 4096 {
+            return false;
+        }
+        cur = doc.node(c).and_then(|x| x.parent);
+    }
+    false
 }
 
 fn match_from(doc: &Document, sel: &Selector, idx: usize, el: NodeId) -> bool {

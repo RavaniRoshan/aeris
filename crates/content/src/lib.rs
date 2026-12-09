@@ -377,6 +377,8 @@ struct LivePage {
     layout: SharedLayout,
     /// Pending mousedown (button, target) for click synthesis.
     down: Option<(u8, Option<aeris_dom::NodeId>)>,
+    /// Value of the focused text control when it gained focus (for `change` on blur).
+    focus_value: Option<String>,
 }
 
 fn clip_console(lines: &[String]) -> Vec<String> {
@@ -464,6 +466,7 @@ fn load_page(
         page,
         layout,
         down: None,
+        focus_value: None,
     };
     let mut r = frame_of(&live, run.unsupported, clip_console(&lines));
     r.navigate = live.page.take_navigation();
@@ -506,21 +509,271 @@ fn link_target(
     None
 }
 
+/// Collects script output and requests from the events a default action fires.
+#[derive(Default)]
+struct Effects {
+    lines: Vec<String>,
+    unsupported: Vec<String>,
+    navigate: Option<String>,
+}
+
+impl Effects {
+    fn fire(
+        &mut self,
+        p: &mut LivePage,
+        ty: &str,
+        target: aeris_dom::NodeId,
+        bubbles: bool,
+        cancelable: bool,
+    ) -> bool {
+        let (run, allowed) = p.page.fire_event(ty, target, bubbles, cancelable);
+        self.absorb(run);
+        allowed
+    }
+    fn ui(
+        &mut self,
+        p: &mut LivePage,
+        e: &aeris_webapi::UiEvent,
+        target: Option<aeris_dom::NodeId>,
+    ) -> bool {
+        let (run, allowed) = p.page.dispatch_ui_event(e, target);
+        self.absorb(run);
+        allowed
+    }
+    fn absorb(&mut self, run: aeris_webapi::ScriptRun) {
+        self.lines.extend(run.console);
+        self.lines.extend(run.errors);
+        self.unsupported.extend(run.unsupported);
+    }
+}
+
+/// Focus update steps (HTML 6.6.4, simplified): blur/focusout on the old element, `change`
+/// for an edited text control, focus/focusin on the new one.
+fn set_focus(p: &mut LivePage, new: Option<aeris_dom::NodeId>, fx: &mut Effects) {
+    use aeris_webapi::forms;
+    let old = p.page.document().focused;
+    if old == new {
+        return;
+    }
+    p.page.document_mut().set_focused(new);
+    if let Some(o) = old {
+        if forms::is_text_control(p.page.document(), o) {
+            let now = p.page.document().control_value(o);
+            if p.focus_value.as_ref().is_some_and(|v| *v != now) {
+                fx.fire(p, "change", o, true, false);
+            }
+        }
+        fx.fire(p, "blur", o, false, false);
+        fx.fire(p, "focusout", o, true, false);
+    }
+    p.focus_value = new.map(|n| p.page.document().control_value(n));
+    if let Some(n) = new {
+        fx.fire(p, "focus", n, false, false);
+        fx.fire(p, "focusin", n, true, false);
+    }
+}
+
+/// Submit a form (HTML 4.10.21.3 subset): fire `submit` (cancelable), then request the
+/// GET navigation; unsupported methods are reported.
+fn submit_form(
+    p: &mut LivePage,
+    form: aeris_dom::NodeId,
+    submitter: Option<aeris_dom::NodeId>,
+    fx: &mut Effects,
+) {
+    if !fx.fire(p, "submit", form, true, true) {
+        return;
+    }
+    let url = p.url.as_ref().map(|u| u.to_string()).unwrap_or_default();
+    match aeris_webapi::forms::submission_url(p.page.document(), form, submitter, &url) {
+        Ok(u) => fx.navigate = Some(u),
+        Err(e) => fx.unsupported.push(e),
+    }
+}
+
+/// Activation behavior of a clicked element (checkbox, radio, submit/reset buttons, labels).
+/// Returns true if an activation behavior ran (links are handled by the caller).
+fn activate(p: &mut LivePage, t: aeris_dom::NodeId, fx: &mut Effects, depth: u32) -> bool {
+    use aeris_webapi::forms;
+    let doc = p.page.document();
+    let mut n = Some(t);
+    while let Some(id) = n {
+        let name = doc.name(id).unwrap_or("").to_string();
+        if doc.attr(id, "disabled").is_some()
+            && matches!(name.as_str(), "input" | "button" | "select" | "textarea")
+        {
+            return true;
+        }
+        match name.as_str() {
+            "input" => {
+                let ty = forms::input_type(doc, id);
+                match ty.as_str() {
+                    "checkbox" => {
+                        let v = !doc.checkedness(id);
+                        p.page.document_mut().set_checkedness(id, v);
+                        fx.fire(p, "input", id, true, false);
+                        fx.fire(p, "change", id, true, false);
+                    }
+                    "radio" => {
+                        if !doc.checkedness(id) {
+                            forms::check_radio(p.page.document_mut(), id);
+                            fx.fire(p, "input", id, true, false);
+                            fx.fire(p, "change", id, true, false);
+                        }
+                    }
+                    "submit" | "image" => {
+                        if let Some(f) = forms::form_owner(doc, id) {
+                            submit_form(p, f, Some(id), fx);
+                        }
+                    }
+                    "reset" => {
+                        if let Some(f) = forms::form_owner(doc, id) {
+                            if fx.fire(p, "reset", f, true, true) {
+                                forms::reset(p.page.document_mut(), f);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                return true;
+            }
+            "button" => {
+                let ty = doc.attr(id, "type").map(|t| t.trim().to_ascii_lowercase());
+                if let Some(f) = forms::form_owner(doc, id) {
+                    match ty.as_deref() {
+                        Some("reset") => {
+                            if fx.fire(p, "reset", f, true, true) {
+                                forms::reset(p.page.document_mut(), f);
+                            }
+                        }
+                        Some("button") => {}
+                        _ => submit_form(p, f, Some(id), fx),
+                    }
+                }
+                return true;
+            }
+            "label" if depth == 0 => {
+                // The labeled control: `for` target, else the first labelable descendant.
+                let control = match doc.attr(id, "for") {
+                    Some(f) => {
+                        let f = f.to_string();
+                        doc.descendants(doc.root)
+                            .into_iter()
+                            .find(|x| doc.attr(*x, "id") == Some(f.as_str()))
+                    }
+                    None => doc.descendants(id).into_iter().find(|x| {
+                        matches!(
+                            doc.name(*x),
+                            Some("input" | "select" | "textarea" | "button")
+                        )
+                    }),
+                };
+                if let Some(c) = control.filter(|c| *c != t) {
+                    if forms::is_focusable(p.page.document(), c) {
+                        set_focus(p, Some(c), fx);
+                    }
+                    let click = aeris_webapi::UiEvent::Mouse {
+                        kind: "click".into(),
+                        x: 0.0,
+                        y: 0.0,
+                        button: 0,
+                        buttons: 0,
+                    };
+                    if fx.ui(p, &click, Some(c)) {
+                        activate(p, c, fx, depth + 1);
+                    }
+                }
+                return true;
+            }
+            "a" | "area" => return false,
+            _ => {}
+        }
+        n = doc.node(id).and_then(|x| x.parent);
+    }
+    false
+}
+
+/// Default action of a keydown at the focused element (text editing, implicit submission,
+/// Space/Enter activation, Tab focus navigation).
+fn key_default(p: &mut LivePage, key: &str, fx: &mut Effects) {
+    use aeris_webapi::forms;
+    let focused = p.page.document().focused;
+    if key == "Tab" {
+        let next = forms::next_focusable(p.page.document(), focused);
+        set_focus(p, next, fx);
+        return;
+    }
+    let Some(f) = focused else { return };
+    let doc = p.page.document();
+    if forms::is_text_control(doc, f) {
+        let is_area = doc.name(f) == Some("textarea");
+        let mut v = doc.control_value(f);
+        let max = doc
+            .attr(f, "maxlength")
+            .and_then(|m| m.trim().parse::<usize>().ok());
+        let changed = match key {
+            "Backspace" => v.pop().is_some(),
+            "Enter" if is_area => {
+                v.push('\n');
+                true
+            }
+            "Enter" => {
+                // Implicit submission (HTML 4.10.21.2).
+                if let Some(form) = forms::form_owner(doc, f) {
+                    submit_form(p, form, None, fx);
+                }
+                false
+            }
+            k if k.chars().count() == 1 && max.is_none_or(|m| v.chars().count() < m) => {
+                v.push_str(k);
+                true
+            }
+            _ => false,
+        };
+        if changed {
+            p.page.document_mut().set_control_value(f, v);
+            fx.fire(p, "input", f, true, false);
+        }
+        return;
+    }
+    let activates = match doc.name(f) {
+        Some("input") => {
+            matches!(
+                forms::input_type(doc, f).as_str(),
+                "checkbox" | "radio" | "submit" | "reset" | "button"
+            ) && key == " "
+                || (key == "Enter"
+                    && matches!(
+                        forms::input_type(doc, f).as_str(),
+                        "submit" | "reset" | "button"
+                    ))
+        }
+        Some("button") => key == " " || key == "Enter",
+        Some("a" | "area") => key == "Enter",
+        _ => false,
+    };
+    if activates {
+        let click = aeris_webapi::UiEvent::Mouse {
+            kind: "click".into(),
+            x: 0.0,
+            y: 0.0,
+            button: 0,
+            buttons: 0,
+        };
+        if fx.ui(p, &click, Some(f)) && !activate(p, f, fx, 0) {
+            let mut u = vec![];
+            fx.navigate = link_target(p, Some(f), &mut u).or(fx.navigate.take());
+            fx.unsupported.extend(u);
+        }
+    }
+}
+
 /// Apply one input event: hit test, dispatch, synthesize click (mousedown and mouseup on the
 /// same element with the same button), run default actions, and render the resulting frame.
 fn handle_input(p: &mut LivePage, ev: &aeris_ipc::InputEvent) -> Rendered {
     use aeris_ipc::InputEvent;
     use aeris_webapi::UiEvent;
-    let mut lines = vec![];
-    let mut unsupported = vec![];
-    let mut navigate = None;
-    let mut fire = |p: &mut LivePage, e: UiEvent, target: Option<aeris_dom::NodeId>| -> bool {
-        let (run, allowed) = p.page.dispatch_ui_event(&e, target);
-        lines.extend(run.console);
-        lines.extend(run.errors);
-        unsupported.extend(run.unsupported);
-        allowed
-    };
+    let mut fx = Effects::default();
     let hit = |p: &LivePage, x: f32, y: f32| {
         let mut st = p.layout.0.borrow_mut();
         aeris_layout::hit_test(&st.ensure(p.page.document()).layout, x, y)
@@ -536,7 +789,10 @@ fn handle_input(p: &mut LivePage, ev: &aeris_ipc::InputEvent) -> Rendered {
                 button: *button as i16,
                 buttons: 1 << button,
             };
-            fire(p, e, t);
+            if fx.ui(p, &e, t) && *button == 0 {
+                let ft = aeris_webapi::forms::focus_target(p.page.document(), t);
+                set_focus(p, ft, &mut fx);
+            }
         }
         InputEvent::MouseUp { x, y, button } => {
             let t = hit(p, *x, *y);
@@ -547,18 +803,18 @@ fn handle_input(p: &mut LivePage, ev: &aeris_ipc::InputEvent) -> Rendered {
                 button: *button as i16,
                 buttons: 0,
             };
-            fire(p, mk("mouseup"), t);
+            fx.ui(p, &mk("mouseup"), t);
             if let Some((b, dt)) = p.down.take() {
                 // Click requires the same button and target (UI Events 3.4.3, simplified:
                 // no common-ancestor retargeting).
                 if b == *button && dt == t && t.is_some_and(|n| p.page.document().node(n).is_some())
                 {
                     let kind = if *button == 0 { "click" } else { "auxclick" };
-                    let allowed = fire(p, mk(kind), t);
-                    if allowed && *button == 0 {
+                    let allowed = fx.ui(p, &mk(kind), t);
+                    if allowed && *button == 0 && !activate(p, t.unwrap(), &mut fx, 0) {
                         let mut u = vec![];
-                        navigate = link_target(p, t, &mut u);
-                        unsupported.extend(u);
+                        fx.navigate = link_target(p, t, &mut u).or(fx.navigate.take());
+                        fx.unsupported.extend(u);
                     }
                 }
             }
@@ -569,12 +825,15 @@ fn handle_input(p: &mut LivePage, ev: &aeris_ipc::InputEvent) -> Rendered {
                 key: key.clone(),
                 code: code.clone(),
             };
-            fire(p, e, None);
+            let target = p.page.document().focused;
+            if fx.ui(p, &e, target) && *down {
+                key_default(p, key, &mut fx);
+            }
         }
     }
-    let mut r = frame_of(p, unsupported, clip_console(&lines));
-    // Script-requested navigation (location) takes precedence over the link default action.
-    r.navigate = p.page.take_navigation().or(navigate);
+    let mut r = frame_of(p, fx.unsupported, clip_console(&fx.lines));
+    // Script-requested navigation (location, form.submit()) takes precedence.
+    r.navigate = p.page.take_navigation().or(fx.navigate);
     r
 }
 

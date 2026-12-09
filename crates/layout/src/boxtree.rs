@@ -111,8 +111,13 @@ struct Builder<'a> {
 }
 
 const REPLACED: &[&str] = &[
-    "img", "video", "canvas", "iframe", "embed", "object", "svg", "math", "input", "textarea",
-    "select", "button", "meter", "progress", "audio",
+    "img", "video", "canvas", "iframe", "embed", "object", "svg", "math", "meter", "progress",
+    "audio",
+];
+
+/// Text-like input types rendered as a single-line text field.
+const TEXT_INPUTS: &[&str] = &[
+    "text", "search", "email", "url", "tel", "number", "password",
 ];
 
 pub(crate) fn roman(mut n: i32, upper: bool) -> String {
@@ -386,6 +391,123 @@ impl Builder<'_> {
         }
     }
 
+    // ---------- form controls (HTML 15.5, simplified) ----------
+
+    /// A form control box: an inline-block (per UA style) whose content is generated from
+    /// the control's state (value, placeholder, checkedness, label), not from DOM children.
+    fn form_control(&mut self, id: NodeId, name: &str, st: Rc<ComputedStyle>) -> BoxId {
+        let b = self.new_box(BoxKind::Block, st.clone(), Some(id));
+        let ty = self
+            .doc
+            .attr(id, "type")
+            .map(|t| t.trim().to_ascii_lowercase())
+            .unwrap_or_else(|| "text".into());
+        let focused = self.doc.focused == Some(id);
+        let text_style = Rc::new(st.anonymous_child(Display::Inline));
+        let mut kids = vec![];
+        let mut push_text = |me: &mut Self, s: String, style: Rc<ComputedStyle>| {
+            if !s.is_empty() {
+                let t = me.new_box(BoxKind::Text(s), style, None);
+                kids.push(t);
+            }
+        };
+        let mut caret = false;
+        match name {
+            "textarea" => {
+                push_text(self, self.doc.control_value(id), text_style.clone());
+                caret = focused;
+            }
+            "select" => {
+                let v = self.doc.control_value(id);
+                // Label of the selected option (by value), else the value itself.
+                let label = self
+                    .doc
+                    .descendants(id)
+                    .into_iter()
+                    .filter(|n| self.doc.name(*n) == Some("option"))
+                    .find(|o| {
+                        self.doc
+                            .attr(*o, "value")
+                            .map(String::from)
+                            .unwrap_or_else(|| self.doc.text_content(*o).trim().to_string())
+                            == v
+                    })
+                    .map(|o| self.doc.text_content(o).trim().to_string())
+                    .unwrap_or(v);
+                push_text(self, format!("{label} \u{25BE}"), text_style.clone());
+            }
+            _ => match ty.as_str() {
+                "checkbox" | "radio" => {
+                    // Intrinsic size 13x13 (11x11 content + 1px UA border); stretchable like
+                    // other widgets. The mark is an inner 7x7 box.
+                    let mut inner = st.anonymous_child(Display::Block);
+                    inner.width = aeris_style::Lpa::Px(11.0);
+                    inner.height = aeris_style::Lpa::Px(11.0);
+                    let ib = self.new_box(BoxKind::Block, Rc::new(inner), None);
+                    if self.doc.checkedness(id) {
+                        let mut m = st.anonymous_child(Display::Block);
+                        m.width = aeris_style::Lpa::Px(7.0);
+                        m.height = aeris_style::Lpa::Px(7.0);
+                        m.margin = [aeris_style::Lpa::Px(2.0); 4];
+                        m.background_color = st.color;
+                        let mk = self.new_box(BoxKind::Block, Rc::new(m), None);
+                        self.t.boxes[ib].children.push(mk);
+                    }
+                    kids.push(ib);
+                }
+                "submit" | "reset" | "button" => {
+                    let label = self
+                        .doc
+                        .attr(id, "value")
+                        .map(String::from)
+                        .unwrap_or_else(|| {
+                            match ty.as_str() {
+                                "submit" => "Submit",
+                                "reset" => "Reset",
+                                _ => "",
+                            }
+                            .to_string()
+                        });
+                    push_text(self, label, text_style.clone());
+                }
+                "hidden" => {}
+                t => {
+                    if !TEXT_INPUTS.contains(&t) {
+                        self.note(format!("input type={t} (rendered as a text field)"));
+                    }
+                    let v = self.doc.control_value(id);
+                    if v.is_empty() {
+                        if let Some(ph) = self.doc.attr(id, "placeholder") {
+                            let mut ps = st.anonymous_child(Display::Inline);
+                            ps.color = aeris_style::Rgba(117, 117, 117, 255);
+                            push_text(self, ph.replace(['\n', '\r'], ""), Rc::new(ps));
+                        }
+                    } else if t == "password" {
+                        push_text(
+                            self,
+                            "\u{2022}".repeat(v.chars().count()),
+                            text_style.clone(),
+                        );
+                    } else {
+                        push_text(self, v, text_style.clone());
+                    }
+                    caret = focused;
+                }
+            },
+        }
+        if caret {
+            let mut c = st.anonymous_child(Display::InlineBlock);
+            c.width = aeris_style::Lpa::Px(1.0);
+            c.height = aeris_style::Lpa::Px(st.font_size);
+            c.background_color = st.color;
+            c.vertical_align = aeris_style::VerticalAlign::TextBottom;
+            let cb = self.new_box(BoxKind::Block, Rc::new(c), None);
+            kids.push(cb);
+        }
+        self.t.boxes[b].children = kids;
+        b
+    }
+
     // ---------- ::first-letter (CSS Pseudo-Elements 4 section 2.1) ----------
 
     /// Wrap the first letter of every block container that has a `::first-letter` style.
@@ -608,6 +730,11 @@ impl Builder<'_> {
                 }
                 let st = Rc::new(s.clone());
                 if ns == Ns::Svg && name != "svg" {
+                    return;
+                }
+                if ns == Ns::Html && matches!(name.as_str(), "input" | "textarea" | "select") {
+                    let b = self.form_control(id, &name, st);
+                    out.push(b);
                     return;
                 }
                 if ns == Ns::Html && REPLACED.contains(&name.as_str())

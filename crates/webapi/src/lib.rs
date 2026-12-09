@@ -14,6 +14,7 @@ use aeris_js::vm::{
 use std::collections::HashMap;
 
 mod cssom;
+pub mod forms;
 mod location;
 pub use cssom::{BoxGeom, LayoutQueries, NoLayout};
 
@@ -1929,6 +1930,7 @@ fn install(vm: &mut Vm, doc: Document, layout: Box<dyn LayoutQueries>, url: &str
     cssom::install_ui_events(vm, mouse_event, keyboard_event, dom_rect);
     cssom::install_window_cssom(vm, computed_style);
     location::install_location(vm, document);
+    forms::install_forms(vm, element, document);
     interface(vm, "EventTarget", et, illegal_ctor);
     let nc = interface(vm, "Node", node, illegal_ctor);
     for (n, v) in [
@@ -2251,6 +2253,66 @@ impl Page {
             unreachable!("DOM host type is fixed by install()")
         };
         host.doc
+    }
+
+    /// Mutable access to the document (user-agent default actions: focus, form state).
+    pub fn document_mut(&mut self) -> &mut Document {
+        if let Some(d) = self.doc.as_mut() {
+            return d;
+        }
+        let vm = self.vm.as_mut().expect("page has a realm or a document");
+        let h = vm
+            .host
+            .as_mut()
+            .and_then(|b| b.downcast_mut::<DomHost>())
+            .expect("DOM host present");
+        &mut h.doc
+    }
+
+    /// Fire a simple trusted event (`Event` interface) at `target`, then run microtasks and
+    /// timers. Returns the script output and whether the event was not canceled.
+    pub fn fire_event(
+        &mut self,
+        ty: &str,
+        target: NodeId,
+        bubbles: bool,
+        cancelable: bool,
+    ) -> (ScriptRun, bool) {
+        let mut run = ScriptRun::default();
+        let Some(vm) = self.vm.as_mut() else {
+            return (run, true);
+        };
+        let made = with_host(vm, |vm, h| {
+            if h.doc.node(target).is_none() {
+                return Ok(None);
+            }
+            let tw = wrap(vm, h, target);
+            let e = new_event(vm, h.protos.event, ty, bubbles, cancelable);
+            vm.heap
+                .get_mut(e)
+                .props
+                .set(key("isTrusted"), Value::Bool(true), DEFAULT_FLAGS);
+            Ok(Some((e, tw)))
+        });
+        let mut errors = vec![];
+        let mut allowed = true;
+        match made {
+            Ok(Some((e, tw))) => {
+                let r = dispatch(vm, e, tw, &mut errors).and_then(|ok| {
+                    allowed = ok;
+                    run_event_loop(vm, &mut errors)
+                });
+                if let Err(e) = r {
+                    report(vm, &mut errors, e);
+                }
+            }
+            Ok(None) => {}
+            Err(e) => report(vm, &mut errors, e),
+        }
+        take_console(vm, &mut run);
+        run.errors.extend(errors);
+        self.take_unsupported(&mut run);
+        (run, allowed)
     }
 
     /// A navigation requested by script since the last call (absolute URL).

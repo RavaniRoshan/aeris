@@ -55,3 +55,15 @@ table > tr { vertical-align: middle }
 
 img, video, canvas, iframe, embed, object { display: inline }
 iframe { border: 2px inset }
+
+/* Form controls (HTML 15.5, approximating common UA defaults). */
+input, select, button, textarea { display: inline-block; font: 13.333px sans-serif; color: black; }
+input, textarea, select { border: 1px solid #767676; background-color: white; padding: 1px 2px; }
+input { width: 150px; white-space: pre; overflow: hidden; vertical-align: baseline; }
+input[type=hidden i] { display: none; }
+input[type=checkbox i], input[type=radio i] { width: auto; padding: 0; margin: 3px 3px 3px 4px; overflow: visible; }
+input[type=submit i], input[type=button i], input[type=reset i], button { width: auto; background-color: #efefef; border: 1px solid #767676; padding: 1px 6px; text-align: center; white-space: pre; }
+textarea { width: 180px; height: 32px; font-family: monospace; white-space: pre-wrap; overflow: hidden; vertical-align: text-bottom; }
+select { white-space: pre; }
+select, button, input[type=submit i], input[type=button i], input[type=reset i], input[type=checkbox i], input[type=radio i] { box-sizing: border-box; }
+input:focus, textarea:focus, select:focus, button:focus { outline: 2px solid #176C65; }

@@ -475,3 +475,142 @@ fn link_activation_and_location_request_navigation() {
         f.console
     );
 }
+
+#[test]
+fn forms_focus_typing_toggles_and_get_submission() {
+    use aeris_ipc::InputEvent;
+    let fonts = LocalFonts::load().unwrap();
+    let mut h = RendererHost::spawn(exe(), &[], fonts.catalog()).unwrap();
+    let html = "<style>input,button{box-sizing:border-box;margin:0}</style><body style='margin:0'><form action='/search' id=f>\
+        <input id=q name=q style='display:block;width:200px;height:20px' value='x'>\
+        <input id=c type=checkbox name=c style='display:block;width:20px;height:20px'>\
+        <input type=radio name=r value=a checked style='display:block;width:20px;height:20px'>\
+        <input id=rb type=radio name=r value=b style='display:block;width:20px;height:20px'>\
+        <button name=go value=1 style='display:block;width:60px;height:20px'>Go</button></form>\
+        <form method=post id=p><input name=z style='display:block;width:20px;height:20px'></form>\
+        <script>var q = document.getElementById('q');\
+        q.addEventListener('input', () => console.log('input', q.value));\
+        q.addEventListener('focus', () => console.log('focus', document.activeElement === q));\
+        document.getElementById('c').addEventListener('change', e => console.log('change', e.target.checked));</script>";
+    let base = "http://127.0.0.1:9/page.html";
+    h.load_with(
+        &fonts,
+        &aeris_content::NoFetch,
+        DocId(4),
+        1,
+        base,
+        html,
+        400,
+        400,
+    )
+    .unwrap();
+    let click = |h: &mut RendererHost, y: f32| {
+        h.input(
+            &fonts,
+            DocId(4),
+            1,
+            400,
+            InputEvent::MouseDown {
+                x: 5.0,
+                y,
+                button: 0,
+            },
+        )
+        .unwrap();
+        h.input(
+            &fonts,
+            DocId(4),
+            1,
+            400,
+            InputEvent::MouseUp {
+                x: 5.0,
+                y,
+                button: 0,
+            },
+        )
+        .unwrap()
+    };
+    let key = |h: &mut RendererHost, k: &str| {
+        h.input(
+            &fonts,
+            DocId(4),
+            1,
+            400,
+            InputEvent::Key {
+                down: true,
+                key: k.into(),
+                code: String::new(),
+            },
+        )
+        .unwrap()
+    };
+    let f = h
+        .input(
+            &fonts,
+            DocId(4),
+            1,
+            400,
+            InputEvent::MouseDown {
+                x: 5.0,
+                y: 10.0,
+                button: 0,
+            },
+        )
+        .unwrap();
+    assert_eq!(f.console, vec!["focus true"]);
+    h.input(
+        &fonts,
+        DocId(4),
+        1,
+        400,
+        InputEvent::MouseUp {
+            x: 5.0,
+            y: 10.0,
+            button: 0,
+        },
+    )
+    .unwrap();
+    assert_eq!(key(&mut h, "a").console, vec!["input xa"]);
+    assert_eq!(
+        key(&mut h, "b c").console,
+        Vec::<String>::new(),
+        "multi-char keys are not text"
+    );
+    key(&mut h, " ");
+    key(&mut h, "&");
+    assert_eq!(key(&mut h, "Backspace").console, vec!["input xa "]);
+    let f = key(&mut h, "Enter");
+    assert_eq!(
+        f.navigate.as_deref(),
+        Some("http://127.0.0.1:9/search?q=xa+&r=a")
+    );
+    assert_eq!(click(&mut h, 30.0).console, vec!["change true"]);
+    click(&mut h, 70.0); // radio b
+    let f = click(&mut h, 90.0); // button
+    assert_eq!(
+        f.navigate.as_deref(),
+        Some("http://127.0.0.1:9/search?q=xa+&c=on&r=b&go=1")
+    );
+    // Focus the POST form field (Tab, then click it); Enter reports POST as unsupported.
+    h.input(
+        &fonts,
+        DocId(4),
+        1,
+        400,
+        InputEvent::Key {
+            down: true,
+            key: "Tab".into(),
+            code: String::new(),
+        },
+    )
+    .unwrap();
+    let f = click(&mut h, 110.0);
+    assert_eq!(f.navigate, None);
+    let f = key(&mut h, "Enter");
+    assert_eq!(f.navigate, None);
+    assert!(
+        f.unsupported.iter().any(|u| u.contains("POST")),
+        "{:?}",
+        f.unsupported
+    );
+}

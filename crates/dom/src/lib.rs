@@ -60,6 +60,12 @@ pub struct Document {
     /// Incremented by every mutation (style/layout invalidation, stale-reference checks).
     pub epoch: u64,
     pub mode: QuirksMode,
+    /// Interaction state (not part of the tree): focused and hovered elements, and form
+    /// control state (HTML "value" and "checkedness", distinct from the content attributes).
+    pub focused: Option<NodeId>,
+    pub hovered: Option<NodeId>,
+    values: std::collections::HashMap<NodeId, String>,
+    checked: std::collections::HashMap<NodeId, bool>,
 }
 
 /// Document mode (DOM "mode"), set by the parser from the DOCTYPE (HTML 13.2.6.4.1).
@@ -102,6 +108,10 @@ impl Document {
             },
             epoch: 0,
             mode: QuirksMode::NoQuirks,
+            focused: None,
+            hovered: None,
+            values: Default::default(),
+            checked: Default::default(),
         };
         d.root = d.new_node(NodeData::Document);
         d
@@ -330,6 +340,64 @@ impl Document {
                 NodeData::Text(t) | NodeData::Comment(t) => *t = v.to_string(),
                 _ => return,
             }
+            self.epoch += 1;
+        }
+    }
+
+    /// Current value of a form control: the dirty value if set, otherwise the default
+    /// (textarea: its text content; others: the `value` attribute).
+    pub fn control_value(&self, id: NodeId) -> String {
+        if let Some(v) = self.values.get(&id) {
+            return v.clone();
+        }
+        match self.name(id) {
+            Some("textarea") => self.text_content(id),
+            Some("select") => {
+                // The first selected option, or the first option.
+                let opts: Vec<NodeId> = self
+                    .descendants(id)
+                    .into_iter()
+                    .filter(|n| self.name(*n) == Some("option"))
+                    .collect();
+                let pick = opts
+                    .iter()
+                    .copied()
+                    .find(|o| self.attr(*o, "selected").is_some())
+                    .or(opts.first().copied());
+                pick.map(|o| {
+                    self.attr(o, "value")
+                        .map(String::from)
+                        .unwrap_or_else(|| self.text_content(o).trim().to_string())
+                })
+                .unwrap_or_default()
+            }
+            _ => self.attr(id, "value").unwrap_or("").to_string(),
+        }
+    }
+    pub fn set_control_value(&mut self, id: NodeId, v: String) {
+        self.values.insert(id, v);
+        self.epoch += 1;
+    }
+    /// Checkedness of a checkbox/radio (default: the `checked` attribute).
+    pub fn checkedness(&self, id: NodeId) -> bool {
+        self.checked
+            .get(&id)
+            .copied()
+            .unwrap_or_else(|| self.attr(id, "checked").is_some())
+    }
+    pub fn set_checkedness(&mut self, id: NodeId, v: bool) {
+        self.checked.insert(id, v);
+        self.epoch += 1;
+    }
+    pub fn set_focused(&mut self, id: Option<NodeId>) {
+        if self.focused != id {
+            self.focused = id;
+            self.epoch += 1;
+        }
+    }
+    pub fn set_hovered(&mut self, id: Option<NodeId>) {
+        if self.hovered != id {
+            self.hovered = id;
             self.epoch += 1;
         }
     }

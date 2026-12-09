@@ -1,4 +1,4 @@
-# PASS 587, FAIL 441, ERROR 1, CRASH 0
+# PASS 583, FAIL 445, ERROR 1, CRASH 0
 PASS css/css-flexbox/abspos/abspos-autopos-htb-ltr.html
 PASS css/css-flexbox/abspos/abspos-autopos-vlr-ltr.html
 PASS css/css-flexbox/abspos/abspos-autopos-vrl-ltr.html
@@ -553,12 +553,8 @@ PASS css/css-flexbox/remove-wrapped-002.html
 PASS css/css-flexbox/scrollbars-auto.html
 PASS css/css-flexbox/scrollbars-no-margin.html
 PASS css/css-flexbox/scrollbars.html
-PASS css/css-flexbox/select-element-multiple.html
-PASS css/css-flexbox/select-element-zero-height-001.html
-PASS css/css-flexbox/select-element-zero-height-002.html
 PASS css/css-flexbox/stretch-flex-item-checkbox-input.html
 PASS css/css-flexbox/stretch-flex-item-radio-input.html
-PASS css/css-flexbox/stretch-input-in-column.html
 PASS css/css-flexbox/stretch-obeys-min-max-001.html
 PASS css/css-flexbox/stretch-obeys-min-max-002.html
 PASS css/css-flexbox/stretch-obeys-min-max-003.html
