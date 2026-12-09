@@ -1,0 +1,42 @@
+# Continuous integration: format, lint, unit/integration tests (including the sandboxed
+# renderer), engine denylist, and the Linux package install/uninstall test.
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: System setup
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q fonts-dejavu-core fontconfig
+          # The renderer sandbox needs unprivileged user namespaces; Ubuntu 24.04 restricts
+          # them with AppArmor by default. The renderer refuses to run unsandboxed.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - run: cargo fetch --locked
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --offline --workspace --all-targets -- -D warnings
+      - run: cargo test --offline --workspace
+      - run: bash tools/check-deps.sh
+      - run: bash tools/test-package.sh

@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aeris: a web browser engine written from scratch in Rust</title>
+<meta name="description" content="Aeris is an independent web browser whose HTML parser, CSS engine, layout, JavaScript engine and renderer sandbox are written from scratch in Rust. Developer preview for Linux.">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="img/aeris.svg" type="image/svg+xml">
+</head>
+<body>
+<header class="bar">
+  <a class="name" href="./">Aeris</a>
+  <a href="download.html">Download</a>
+  <a href="https://github.com/RavaniRoshan/aeris/blob/main/docs/implementation-status.md">Status</a>
+  <a href="https://github.com/RavaniRoshan/aeris">Source</a>
+</header>
+
+<main>
+  <div class="col">
+    <h1>A web browser with an engine of its own.</h1>
+    <p class="lede">Aeris parses HTML, runs the CSS cascade, lays out pages, executes JavaScript and paints pixels with code written for this project in Rust. It does not embed Chromium, WebKit, Gecko, Servo, V8 or any other existing engine.</p>
+    <div class="actions">
+      <a class="button" href="download.html">Download for Linux</a>
+      <span class="note">Developer preview 0.0.1. Local pages and loopback servers only.</span>
+    </div>
+  </div>
+
+  <figure class="proof">
+    <img class="frame" src="img/rendered-by-aeris.png" width="800" height="600"
+         alt="The top of this landing page as rendered by the Aeris engine: the navigation, heading, introduction and download button.">
+    <figcaption>The top of this page, rendered by Aeris with <code>aeris-headless render site/index.html</code>, before this image was added. It is the engine's own output, cropped to 800 by 600 pixels.</figcaption>
+  </figure>
+
+  <h2>What is inside</h2>
+  <ul class="parts">
+    <li><b>HTML.</b> A spec tokenizer and tree builder covering every insertion mode, with encoding sniffing for UTF-8, windows-1252 and UTF-16.</li>
+    <li><b>CSS.</b> Selectors, the cascade, custom properties, <code>calc()</code>, block, inline, table and flex layout, and a CPU rasterizer with text shaping.</li>
+    <li><b>JavaScript.</b> An independent bytecode engine with a precise garbage collector: classes, generators, async functions, modules, Proxy, BigInt, typed arrays and RegExp with Unicode properties.</li>
+    <li><b>The DOM.</b> Events, timers, forms, focus, hover, scrolling, <code>fetch()</code>, cookies and <code>localStorage</code>.</li>
+    <li><b>Isolation.</b> Each page runs in a renderer process with seccomp and namespaces and no network access. The browser process brokers every request.</li>
+    <li><b>Memory.</b> A resource governor samples tabs, then trims or hibernates background ones under pressure. It never touches the page you are using or one with unsaved form input.</li>
+  </ul>
+
+  <h2>How much of the web it passes</h2>
+  <p class="col">Results from the official conformance suites at pinned revisions, with every test counted. Reproduce them with the commands in the repository.</p>
+  <table class="ledger">
+    <thead><tr><th scope="col">Suite</th><th scope="col" class="num">Passing</th><th scope="col" class="num">Total</th><th scope="col" class="meter"><span class="visually-hidden">Share</span></th></tr></thead>
+    <tbody>
+      <tr><td>html5lib tokenizer</td><td class="num">7,042</td><td class="num">7,042</td><td class="meter"><span><i style="width:100%"></i></span></td></tr>
+      <tr><td>WPT HTML tree construction</td><td class="num">1,967</td><td class="num">1,973</td><td class="meter"><span><i style="width:99.7%"></i></span></td></tr>
+      <tr><td>Test262 (ECMAScript)</td><td class="num">78,228</td><td class="num">103,010</td><td class="meter"><span><i style="width:75.9%"></i></span></td></tr>
+      <tr><td>WPT css/CSS2 reftests</td><td class="num">4,586</td><td class="num">6,257</td><td class="meter"><span><i style="width:73.3%"></i></span></td></tr>
+      <tr><td>WPT css-flexbox reftests</td><td class="num">590</td><td class="num">1,029</td><td class="meter"><span><i style="width:57.3%"></i></span></td></tr>
+    </tbody>
+  </table>
+  <p class="note">Test262 at 2e72a64 counts strict and sloppy runs separately. Most of its failures are Temporal and Intl, which are not implemented yet. WPT is pinned at 36adfd3.</p>
+
+  <h2>What it cannot do yet</h2>
+  <ul class="limits">
+    <li>It does not browse the Internet. Only local files and servers on your own machine (127.0.0.1) load, until the online security gate is met.</li>
+    <li>It runs on Linux x86_64 with X11 or XWayland. Windows and macOS builds do not exist yet.</li>
+    <li>No independent security audit has happened, and release files are not signed.</li>
+    <li>CSS grid, web fonts, SVG, iframes, the HTTP cache, Intl and Temporal are missing.</li>
+  </ul>
+  <p class="col">The <a href="https://github.com/RavaniRoshan/aeris/blob/main/docs/implementation-status.md">implementation status</a> lists every supported feature, deviation and release blocker.</p>
+</main>
+
+<footer>
+  <p>Aeris is an independent project. No license has been chosen yet, so all rights are reserved for now. Third-party crate licenses ship with each download.</p>
+  <p><a href="https://github.com/RavaniRoshan/aeris">github.com/RavaniRoshan/aeris</a></p>
+</footer>
+</body>
+</html>

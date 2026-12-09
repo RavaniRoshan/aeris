@@ -14,3 +14,4 @@ aeris-text = { path = "../../crates/text" }
 aeris-raster = { path = "../../crates/raster" }
 aeris-content = { path = "../../crates/content" }
 aeris-ipc = { path = "../../crates/ipc" }
+aeris-net = { path = "../../crates/net" }

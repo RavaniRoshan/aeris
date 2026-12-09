@@ -91,6 +91,7 @@ dependencies = [
  "aeris-html",
  "aeris-ipc",
  "aeris-layout",
+ "aeris-net",
  "aeris-raster",
  "aeris-style",
  "aeris-text",

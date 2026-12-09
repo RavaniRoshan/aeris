@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Download Aeris</title>
+<meta name="description" content="Download the Aeris developer preview for Linux x86_64. Checksums, install and uninstall instructions.">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="img/aeris.svg" type="image/svg+xml">
+</head>
+<body>
+<header class="bar">
+  <a class="name" href="./">Aeris</a>
+  <a href="download.html" aria-current="page">Download</a>
+  <a href="https://github.com/RavaniRoshan/aeris/blob/main/docs/implementation-status.md">Status</a>
+  <a href="https://github.com/RavaniRoshan/aeris">Source</a>
+</header>
+
+<main>
+  <div class="col">
+    <h1>Download Aeris</h1>
+    <p class="lede">The developer preview runs on Linux. It opens local HTML files and servers on your own machine. It is meant for trying the engine, not for everyday browsing.</p>
+  </div>
+
+  <div class="platforms">
+    <section class="platform available" id="linux" data-os="linux">
+      <h3>Linux, x86_64</h3>
+      <p>Needs X11 or XWayland and a kernel that allows unprivileged user namespaces and seccomp. The renderer refuses to start without its sandbox.</p>
+      <div class="actions">
+        <a class="button" id="linux-download" href="https://github.com/RavaniRoshan/aeris/releases">Download for Linux</a>
+        <a id="linux-sums" href="https://github.com/RavaniRoshan/aeris/releases">SHA256SUMS</a>
+        <a id="linux-sbom" href="https://github.com/RavaniRoshan/aeris/releases">SBOM</a>
+      </div>
+      <p class="status" id="release-info" aria-live="polite">Release files are listed on the GitHub releases page.</p>
+    </section>
+    <section class="platform" data-os="windows">
+      <h3>Windows</h3>
+      <p class="status">Not available yet. The window shell and renderer sandbox exist only for Linux so far, and a Windows build would need its own sandbox before it ships.</p>
+    </section>
+    <section class="platform" data-os="mac">
+      <h3>macOS</h3>
+      <p class="status">Not available yet, for the same reason: there is no macOS window shell or sandbox yet.</p>
+    </section>
+  </div>
+
+  <h2>Install on Linux</h2>
+  <ol class="steps">
+    <li>Check the download against the published checksums, from the folder you saved both files to:
+      <pre><code>sha256sum --ignore-missing -c SHA256SUMS</code></pre></li>
+    <li>Unpack it and run the installer. It installs into <code>~/.local</code> and does not need root:
+      <pre><code>tar -xzf aeris-linux-x86_64.tar.gz
+cd aeris-*-linux-x86_64
+./install.sh</code></pre></li>
+    <li>Open a local page, or a server on your machine:
+      <pre><code>aeris-desktop ~/page.html
+aeris-desktop http://127.0.0.1:8000/</code></pre></li>
+  </ol>
+  <p class="col">To uninstall, run <code>~/.local/share/aeris/uninstall.sh</code>. Your profile (cookies and local storage) stays unless you add <code>--purge</code>.</p>
+
+  <h2>Build from source</h2>
+  <p class="col">With the Rust toolchain pinned in <code>rust-toolchain.toml</code>:</p>
+  <pre class="col"><code>git clone https://github.com/RavaniRoshan/aeris
+cd aeris
+cargo run --release -p aeris-desktop -- tests/fixtures/m2-render.html</code></pre>
+  <p class="col">The package also includes <code>aeris-headless</code>, which renders a page to PNG, and <code>aeris-js</code>, a JavaScript shell.</p>
+</main>
+
+<footer>
+  <p>Release files are unsigned, and no independent security audit has happened yet. Report problems on the <a href="https://github.com/RavaniRoshan/aeris/issues">issue tracker</a>.</p>
+</footer>
+<script src="download.js"></script>
+</body>
+</html>

@@ -1,0 +1,58 @@
+# Release: on a version tag, build the Linux x86_64 package with SBOM and checksums, verify
+# it installs and runs, and publish a GitHub Release. Assets are unsigned (no signing keys
+# yet; see docs/goals.md G-M12).
+name: Release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to (re)build
+        required: true
+permissions:
+  contents: write
+jobs:
+  linux-x86_64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - run: rustup show active-toolchain || rustup toolchain install
+      - name: System setup
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q fonts-dejavu-core fontconfig
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - run: cargo fetch --locked
+      - name: Check the tag matches the crate version
+        run: |
+          v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          [ "v$v" = "$TAG" ] || { echo "tag $TAG != version v$v"; exit 1; }
+      - name: Build and test the package
+        run: bash tools/test-package.sh
+      - name: Collect assets
+        run: |
+          cd dist
+          tgz=$(ls aeris-*-linux-x86_64.tar.gz)
+          # Stable name for https://github.com/<repo>/releases/latest/download/ links.
+          cp "$tgz" aeris-linux-x86_64.tar.gz
+          sha256sum aeris-*.tar.gz > SHA256SUMS
+          tar -xzf "$tgz" --wildcards '*/share/doc/aeris/sbom.cdx.json' --strip-components=4
+          ls -l
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          notes="Experimental developer preview for Linux x86_64 (X11). Internet access is disabled (loopback and local files only) until the online security gate is met; no independent security audit yet; unsigned. Windows and macOS builds are not available yet. Verify with: sha256sum -c SHA256SUMS"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" aeris-*.tar.gz SHA256SUMS sbom.cdx.json --clobber
+          else
+            gh release create "$TAG" aeris-*.tar.gz SHA256SUMS sbom.cdx.json \
+              --title "Aeris $TAG (developer preview)" --notes "$notes" --prerelease
+          fi

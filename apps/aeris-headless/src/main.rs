@@ -147,10 +147,35 @@ fn main() -> ExitCode {
                     return ExitCode::from(3);
                 }
             };
-            let frame = match host.render(
+            // Subresources (stylesheets, images, scripts) of the local file load through the
+            // browser-side fetcher, limited to the file's own directory and below; no network
+            // beyond loopback (online gate closed).
+            let doc_url = match aeris_net::file_url_for(std::path::Path::new(file)) {
+                Ok(u) => u,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(1);
+                }
+            };
+            let policy = aeris_net::Policy {
+                file_root: doc_url
+                    .to_file_path()
+                    .ok()
+                    .and_then(|p| p.parent().map(|d| d.to_path_buf())),
+                ..aeris_net::Policy::default()
+            };
+            let fetcher = aeris_content::NetFetcher {
+                policy,
+                document: doc_url.clone(),
+                storage: None,
+                cookies: None,
+            };
+            let frame = match host.load_with(
                 &fonts.source,
+                &fetcher,
                 aeris_ipc::DocId(1),
                 1,
+                doc_url.as_str(),
                 &src,
                 width as u32,
                 height as u32,
