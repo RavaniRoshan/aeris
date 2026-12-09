@@ -30,7 +30,8 @@ fi
 run render-scripts sh -c "cargo run --offline -q -p aeris-headless -- render tests/fixtures/m5-script.html artifacts/m5-script.png"
 run render cargo run --offline -q -p aeris-headless -- render tests/fixtures/m2-render.html artifacts/m2-render.png
 if [ -n "${DISPLAY:-}" ]; then
-  run desktop-smoke timeout 60 cargo run --offline -q -p aeris-desktop -- --smoke tests/fixtures/m2-render.html
+    run desktop-smoke timeout 60 cargo run --offline -q -p aeris-desktop -- --smoke tests/fixtures/m2-render.html
+  run desktop-click timeout 60 cargo run --offline -q -p aeris-desktop -- --smoke-click tests/fixtures/m5b-click.html 50 50
 else
   echo "NOT RUN desktop-smoke (no DISPLAY)"
 fi

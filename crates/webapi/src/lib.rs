@@ -13,6 +13,9 @@ use aeris_js::vm::{
 };
 use std::collections::HashMap;
 
+mod cssom;
+pub use cssom::{BoxGeom, LayoutQueries, NoLayout};
+
 const TAG_NODE: u32 = 1;
 const TAG_WINDOW: u32 = 2;
 const TAG_EVENT: u32 = 3;
@@ -62,6 +65,10 @@ struct Protos {
     style: ObjRef,
     classlist: ObjRef,
     dom_exception: ObjRef,
+    mouse_event: ObjRef,
+    keyboard_event: ObjRef,
+    computed_style: ObjRef,
+    dom_rect: ObjRef,
 }
 
 struct Timer {
@@ -84,6 +91,8 @@ struct DomHost {
     seq: u64,
     clock: f64,
     unsupported: Vec<String>,
+    /// Embedder-provided layout (geometry, computed style, hit testing).
+    layout: Box<dyn LayoutQueries>,
 }
 
 fn pack(id: NodeId) -> u64 {
@@ -1866,7 +1875,7 @@ fn run_event_loop(vm: &mut Vm, errors: &mut Vec<String>) -> Result<(), Abrupt> {
 
 // ---------- realm setup ----------
 
-fn install(vm: &mut Vm, doc: Document) {
+fn install(vm: &mut Vm, doc: Document, layout: Box<dyn LayoutQueries>) {
     let op = vm.intr.object_proto;
     let ep = vm.intr.error_proto;
     let et = vm.alloc(Some(op), Kind::Ordinary);
@@ -1880,7 +1889,15 @@ fn install(vm: &mut Vm, doc: Document) {
     let style = vm.alloc(Some(op), Kind::Ordinary);
     let classlist = vm.alloc(Some(op), Kind::Ordinary);
     let dom_exception = vm.alloc(Some(ep), Kind::Ordinary);
+    let mouse_event = vm.alloc(Some(event), Kind::Ordinary);
+    let keyboard_event = vm.alloc(Some(event), Kind::Ordinary);
+    let computed_style = vm.alloc(Some(op), Kind::Ordinary);
+    let dom_rect = vm.alloc(Some(op), Kind::Ordinary);
     for p in [
+        mouse_event,
+        keyboard_event,
+        computed_style,
+        dom_rect,
         et,
         node,
         element,
@@ -1902,6 +1919,10 @@ fn install(vm: &mut Vm, doc: Document) {
     install_event(vm, event);
     install_style(vm, style);
     install_classlist(vm, classlist);
+    cssom::install_element_cssom(vm, element);
+    cssom::install_document_cssom(vm, document);
+    cssom::install_ui_events(vm, mouse_event, keyboard_event, dom_rect);
+    cssom::install_window_cssom(vm, computed_style);
     interface(vm, "EventTarget", et, illegal_ctor);
     let nc = interface(vm, "Node", node, illegal_ctor);
     for (n, v) in [
@@ -1986,6 +2007,10 @@ fn install(vm: &mut Vm, doc: Document) {
         style,
         classlist,
         dom_exception,
+        mouse_event,
+        keyboard_event,
+        computed_style,
+        dom_rect,
     };
     let mut host = DomHost {
         doc,
@@ -1999,6 +2024,7 @@ fn install(vm: &mut Vm, doc: Document) {
         seq: 0,
         clock: 0.0,
         unsupported: vec![],
+        layout,
     };
     let root = host.doc.root;
     let dw = wrap(vm, &mut host, root);
@@ -2017,105 +2043,256 @@ fn take_console(vm: &mut Vm, run: &mut ScriptRun) {
 }
 
 /// Execute the document's inline classic scripts in tree order, fire DOMContentLoaded and load,
-/// then run timers in virtual time. Returns the mutated document.
+/// then run timers in virtual time. Returns the mutated document. No layout is available to
+/// scripts (geometry queries return empty boxes; getComputedStyle throws NotSupportedError).
+pub fn run_page_scripts(doc: Document, limits: aeris_js::Limits) -> (Document, ScriptRun) {
+    let (page, run) = Page::load(doc, limits, Box::new(NoLayout));
+    (page.into_document(), run)
+}
+
+/// A loaded document with its script realm, kept alive for input events.
 ///
 /// Deviations (documented): scripts run after parsing completes rather than parser-blocking;
 /// `document.write` is unsupported; dynamically inserted scripts do not execute; timers run to
-/// completion in virtual time (bounded) before the first frame.
-pub fn run_page_scripts(doc: Document, limits: aeris_js::Limits) -> (Document, ScriptRun) {
-    let mut run = ScriptRun::default();
-    let scripts: Vec<NodeId> = doc
-        .descendants(doc.root)
-        .into_iter()
-        .filter(|n| doc.name(*n) == Some("script"))
-        .collect();
-    if scripts.is_empty() {
-        return (doc, run);
+/// completion in virtual time (bounded) after load and after each input event.
+pub struct Page {
+    /// None when the document has no scripts (no realm is created).
+    vm: Option<Vm>,
+    doc: Option<Document>,
+}
+
+fn note(run: &mut ScriptRun, s: &str) {
+    if !run.unsupported.iter().any(|u| u == s) {
+        run.unsupported.push(s.to_string());
     }
-    let mut vm = Vm::new(limits);
-    install(&mut vm, doc);
-    let note = |run: &mut ScriptRun, s: &str| {
-        if !run.unsupported.iter().any(|u| u == s) {
-            run.unsupported.push(s.to_string());
+}
+
+impl Page {
+    pub fn load(
+        doc: Document,
+        limits: aeris_js::Limits,
+        layout: Box<dyn LayoutQueries>,
+    ) -> (Page, ScriptRun) {
+        let mut run = ScriptRun::default();
+        let scripts: Vec<NodeId> = doc
+            .descendants(doc.root)
+            .into_iter()
+            .filter(|n| doc.name(*n) == Some("script"))
+            .collect();
+        if scripts.is_empty() {
+            return (
+                Page {
+                    vm: None,
+                    doc: Some(doc),
+                },
+                run,
+            );
         }
-    };
-    let mut terminated = false;
-    for s in scripts {
-        let (src, ty, text) = with_host(&mut vm, |_, h| {
-            Ok((
-                h.doc.attr(s, "src").map(String::from),
-                h.doc.attr(s, "type").map(|t| t.trim().to_ascii_lowercase()),
-                h.doc.text_content(s),
-            ))
-        })
-        .unwrap();
-        match ty.as_deref() {
-            None
-            | Some("")
-            | Some("text/javascript")
-            | Some("application/javascript")
-            | Some("text/ecmascript") => {}
-            Some("module") => {
-                note(&mut run, "module scripts");
+        let mut vm = Vm::new(limits);
+        install(&mut vm, doc, layout);
+        let mut terminated = false;
+        for s in scripts {
+            let (src, ty, text) = with_host(&mut vm, |_, h| {
+                Ok((
+                    h.doc.attr(s, "src").map(String::from),
+                    h.doc.attr(s, "type").map(|t| t.trim().to_ascii_lowercase()),
+                    h.doc.text_content(s),
+                ))
+            })
+            .unwrap();
+            match ty.as_deref() {
+                None
+                | Some("")
+                | Some("text/javascript")
+                | Some("application/javascript")
+                | Some("text/ecmascript") => {}
+                Some("module") => {
+                    note(&mut run, "module scripts");
+                    continue;
+                }
+                Some(_) => continue, // data block, not executed (correct per HTML)
+            }
+            if src.is_some() {
+                note(&mut run, "external scripts (no network)");
                 continue;
             }
-            Some(_) => continue, // data block, not executed (correct per HTML)
-        }
-        if src.is_some() {
-            note(&mut run, "external scripts (no network)");
-            continue;
-        }
-        match aeris_js::eval_in(&mut vm, &text) {
-            aeris_js::Outcome::Normal => {}
-            aeris_js::Outcome::Threw(e) => run.errors.push(format!("Uncaught {e}")),
-            aeris_js::Outcome::SyntaxError(e) => {
-                run.errors.push(format!("Uncaught SyntaxError: {e}"))
+            match aeris_js::eval_in(&mut vm, &text) {
+                aeris_js::Outcome::Normal => {}
+                aeris_js::Outcome::Threw(e) => run.errors.push(format!("Uncaught {e}")),
+                aeris_js::Outcome::SyntaxError(e) => {
+                    run.errors.push(format!("Uncaught SyntaxError: {e}"))
+                }
+                aeris_js::Outcome::Unsupported(u) => note(&mut run, &format!("JavaScript: {u}")),
+                aeris_js::Outcome::Terminated(m) => {
+                    run.errors.push(format!("terminated: {m}"));
+                    terminated = true;
+                }
             }
-            aeris_js::Outcome::Unsupported(u) => note(&mut run, &format!("JavaScript: {u}")),
-            aeris_js::Outcome::Terminated(m) => {
-                run.errors.push(format!("terminated: {m}"));
+            take_console(&mut vm, &mut run);
+            if terminated {
+                break;
+            }
+            if let Err(e) = run_microtasks(&mut vm, &mut run.errors) {
+                report(&mut vm, &mut run.errors, e);
                 terminated = true;
+                break;
             }
         }
-        take_console(&mut vm, &mut run);
+        if !terminated {
+            let ev_proto = with_host(&mut vm, |_, h| Ok(h.protos.event)).unwrap();
+            let doc_w = vm
+                .get(&Value::Obj(vm.global), &key("document"))
+                .unwrap_or(Value::Undefined);
+            let dcl = new_event(&mut vm, ev_proto, "DOMContentLoaded", true, false);
+            let mut errors = vec![];
+            let r = dispatch(&mut vm, dcl, doc_w, &mut errors)
+                .and_then(|_| run_microtasks(&mut vm, &mut errors))
+                .and_then(|_| {
+                    let load = new_event(&mut vm, ev_proto, "load", false, false);
+                    let g = Value::Obj(vm.global);
+                    dispatch(&mut vm, load, g, &mut errors).map(|_| ())
+                });
+            let r = r.and_then(|_| run_event_loop(&mut vm, &mut errors));
+            if let Err(e) = r {
+                report(&mut vm, &mut errors, e);
+            }
+            take_console(&mut vm, &mut run);
+            run.errors.extend(errors);
+        }
+        let mut page = Page {
+            vm: Some(vm),
+            doc: None,
+        };
+        page.take_unsupported(&mut run);
         if terminated {
-            break;
+            // A terminated realm (step/time budget) must not run again: keep only the DOM.
+            let doc = page.into_document();
+            return (
+                Page {
+                    vm: None,
+                    doc: Some(doc),
+                },
+                run,
+            );
         }
-        if let Err(e) = run_microtasks(&mut vm, &mut run.errors) {
-            report(&mut vm, &mut run.errors, e);
-            terminated = true;
-            break;
+        (page, run)
+    }
+
+    fn host(&self) -> Option<&DomHost> {
+        self.vm.as_ref()?.host.as_ref()?.downcast_ref::<DomHost>()
+    }
+
+    fn take_unsupported(&mut self, run: &mut ScriptRun) {
+        if let Some(vm) = self.vm.as_mut() {
+            if let Some(h) = vm.host.as_mut().and_then(|b| b.downcast_mut::<DomHost>()) {
+                for u in std::mem::take(&mut h.unsupported) {
+                    note(run, &u);
+                }
+            }
         }
     }
-    if !terminated {
-        let ev_proto = with_host(&mut vm, |_, h| Ok(h.protos.event)).unwrap();
-        let doc_w = vm
-            .get(&Value::Obj(vm.global), &key("document"))
-            .unwrap_or(Value::Undefined);
-        let dcl = new_event(&mut vm, ev_proto, "DOMContentLoaded", true, false);
+
+    /// The current document.
+    pub fn document(&self) -> &Document {
+        match &self.doc {
+            Some(d) => d,
+            None => &self.host().expect("page has a document").doc,
+        }
+    }
+
+    pub fn into_document(self) -> Document {
+        if let Some(d) = self.doc {
+            return d;
+        }
+        let mut vm = self.vm.expect("page has a realm or a document");
+        let host = vm.host.take().expect("DOM host present after scripts");
+        let Ok(host) = host.downcast::<DomHost>() else {
+            unreachable!("DOM host type is fixed by install()")
+        };
+        host.doc
+    }
+
+    /// True if the page has a live script realm (input events can run listeners).
+    pub fn scripted(&self) -> bool {
+        self.vm.is_some()
+    }
+
+    /// Dispatch a trusted UI event to `target` (or the document element when None), then
+    /// run microtasks and timers. Returns the script output and whether the event was not
+    /// canceled (default action allowed).
+    pub fn dispatch_ui_event(&mut self, ev: &UiEvent, target: Option<NodeId>) -> (ScriptRun, bool) {
+        let mut run = ScriptRun::default();
+        let Some(vm) = self.vm.as_mut() else {
+            return (run, true);
+        };
+        let made = with_host(vm, |vm, h| {
+            let t = target
+                .filter(|t| h.doc.node(*t).is_some())
+                .or_else(|| h.doc.find_first("body"))
+                .or_else(|| h.doc.find_first("html"));
+            let Some(t) = t else { return Ok(None) };
+            let tw = wrap(vm, h, t);
+            let e = match ev {
+                UiEvent::Mouse {
+                    kind,
+                    x,
+                    y,
+                    button,
+                    buttons,
+                } => cssom::new_mouse_event(
+                    vm,
+                    h.protos.mouse_event,
+                    kind,
+                    *x,
+                    *y,
+                    *button,
+                    *buttons,
+                ),
+                UiEvent::Key { kind, key: k, code } => {
+                    cssom::new_key_event(vm, h.protos.keyboard_event, kind, k, code)
+                }
+            };
+            Ok(Some((e, tw)))
+        });
         let mut errors = vec![];
-        let r = dispatch(&mut vm, dcl, doc_w, &mut errors)
-            .and_then(|_| run_microtasks(&mut vm, &mut errors))
-            .and_then(|_| {
-                let load = new_event(&mut vm, ev_proto, "load", false, false);
-                let g = Value::Obj(vm.global);
-                dispatch(&mut vm, load, g, &mut errors).map(|_| ())
-            });
-        let r = r.and_then(|_| run_event_loop(&mut vm, &mut errors));
-        if let Err(e) = r {
-            report(&mut vm, &mut errors, e);
+        let mut allowed = true;
+        match made {
+            Ok(Some((e, tw))) => {
+                let r = dispatch(vm, e, tw, &mut errors).and_then(|ok| {
+                    allowed = ok;
+                    run_event_loop(vm, &mut errors)
+                });
+                if let Err(e) = r {
+                    report(vm, &mut errors, e);
+                }
+            }
+            Ok(None) => {}
+            Err(e) => report(vm, &mut errors, e),
         }
-        take_console(&mut vm, &mut run);
+        take_console(vm, &mut run);
         run.errors.extend(errors);
+        self.take_unsupported(&mut run);
+        (run, allowed)
     }
-    let host = vm.host.take().expect("DOM host present after scripts");
-    let Ok(host) = host.downcast::<DomHost>() else {
-        unreachable!("DOM host type is fixed by install()")
-    };
-    for u in &host.unsupported {
-        note(&mut run, u);
-    }
-    (host.doc, run)
+}
+
+/// A trusted user input event (UI Events). Coordinates are CSS px in document space.
+#[derive(Debug, Clone, PartialEq)]
+pub enum UiEvent {
+    /// `kind`: mousedown, mouseup, click, mousemove, dblclick, contextmenu.
+    Mouse {
+        kind: String,
+        x: f32,
+        y: f32,
+        button: i16,
+        buttons: u16,
+    },
+    /// `kind`: keydown, keyup.
+    Key {
+        kind: String,
+        key: String,
+        code: String,
+    },
 }
 
 #[cfg(test)]

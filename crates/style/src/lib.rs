@@ -9,6 +9,7 @@
 
 mod colors;
 mod matching;
+pub mod serialize;
 mod values;
 
 pub use aeris_css::PseudoElement;

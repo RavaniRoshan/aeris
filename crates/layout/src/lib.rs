@@ -9,6 +9,7 @@
 mod boxtree;
 mod flex;
 mod flow;
+mod hit;
 mod inline;
 mod paint;
 mod table;
@@ -17,6 +18,7 @@ use aeris_dom::{Document, NodeId};
 pub use aeris_style::Rgba;
 use aeris_style::{ComputedStyle, Context, Styles};
 pub use boxtree::{DecodedImage, ImageSource, NoImages};
+pub use hit::hit_test;
 pub use paint::display_list;
 use std::rc::Rc;
 

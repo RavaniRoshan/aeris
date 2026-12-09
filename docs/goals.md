@@ -27,7 +27,7 @@ Status values: DONE (evidence in logs), IN-PROGRESS, TODO, BLOCKED(reason). "Lau
 | G-M4c | Typed IPC, renderer process, crash isolation, desktop integration | M4 | DONE (Linux) |
 | G-M4d | Windows/macOS sandboxes, GPU/utility processes, async IPC | M4 | TODO (no Windows/macOS machine here) |
 | G-M5a | DOM bindings, events, timers, scripts in sandboxed renderer | M5 | DONE (subset) |
-| G-M5b | Input events + hit testing, layout queries, getComputedStyle, cross-heap DOM GC | M5 | TODO |
+| G-M5b | Input events + hit testing, layout queries, getComputedStyle, cross-heap DOM GC | M5 | IN-PROGRESS: mouse/key events through IPC to page scripts, hit testing, CSSOM View geometry, getComputedStyle (snapshot) done; focus/text input, hover, renderer scrolling, cross-heap GC, default actions TODO |
 | G-M6 | Network, TLS, security policy, online gate | M6 | TODO (online stays disabled) |
 | G-M7..M11 | Desktop alpha ... beta | | TODO |
 | G-M14 | Launch: GitHub repository, marketing landing page in the repo deployed with GitHub Pages (owner request 2026-12-09; only after the product is ready) | post-M12 | TODO |

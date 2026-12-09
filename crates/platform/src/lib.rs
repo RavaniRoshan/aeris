@@ -7,9 +7,23 @@ pub mod x11;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     Expose,
-    Resized { width: u32, height: u32 },
+    Resized {
+        width: u32,
+        height: u32,
+    },
+    /// Key press (`Key::Other` carries the X keysym, shift level applied).
     Key(Key),
-    Scroll { down: bool },
+    KeyRelease(Key),
+    /// Mouse button 1 (primary), 2 (middle) or 3 (secondary) at window coordinates.
+    Button {
+        down: bool,
+        button: u8,
+        x: i32,
+        y: i32,
+    },
+    Scroll {
+        down: bool,
+    },
     Close,
 }
 

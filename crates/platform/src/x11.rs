@@ -143,7 +143,8 @@ impl Window {
         w.id = w.alloc_id();
         w.gc = w.alloc_id();
         // CreateWindow: background-pixel (0x2) | event-mask (0x800)
-        let ev_mask = 0x1 | 0x4 | 0x8000 | 0x20000; // KeyPress, ButtonPress, Exposure, StructureNotify
+        // KeyPress, KeyRelease, ButtonPress, ButtonRelease, Exposure, StructureNotify
+        let ev_mask = 0x1 | 0x2 | 0x4 | 0x8 | 0x8000 | 0x20000;
         w.send(
             Req::new(1, 24)
                 .u32(w.id)
@@ -331,10 +332,52 @@ impl Window {
         self.reply(s).map(|_| ())
     }
 
-    fn keysym(&self, keycode: u8) -> u32 {
+        /// Test aid: deliver a synthetic ButtonPress/ButtonRelease to this window through the X
+    /// server (SendEvent), exercising the same event path as real input.
+    pub fn send_test_button(&mut self, down: bool, button: u8, x: i16, y: i16) -> R<()> {
+        let mut ev = [0u8; 32];
+        ev[0] = if down { 4 } else { 5 };
+        ev[1] = button;
+        ev[12..16].copy_from_slice(&self.id.to_le_bytes()); // event window
+        ev[24..26].copy_from_slice(&x.to_le_bytes());
+        ev[26..28].copy_from_slice(&y.to_le_bytes());
+        ev[30] = 1; // same-screen
+        // SendEvent(propagate=false, destination, event-mask=ButtonPress|ButtonRelease)
+        let id = self.id;
+        self.send(Req::new(25, 0).u32(id).u32(0x4 | 0x8).bytes(&ev))?;
+        Ok(())
+    }
+
+    fn keysym(&self, keycode: u8, shift: bool) -> u32 {
         let (min, per, syms) = &self.keymap;
         let i = (keycode.saturating_sub(*min)) as usize * *per as usize;
-        syms.get(i).copied().unwrap_or(0)
+        let base = syms.get(i).copied().unwrap_or(0);
+        if shift && *per > 1 {
+            match syms.get(i + 1).copied().unwrap_or(0) {
+                0 => base,
+                s => s,
+            }
+        } else {
+            base
+        }
+    }
+
+    fn key_of(&self, p: &[u8]) -> Key {
+        // KeyPress/KeyRelease: state (modifier mask) at byte 28; bit 0 = Shift.
+        let shift = u16le(p, 28) & 1 != 0;
+        match self.keysym(p[1], shift) {
+            0xff1b => Key::Escape,
+            0xff52 => Key::Up,
+            0xff54 => Key::Down,
+            0xff55 => Key::PageUp,
+            0xff56 => Key::PageDown,
+            0xff50 => Key::Home,
+            0xff57 => Key::End,
+            0x20 => Key::Space,
+            0x71 | 0x51 => Key::Q,
+            0x72 | 0x52 => Key::R,
+            k => Key::Other(k),
+        }
     }
 
     fn decode(&mut self, p: &[u8]) -> Option<Event> {
@@ -353,24 +396,24 @@ impl Window {
                     None
                 }
             }
-            2 => Some(Event::Key(match self.keysym(p[1]) {
-                0xff1b => Key::Escape,
-                0xff52 => Key::Up,
-                0xff54 => Key::Down,
-                0xff55 => Key::PageUp,
-                0xff56 => Key::PageDown,
-                0xff50 => Key::Home,
-                0xff57 => Key::End,
-                0x20 => Key::Space,
-                0x71 | 0x51 => Key::Q,
-                0x72 | 0x52 => Key::R,
-                k => Key::Other(k),
-            })),
-            4 => match p[1] {
-                4 => Some(Event::Scroll { down: false }),
-                5 => Some(Event::Scroll { down: true }),
-                _ => None,
-            },
+            2 => Some(Event::Key(self.key_of(p))),
+            3 => Some(Event::KeyRelease(self.key_of(p))),
+            4 | 5 => {
+                let down = p[0] & 0x7f == 4;
+                // event-x/event-y at bytes 24/26 (INT16).
+                let (x, y) = (u16le(p, 24) as i16 as i32, u16le(p, 26) as i16 as i32);
+                match p[1] {
+                    4 if down => Some(Event::Scroll { down: false }),
+                    5 if down => Some(Event::Scroll { down: true }),
+                    b @ 1..=3 => Some(Event::Button {
+                        down,
+                        button: b,
+                        x,
+                        y,
+                    }),
+                    _ => None,
+                }
+            }
             33 if u32le(p, 12) == self.wm_delete => Some(Event::Close),
             _ => None,
         }

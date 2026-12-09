@@ -158,3 +158,110 @@ fn runaway_script_does_not_hang_the_browser() {
     );
     assert!(t.elapsed().as_secs() < 20, "took {:?}", t.elapsed());
 }
+
+#[test]
+fn input_events_reach_page_scripts_in_the_renderer() {
+    use aeris_ipc::InputEvent;
+    let fonts = LocalFonts::load().unwrap();
+    let mut h = RendererHost::spawn(exe(), &[], fonts.catalog()).unwrap();
+    let html = "<body style='margin:0'><div id=box style='width:100px;height:50px;background:rgb(0,0,255)'></div>\
+        <script>var b = document.getElementById('box');\
+        console.log(b.getBoundingClientRect().width, b.offsetHeight, getComputedStyle(b).width, document.elementFromPoint(10, 10) === b);\
+        b.addEventListener('mousedown', e => console.log('down', e.clientX, e.clientY));\
+        b.addEventListener('click', e => { console.log('click', e.target.id); b.style.background = 'rgb(255,0,0)'; });\
+        document.body.addEventListener('keydown', e => console.log('key', e.key));</script>";
+    let f = h.render(&fonts, DocId(5), 1, html, 400, 300).unwrap();
+    assert_eq!(f.console, vec!["100 50 100px true"]);
+    let blue = |f: &aeris_content::Frame, c: (u8, u8, u8)| {
+        f.list.items.iter().any(|i| {
+            matches!(i, Item::Rect { color, w, .. } if (color.0, color.1, color.2) == c && *w == 100.0)
+        })
+    };
+    assert!(blue(&f, (0, 0, 255)));
+    let f = h
+        .input(
+            &fonts,
+            DocId(5),
+            1,
+            400,
+            InputEvent::MouseDown {
+                x: 20.0,
+                y: 10.0,
+                button: 0,
+            },
+        )
+        .unwrap();
+    assert_eq!(f.console, vec!["down 20 10"]);
+    let f = h
+        .input(
+            &fonts,
+            DocId(5),
+            1,
+            400,
+            InputEvent::MouseUp {
+                x: 25.0,
+                y: 12.0,
+                button: 0,
+            },
+        )
+        .unwrap();
+    assert_eq!(f.console, vec!["click box"]);
+    assert!(blue(&f, (255, 0, 0)), "click handler restyled the box");
+    // Mouse up outside the element after a down inside: no click.
+    h.input(
+        &fonts,
+        DocId(5),
+        1,
+        400,
+        InputEvent::MouseDown {
+            x: 20.0,
+            y: 10.0,
+            button: 0,
+        },
+    )
+    .unwrap();
+    let f = h
+        .input(
+            &fonts,
+            DocId(5),
+            1,
+            400,
+            InputEvent::MouseUp {
+                x: 300.0,
+                y: 200.0,
+                button: 0,
+            },
+        )
+        .unwrap();
+    assert!(f.console.is_empty(), "{:?}", f.console);
+    let f = h
+        .input(
+            &fonts,
+            DocId(5),
+            1,
+            400,
+            InputEvent::Key {
+                down: true,
+                key: "a".into(),
+                code: "KeyA".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(f.console, vec!["key a"]);
+    // Stale epoch: rejected with a load error, renderer keeps serving.
+    match h.input(
+        &fonts,
+        DocId(5),
+        2,
+        400,
+        InputEvent::MouseDown {
+            x: 1.0,
+            y: 1.0,
+            button: 0,
+        },
+    ) {
+        Err(HostError::Load(m)) => assert!(m.contains("stale"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(h.render(&fonts, DocId(6), 1, "<p>ok</p>", 100, 100).is_ok());
+}

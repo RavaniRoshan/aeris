@@ -189,3 +189,94 @@ fn runaway_scripts_are_terminated() {
     );
     assert!(body_html(&d).contains("after"));
 }
+
+/// Fake layout: every element with an id "bN" is a 10*N px square at (N, 2N); others have no box.
+struct FakeLayout;
+impl LayoutQueries for FakeLayout {
+    fn boxes(&mut self, doc: &Document, node: NodeId) -> Vec<BoxGeom> {
+        let n: f32 = match doc.attr(node, "id").and_then(|i| i.strip_prefix('b')) {
+            Some(v) => v.parse().unwrap_or(0.0),
+            None => return vec![],
+        };
+        vec![BoxGeom {
+            border: [n, 2.0 * n, 10.0 * n, 10.0 * n],
+            border_widths: [1.0; 4],
+            inline: false,
+        }]
+    }
+    fn computed_style(&mut self, doc: &Document, node: NodeId) -> Option<Vec<(String, String)>> {
+        doc.name(node)?;
+        Some(vec![
+            ("display".into(), "block".into()),
+            ("background-color".into(), "rgb(0, 128, 0)".into()),
+        ])
+    }
+    fn element_at(&mut self, doc: &Document, _: f32, _: f32) -> Option<NodeId> {
+        doc.descendants(doc.root)
+            .into_iter()
+            .find(|n| doc.attr(*n, "id") == Some("b3"))
+    }
+    fn viewport(&self) -> (f32, f32) {
+        (800.0, 600.0)
+    }
+}
+
+#[test]
+fn layout_queries_and_input_events() {
+    let html = "<body><div id=b3></div><script>
+        var d = document.getElementById('b3');
+        var r = d.getBoundingClientRect();
+        console.log(r.x, r.y, r.width, r.right, d.offsetWidth, d.clientWidth, d.clientTop, r instanceof DOMRect);
+        var cs = getComputedStyle(d);
+        console.log(cs.display, cs.backgroundColor, cs.getPropertyValue('background-color'), cs.length, innerWidth);
+        console.log(document.elementFromPoint(5, 5) === d, document.elementFromPoint(-1, 5));
+        d.addEventListener('click', function (e) {
+            console.log(e.type, e.clientX, e.clientY, e.button, e.isTrusted, e instanceof MouseEvent, e.target === d);
+            e.preventDefault();
+            d.textContent = 'clicked';
+        });
+        document.body.addEventListener('keydown', function (e) { console.log(e.key, e.code, e instanceof KeyboardEvent); });
+        var m = new MouseEvent('click', {clientX: 4, ctrlKey: 1});
+        console.log(m.clientX, m.ctrlKey, m.button, new KeyboardEvent('keyup', {key: 'a'}).key);
+        </script>";
+    let doc = aeris_dom::parse(html, aeris_html::Limits::default()).unwrap();
+    let (mut page, run) = Page::load(doc, aeris_js::Limits::default(), Box::new(FakeLayout));
+    assert_eq!(run.errors, Vec::<String>::new());
+    assert_eq!(
+        run.console,
+        vec![
+            "3 6 30 33 30 28 1 true",
+            "block rgb(0, 128, 0) rgb(0, 128, 0) 2 800",
+            "true null",
+            "4 true 0 a",
+        ]
+    );
+    let target = page
+        .document()
+        .descendants(page.document().root)
+        .into_iter()
+        .find(|n| page.document().attr(*n, "id") == Some("b3"));
+    let click = UiEvent::Mouse {
+        kind: "click".into(),
+        x: 7.0,
+        y: 8.5,
+        button: 0,
+        buttons: 0,
+    };
+    let epoch = page.document().epoch;
+    let (r, allowed) = page.dispatch_ui_event(&click, target);
+    assert_eq!(r.console, vec!["click 7 8.5 0 true true true"]);
+    assert!(!allowed, "preventDefault cancels the default action");
+    assert!(page.document().epoch > epoch);
+    let key = UiEvent::Key {
+        kind: "keydown".into(),
+        key: "Enter".into(),
+        code: "Enter".into(),
+    };
+    let (r, allowed) = page.dispatch_ui_event(&key, None);
+    assert_eq!(r.console, vec!["Enter Enter true"]);
+    assert!(allowed);
+    // Without layout, getComputedStyle reports NotSupportedError.
+    let (_, run) = page_stress("<div></div><script>try { getComputedStyle(document.querySelector('div')); } catch (e) { console.log(e.name); }</script>");
+    assert_eq!(run.console, vec!["NotSupportedError"]);
+}

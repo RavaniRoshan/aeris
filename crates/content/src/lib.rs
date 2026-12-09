@@ -18,6 +18,7 @@ use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -37,14 +38,14 @@ fn recv(s: &UnixStream) -> ToRenderer {
     }
 }
 
-struct BrokeredFonts<'a> {
-    chan: &'a UnixStream,
+struct BrokeredFonts {
+    chan: Rc<UnixStream>,
     catalog: FontCatalog,
     data: RefCell<HashMap<u32, Option<FontData>>>,
     fallback: RefCell<HashMap<char, Option<u32>>>,
 }
 
-impl FontSource for BrokeredFonts<'_> {
+impl FontSource for BrokeredFonts {
     fn catalog(&self) -> &FontCatalog {
         &self.catalog
     }
@@ -52,8 +53,8 @@ impl FontSource for BrokeredFonts<'_> {
         if let Some(d) = self.data.borrow().get(&face) {
             return d.clone();
         }
-        send(self.chan, &ToBrowser::NeedFont { face });
-        let r = match recv(self.chan) {
+        send(&self.chan, &ToBrowser::NeedFont { face });
+        let r = match recv(&self.chan) {
             ToRenderer::FontData {
                 face: f,
                 file_index,
@@ -69,8 +70,8 @@ impl FontSource for BrokeredFonts<'_> {
         if let Some(v) = self.fallback.borrow().get(&c) {
             return *v;
         }
-        send(self.chan, &ToBrowser::NeedFallback { ch: c as u32 });
-        let r = match recv(self.chan) {
+        send(&self.chan, &ToBrowser::NeedFallback { ch: c as u32 });
+        let r = match recv(&self.chan) {
             ToRenderer::FallbackReply { ch, face } if ch == c as u32 => face,
             m => panic!("renderer: unexpected reply to NeedFallback: {m:?}"),
         };
@@ -78,6 +79,8 @@ impl FontSource for BrokeredFonts<'_> {
         r
     }
 }
+
+type RFonts = Fonts<BrokeredFonts>;
 
 struct Rendered {
     list: DisplayList,
@@ -87,54 +90,11 @@ struct Rendered {
 
 const MAX_CONSOLE_LINES: usize = 1000;
 const MAX_CONSOLE_LINE: usize = 2000;
+/// Live documents kept per renderer for input events (oldest evicted first).
+const MAX_PAGES: usize = 8;
 
-fn render_document(
-    fonts: &Fonts<BrokeredFonts>,
-    html: &str,
-    w: u32,
-    h: u32,
-) -> Result<Rendered, String> {
-    let doc =
-        aeris_dom::parse(html, aeris_html::Limits::default()).map_err(|e| format!("{e:?}"))?;
-    // Scripts run inside the sandboxed renderer with step and heap budgets.
-    let js_limits = aeris_js::Limits {
-        max_duration: Some(std::time::Duration::from_secs(5)),
-        max_heap_objects: 4_000_000,
-        ..aeris_js::Limits::default()
-    };
-    let (doc, run) = aeris_webapi::run_page_scripts(doc, js_limits);
-    let mut console: Vec<String> = run
-        .console
-        .iter()
-        .cloned()
-        .chain(run.errors.iter().cloned())
-        .take(MAX_CONSOLE_LINES)
-        .map(|l| l.chars().take(MAX_CONSOLE_LINE).collect())
-        .collect();
-    if run.console.len() + run.errors.len() > MAX_CONSOLE_LINES {
-        console.push("(console output truncated)".into());
-    }
-    let ctx = aeris_style::Context {
-        viewport_w: w as f32,
-        viewport_h: h as f32,
-        scripting: true,
-    };
-    let styles = aeris_style::compute_with(&doc, ctx, &FontMetricsOnly(fonts));
-    let lay = aeris_layout::layout(&doc, &styles, fonts, ctx);
-    let mut unsupported = run.unsupported.clone();
-    unsupported.extend(styles.unsupported.iter().cloned());
-    unsupported.extend(lay.unsupported.iter().cloned());
-    Ok(Rendered {
-        list: aeris_layout::display_list(&lay),
-        unsupported,
-        console,
-    })
-}
-
-/// Style loader that loads no external resources (the renderer has no network or file
-/// access) but supplies font metrics for the `ex`/`ch` units.
-struct FontMetricsOnly<'a, 'b>(&'a Fonts<BrokeredFonts<'b>>);
-impl aeris_style::StyleLoader for FontMetricsOnly<'_, '_> {
+struct FontMetricsOnly<'a>(&'a RFonts);
+impl aeris_style::StyleLoader for FontMetricsOnly<'_> {
     fn load(&self, _: Option<&str>, _: &str) -> Option<(String, String)> {
         None
     }
@@ -143,11 +103,291 @@ impl aeris_style::StyleLoader for FontMetricsOnly<'_, '_> {
     }
 }
 
+/// Style + layout of a document, recomputed when the document's epoch changes.
+struct LayoutState {
+    fonts: Rc<RFonts>,
+    w: u32,
+    h: u32,
+    cache: Option<Cached>,
+}
+
+struct Cached {
+    epoch: u64,
+    styles: aeris_style::Styles,
+    layout: aeris_layout::Layout,
+    boxes: HashMap<aeris_dom::NodeId, Vec<aeris_webapi::BoxGeom>>,
+}
+
+impl LayoutState {
+    fn ctx(&self) -> aeris_style::Context {
+        aeris_style::Context {
+            viewport_w: self.w as f32,
+            viewport_h: self.h as f32,
+            scripting: true,
+        }
+    }
+    fn ensure(&mut self, doc: &aeris_dom::Document) -> &Cached {
+        if self.cache.as_ref().is_none_or(|c| c.epoch != doc.epoch) {
+            let ctx = self.ctx();
+            let styles = aeris_style::compute_with(doc, ctx, &FontMetricsOnly(&self.fonts));
+            let layout = aeris_layout::layout(doc, &styles, &*self.fonts, ctx);
+            let mut boxes = HashMap::new();
+            if let Some(r) = &layout.root {
+                collect_boxes(r, 0.0, 0.0, &mut boxes);
+            }
+            self.cache = Some(Cached {
+                epoch: doc.epoch,
+                styles,
+                layout,
+                boxes,
+            });
+        }
+        self.cache.as_ref().unwrap()
+    }
+}
+
+/// Border boxes of element fragments in document coordinates.
+fn collect_boxes(
+    f: &aeris_layout::Fragment,
+    ox: f32,
+    oy: f32,
+    out: &mut HashMap<aeris_dom::NodeId, Vec<aeris_webapi::BoxGeom>>,
+) {
+    use aeris_layout::FragKind;
+    let (x, y) = (ox + f.x, oy + f.y);
+    let (node, style, inline) = match &f.kind {
+        FragKind::Box { node, style, .. } => (*node, Some(style), false),
+        FragKind::InlineBox { node, style, .. } => (*node, Some(style), true),
+        _ => (None, None, false),
+    };
+    if let (Some(n), Some(s)) = (node, style) {
+        let bw = s.border_width;
+        out.entry(n).or_default().push(aeris_webapi::BoxGeom {
+            border: [x, y, f.w, f.h],
+            border_widths: bw,
+            inline,
+        });
+    }
+    for c in &f.children {
+        collect_boxes(c, x, y, out);
+    }
+}
+
+/// The layout state shared between the renderer loop and the page's script realm.
+#[derive(Clone)]
+struct SharedLayout(Rc<RefCell<LayoutState>>);
+
+impl aeris_webapi::LayoutQueries for SharedLayout {
+    fn boxes(
+        &mut self,
+        doc: &aeris_dom::Document,
+        node: aeris_dom::NodeId,
+    ) -> Vec<aeris_webapi::BoxGeom> {
+        let mut st = self.0.borrow_mut();
+        st.ensure(doc).boxes.get(&node).cloned().unwrap_or_default()
+    }
+    fn computed_style(
+        &mut self,
+        doc: &aeris_dom::Document,
+        node: aeris_dom::NodeId,
+    ) -> Option<Vec<(String, String)>> {
+        let mut st = self.0.borrow_mut();
+        let c = st.ensure(doc);
+        let s = c.styles.get(node)?;
+        let first = c.boxes.get(&node).and_then(|b| b.first()).copied();
+        let mut out = vec![];
+        for p in aeris_style::serialize::SERIALIZED_PROPERTIES {
+            let mut v = s.serialize(p).unwrap_or_default();
+            // Resolved values (CSSOM 9): width/height are used values for boxes that are not
+            // inline (content box; percentages of padding resolve against the border box width).
+            if let Some(b) = first.filter(|b| !b.inline) {
+                let pad = |l: aeris_style::Lpa| l.resolve(Some(b.border[2])).unwrap_or(0.0);
+                let bw = b.border_widths;
+                if *p == "width" {
+                    let w = if s.border_box_sizing {
+                        b.border[2]
+                    } else {
+                        b.border[2] - bw[1] - bw[3] - pad(s.padding[1]) - pad(s.padding[3])
+                    };
+                    v = aeris_style::serialize::px(w.max(0.0));
+                } else if *p == "height" {
+                    let h = if s.border_box_sizing {
+                        b.border[3]
+                    } else {
+                        b.border[3] - bw[0] - bw[2] - pad(s.padding[0]) - pad(s.padding[2])
+                    };
+                    v = aeris_style::serialize::px(h.max(0.0));
+                }
+            }
+            out.push((p.to_string(), v));
+        }
+        Some(out)
+    }
+    fn element_at(
+        &mut self,
+        doc: &aeris_dom::Document,
+        x: f32,
+        y: f32,
+    ) -> Option<aeris_dom::NodeId> {
+        let mut st = self.0.borrow_mut();
+        aeris_layout::hit_test(&st.ensure(doc).layout, x, y)
+    }
+    fn viewport(&self) -> (f32, f32) {
+        let st = self.0.borrow();
+        (st.w as f32, st.h as f32)
+    }
+}
+
+struct LivePage {
+    epoch: u32,
+    page: aeris_webapi::Page,
+    layout: SharedLayout,
+    /// Pending mousedown (button, target) for click synthesis.
+    down: Option<(u8, Option<aeris_dom::NodeId>)>,
+}
+
+fn clip_console(lines: &[String]) -> Vec<String> {
+    let mut console: Vec<String> = lines
+        .iter()
+        .take(MAX_CONSOLE_LINES)
+        .map(|l| l.chars().take(MAX_CONSOLE_LINE).collect())
+        .collect();
+    if lines.len() > MAX_CONSOLE_LINES {
+        console.push("(console output truncated)".into());
+    }
+    console
+}
+
+fn frame_of(p: &LivePage, extra_unsupported: Vec<String>, console: Vec<String>) -> Rendered {
+    let mut st = p.layout.0.borrow_mut();
+    let c = st.ensure(p.page.document());
+    let mut unsupported = extra_unsupported;
+    for u in c
+        .styles
+        .unsupported
+        .iter()
+        .chain(c.layout.unsupported.iter())
+    {
+        if !unsupported.contains(u) {
+            unsupported.push(u.clone());
+        }
+    }
+    Rendered {
+        list: aeris_layout::display_list(&c.layout),
+        unsupported,
+        console,
+    }
+}
+
+fn load_page(
+    fonts: &Rc<RFonts>,
+    html: &str,
+    w: u32,
+    h: u32,
+    epoch: u32,
+) -> Result<(LivePage, Rendered), String> {
+    let doc =
+        aeris_dom::parse(html, aeris_html::Limits::default()).map_err(|e| format!("{e:?}"))?;
+    // Scripts run inside the sandboxed renderer with step and heap budgets.
+    let js_limits = aeris_js::Limits {
+        max_duration: Some(std::time::Duration::from_secs(5)),
+        max_heap_objects: 4_000_000,
+        ..aeris_js::Limits::default()
+    };
+    let layout = SharedLayout(Rc::new(RefCell::new(LayoutState {
+        fonts: fonts.clone(),
+        w,
+        h,
+        cache: None,
+    })));
+    let (page, run) = aeris_webapi::Page::load(doc, js_limits, Box::new(layout.clone()));
+    let lines: Vec<String> = run
+        .console
+        .iter()
+        .chain(run.errors.iter())
+        .cloned()
+        .collect();
+    let live = LivePage {
+        epoch,
+        page,
+        layout,
+        down: None,
+    };
+    let r = frame_of(&live, run.unsupported, clip_console(&lines));
+    Ok((live, r))
+}
+
+/// Apply one input event: hit test, dispatch, synthesize click (mousedown and mouseup on the
+/// same element with the same button), and render the resulting frame.
+fn handle_input(p: &mut LivePage, ev: &aeris_ipc::InputEvent) -> Rendered {
+    use aeris_ipc::InputEvent;
+    use aeris_webapi::UiEvent;
+    let mut lines = vec![];
+    let mut unsupported = vec![];
+    let mut fire = |p: &mut LivePage, e: UiEvent, target: Option<aeris_dom::NodeId>| {
+        let (run, _allowed) = p.page.dispatch_ui_event(&e, target);
+        lines.extend(run.console);
+        lines.extend(run.errors);
+        unsupported.extend(run.unsupported);
+    };
+    let hit = |p: &LivePage, x: f32, y: f32| {
+        let mut st = p.layout.0.borrow_mut();
+        aeris_layout::hit_test(&st.ensure(p.page.document()).layout, x, y)
+    };
+    if p.page.scripted() {
+        match ev {
+            InputEvent::MouseDown { x, y, button } => {
+                let t = hit(p, *x, *y);
+                p.down = Some((*button, t));
+                let e = UiEvent::Mouse {
+                    kind: "mousedown".into(),
+                    x: *x,
+                    y: *y,
+                    button: *button as i16,
+                    buttons: 1 << button,
+                };
+                fire(p, e, t);
+            }
+            InputEvent::MouseUp { x, y, button } => {
+                let t = hit(p, *x, *y);
+                let mk = |kind: &str| UiEvent::Mouse {
+                    kind: kind.into(),
+                    x: *x,
+                    y: *y,
+                    button: *button as i16,
+                    buttons: 0,
+                };
+                fire(p, mk("mouseup"), t);
+                if let Some((b, dt)) = p.down.take() {
+                    // Click requires the same button and target (UI Events 3.4.3, simplified:
+                    // no common-ancestor retargeting).
+                    if b == *button
+                        && dt == t
+                        && t.is_some_and(|n| p.page.document().node(n).is_some())
+                    {
+                        let kind = if *button == 0 { "click" } else { "auxclick" };
+                        fire(p, mk(kind), t);
+                    }
+                }
+            }
+            InputEvent::Key { down, key, code } => {
+                let e = UiEvent::Key {
+                    kind: if *down { "keydown" } else { "keyup" }.into(),
+                    key: key.clone(),
+                    code: code.clone(),
+                };
+                fire(p, e, None);
+            }
+        }
+    }
+    frame_of(p, unsupported, clip_console(&lines))
+}
+
 /// Entry point of a renderer process. The IPC channel is the process's stdin (a Unix socket).
 pub fn renderer_main() -> ! {
     // Duplicate the channel before sandboxing (fcntl is not allowed afterwards).
     let chan = match std::io::stdin().as_fd().try_clone_to_owned() {
-        Ok(fd) => UnixStream::from(fd),
+        Ok(fd) => Rc::new(UnixStream::from(fd)),
         Err(e) => {
             eprintln!("renderer: no IPC channel on stdin: {e}");
             std::process::exit(2);
@@ -174,12 +414,33 @@ pub fn renderer_main() -> ! {
         ToRenderer::Init { version, catalog } if version == PROTOCOL_VERSION => catalog,
         m => panic!("renderer: expected Init, got {m:?}"),
     };
-    let fonts = Fonts::new(BrokeredFonts {
-        chan: &chan,
+    let fonts = Rc::new(Fonts::new(BrokeredFonts {
+        chan: chan.clone(),
         catalog,
         data: RefCell::new(HashMap::new()),
         fallback: RefCell::new(HashMap::new()),
-    });
+    }));
+    let mut pages: Vec<(DocId, LivePage)> = vec![];
+    let reply = |doc: DocId, epoch: u32, r: Result<Rendered, String>| match r {
+        Ok(r) => send(
+            &chan,
+            &ToBrowser::Frame {
+                doc,
+                epoch,
+                list: r.list,
+                unsupported: r.unsupported,
+                console: r.console,
+            },
+        ),
+        Err(message) => send(
+            &chan,
+            &ToBrowser::LoadError {
+                doc,
+                epoch,
+                message,
+            },
+        ),
+    };
     loop {
         match recv(&chan) {
             ToRenderer::Load {
@@ -188,26 +449,31 @@ pub fn renderer_main() -> ! {
                 width,
                 height,
                 html,
-            } => match render_document(&fonts, &html, width, height) {
-                Ok(r) => send(
-                    &chan,
-                    &ToBrowser::Frame {
-                        doc,
-                        epoch,
-                        list: r.list,
-                        unsupported: r.unsupported,
-                        console: r.console,
-                    },
-                ),
-                Err(message) => send(
-                    &chan,
-                    &ToBrowser::LoadError {
-                        doc,
-                        epoch,
-                        message,
-                    },
-                ),
-            },
+            } => {
+                pages.retain(|(d, _)| *d != doc);
+                match load_page(&fonts, &html, width, height, epoch) {
+                    Ok((live, r)) => {
+                        if pages.len() >= MAX_PAGES {
+                            pages.remove(0);
+                        }
+                        pages.push((doc, live));
+                        reply(doc, epoch, Ok(r));
+                    }
+                    Err(e) => reply(doc, epoch, Err(e)),
+                }
+            }
+            ToRenderer::Input { doc, epoch, event } => {
+                match pages
+                    .iter_mut()
+                    .find(|(d, p)| *d == doc && p.epoch == epoch)
+                {
+                    Some((_, p)) => {
+                        let r = handle_input(p, &event);
+                        reply(doc, epoch, Ok(r));
+                    }
+                    None => reply(doc, epoch, Err("unknown document or stale epoch".into())),
+                }
+            }
             ToRenderer::Probe => {
                 let allowed = std::fs::read("/etc/passwd").is_ok();
                 send(
@@ -405,6 +671,30 @@ impl RendererHost {
             height,
             html: html.to_string(),
         })?;
+        self.await_frame(fonts, doc, epoch, width)
+    }
+
+    /// Forward a user input event to a loaded document and wait for the updated frame.
+    /// `width` is the viewport width the document was loaded with (frame validation).
+    pub fn input(
+        &mut self,
+        fonts: &LocalFonts,
+        doc: DocId,
+        epoch: u32,
+        width: u32,
+        event: aeris_ipc::InputEvent,
+    ) -> Result<Frame, HostError> {
+        self.send(&ToRenderer::Input { doc, epoch, event })?;
+        self.await_frame(fonts, doc, epoch, width)
+    }
+
+    fn await_frame(
+        &mut self,
+        fonts: &LocalFonts,
+        doc: DocId,
+        epoch: u32,
+        width: u32,
+    ) -> Result<Frame, HostError> {
         loop {
             match self.recv()? {
                 ToBrowser::NeedFont { face } => {

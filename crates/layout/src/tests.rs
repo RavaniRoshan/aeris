@@ -225,3 +225,22 @@ fn first_letter_wraps_punctuation_and_letter() {
     assert!(d.iter().any(|x| x == "text \"-\" 0,28 10"), "{d:?}");
     assert!(d.iter().any(|x| x == "text \"ab\" 30,28 20"), "{d:?}");
 }
+
+#[test]
+fn hit_test_finds_topmost_element() {
+    let d = parse("<body style='margin:0;font:10px/1 Ahem'><div id=a style='height:50px'><span id=s>xx</span></div><div id=p style='position:absolute;left:0;top:0;width:5px;height:5px'></div><div style='overflow:hidden;height:10px'><div id=big style='height:100px'></div></div>", aeris_html::Limits::default()).unwrap();
+    let ctx = aeris_style::Context {
+        viewport_w: 800.0,
+        viewport_h: 600.0,
+        scripting: false,
+    };
+    let s = aeris_style::compute(&d, ctx);
+    let l = layout(&d, &s, &AhemShaper, ctx);
+    let id = |n: Option<NodeId>| n.and_then(|n| d.attr(n, "id")).unwrap_or("-").to_string();
+    assert_eq!(id(hit_test(&l, 15.0, 5.0)), "s"); // text inside span
+    assert_eq!(id(hit_test(&l, 50.0, 5.0)), "a"); // block background
+    assert_eq!(id(hit_test(&l, 2.0, 2.0)), "p"); // positioned box above in-flow content
+    assert_eq!(id(hit_test(&l, 5.0, 55.0)), "big");
+    // Clipped by overflow:hidden: falls through to the root/body.
+    assert_ne!(id(hit_test(&l, 5.0, 80.0)), "big");
+}

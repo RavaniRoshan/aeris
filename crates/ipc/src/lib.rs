@@ -9,7 +9,7 @@ use aeris_layout::{DisplayList, Glyph, Item, Rgba};
 use aeris_text::{FaceInfo, FontCatalog};
 use std::io::{Read, Write};
 
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 pub const MAX_MESSAGE: usize = 64 << 20;
 pub const MAX_ITEMS: usize = 2_000_000;
 pub const MAX_GLYPHS: usize = 8_000_000;
@@ -62,11 +62,58 @@ pub enum ToRenderer {
         ch: u32,
         face: Option<u32>,
     },
+    /// A user input event for a loaded document (coordinates in CSS px, document space).
+    /// The renderer replies with a Frame (or LoadError if the document is unknown).
+    Input {
+        doc: DocId,
+        epoch: u32,
+        event: InputEvent,
+    },
     /// Test hook: renderer attempts to read /etc/passwd and reports the result.
     Probe,
     /// Test hook: renderer panics (crash isolation tests).
     CrashForTesting,
     Shutdown,
+}
+
+/// Trusted user input forwarded by the browser process.
+#[derive(Debug, Clone, PartialEq)]
+pub enum InputEvent {
+    /// `button`: 0 primary, 1 auxiliary, 2 secondary (UI Events `MouseEvent.button`).
+    MouseDown {
+        x: f32,
+        y: f32,
+        button: u8,
+    },
+    MouseUp {
+        x: f32,
+        y: f32,
+        button: u8,
+    },
+    /// `key`/`code`: UI Events KeyboardEvent key and code values (at most 64 bytes each).
+    Key {
+        down: bool,
+        key: String,
+        code: String,
+    },
+}
+
+pub const MAX_KEY_LEN: usize = 64;
+
+impl InputEvent {
+    /// From an X11-style button number (1 primary, 2 middle, 3 secondary) to a DOM button.
+    pub fn from_button(down: bool, x11_button: u8, x: f32, y: f32) -> InputEvent {
+        let button = match x11_button {
+            2 => 1,
+            3 => 2,
+            _ => 0,
+        };
+        if down {
+            InputEvent::MouseDown { x, y, button }
+        } else {
+            InputEvent::MouseUp { x, y, button }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -466,6 +513,30 @@ impl ToRenderer {
                 e.bool(face.is_some());
                 e.u32(face.unwrap_or(0));
             }
+            ToRenderer::Input { doc, epoch, event } => {
+                e.u8(9);
+                e.u64(doc.0);
+                e.u32(*epoch);
+                match event {
+                    InputEvent::MouseDown { x, y, button }
+                    | InputEvent::MouseUp { x, y, button } => {
+                        e.u8(if matches!(event, InputEvent::MouseDown { .. }) {
+                            0
+                        } else {
+                            1
+                        });
+                        e.f32(*x);
+                        e.f32(*y);
+                        e.u8(*button);
+                    }
+                    InputEvent::Key { down, key, code } => {
+                        e.u8(2);
+                        e.bool(*down);
+                        e.str(key);
+                        e.str(code);
+                    }
+                }
+            }
             ToRenderer::Probe => e.u8(6),
             ToRenderer::CrashForTesting => e.u8(7),
             ToRenderer::Shutdown => e.u8(8),
@@ -500,6 +571,34 @@ impl ToRenderer {
                     ch,
                     face: some.then_some(f),
                 }
+            }
+            9 => {
+                let doc = DocId(d.u64()?);
+                let epoch = d.u32()?;
+                let event = match d.u8()? {
+                    k @ (0 | 1) => {
+                        let (x, y, button) = (d.f32()?, d.f32()?, d.u8()?);
+                        if !x.is_finite() || !y.is_finite() || button > 4 {
+                            return Err(IpcError::Malformed("input coordinates"));
+                        }
+                        if k == 0 {
+                            InputEvent::MouseDown { x, y, button }
+                        } else {
+                            InputEvent::MouseUp { x, y, button }
+                        }
+                    }
+                    2 => {
+                        let down = d.bool()?;
+                        let key = d.str()?;
+                        let code = d.str()?;
+                        if key.len() > MAX_KEY_LEN || code.len() > MAX_KEY_LEN {
+                            return Err(IpcError::Malformed("key length"));
+                        }
+                        InputEvent::Key { down, key, code }
+                    }
+                    _ => return Err(IpcError::Malformed("input event tag")),
+                };
+                ToRenderer::Input { doc, epoch, event }
             }
             6 => ToRenderer::Probe,
             7 => ToRenderer::CrashForTesting,
@@ -783,6 +882,33 @@ mod tests {
                 face: Some(4),
             },
             ToRenderer::FallbackReply { ch: 1, face: None },
+            ToRenderer::Input {
+                doc: DocId(7),
+                epoch: 3,
+                event: InputEvent::MouseDown {
+                    x: 1.5,
+                    y: 2.0,
+                    button: 0,
+                },
+            },
+            ToRenderer::Input {
+                doc: DocId(7),
+                epoch: 3,
+                event: InputEvent::MouseUp {
+                    x: 0.0,
+                    y: 9.0,
+                    button: 2,
+                },
+            },
+            ToRenderer::Input {
+                doc: DocId(7),
+                epoch: 3,
+                event: InputEvent::Key {
+                    down: true,
+                    key: "Enter".into(),
+                    code: "Enter".into(),
+                },
+            },
             ToRenderer::Probe,
             ToRenderer::CrashForTesting,
             ToRenderer::Shutdown,

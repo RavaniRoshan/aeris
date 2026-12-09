@@ -215,3 +215,26 @@ fn ex_and_ch_use_font_metrics() {
     let s = compute(&d, ctx());
     assert_eq!(s.get(find(&d, "div", 0)).unwrap().width, Lpa::Px(10.0));
 }
+
+#[test]
+fn computed_values_serialize() {
+    let d = doc("<style>div{display:inline-block; color:rgba(255,0,0,0.5); margin:1px 2.5px; width:calc(50% + 4px); font-family: Times New Roman, serif; border-top:2px dashed blue; white-space:pre-wrap; z-index:3; position:relative}</style><div></div>");
+    let s = compute(&d, ctx());
+    let div = s.get(find(&d, "div", 0)).unwrap();
+    let v = |p: &str| div.serialize(p).unwrap_or_else(|| format!("?{p}"));
+    assert_eq!(v("display"), "inline-block");
+    assert_eq!(v("color"), "rgba(255, 0, 0, 0.5)");
+    assert_eq!(v("margin-right"), "2.5px");
+    assert_eq!(v("width"), "calc(50% + 4px)");
+    assert_eq!(v("font-family"), "\"Times New Roman\", serif");
+    assert_eq!(v("border-top-style"), "dashed");
+    assert_eq!(v("border-top-color"), "rgb(0, 0, 255)");
+    assert_eq!(v("border-left-width"), "0px");
+    assert_eq!(v("white-space"), "pre-wrap");
+    assert_eq!(v("z-index"), "3");
+    assert_eq!(v("max-width"), "none");
+    assert!(div.serialize("grid-template-columns").is_none());
+    for p in serialize::SERIALIZED_PROPERTIES {
+        assert!(div.serialize(p).is_some(), "{p}");
+    }
+}

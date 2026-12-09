@@ -1,11 +1,15 @@
 //! Aeris desktop prototype (browser process). Shows a LOCAL HTML file in a native X11 window.
 //! Page content is parsed, styled and laid out in a separate sandboxed renderer process
 //! (`--type=renderer`, ADR 0005/0006); this process rasterizes the validated display list.
-//! Offline only: there is no network code, no address bar and no JavaScript execution in pages.
+//! Offline only: there is no network code and no address bar. Page scripts run in the renderer;
+//! mouse buttons and keys are forwarded to the page as DOM events.
 //!
 //! aeris-desktop <file.html>          interactive (scroll: wheel, arrows, PgUp/PgDn, Home/End;
-//!                                    R: reload; Esc/q: quit)
+//!                                    F5: reload; Esc: quit; other keys and clicks go to the page)
 //! aeris-desktop --smoke <file.html>  open, present, read pixels back from the server and compare
+//! aeris-desktop --smoke-click <file.html> <x> <y>
+//!                                    present, deliver a click at (x, y) through the X server and
+//!                                    check that the page re-rendered differently
 use aeris_content::{HostError, RendererHost};
 use aeris_ipc::DocId;
 use aeris_platform::x11::Window;
@@ -21,6 +25,68 @@ struct Page {
     w: u32,
     h: u32,
     status: String,
+    /// The current frame comes from the renderer (input can be forwarded); false for
+    /// browser-internal pages.
+    live: bool,
+    width: u32,
+}
+
+/// DOM `key`/`code` values (UI Events KeyboardEvent) for an X keysym; None if unmapped.
+fn dom_key(k: Key) -> Option<(String, String)> {
+    let sym = match k {
+        Key::Escape => 0xff1b,
+        Key::Up => 0xff52,
+        Key::Down => 0xff54,
+        Key::PageUp => 0xff55,
+        Key::PageDown => 0xff56,
+        Key::Home => 0xff50,
+        Key::End => 0xff57,
+        Key::Space => 0x20,
+        Key::Q => 0x71,
+        Key::R => 0x72,
+        Key::Other(s) => s,
+    };
+    let named = |k: &str| Some((k.to_string(), k.to_string()));
+    match sym {
+        0xff0d => named("Enter"),
+        0xff08 => named("Backspace"),
+        0xff09 => named("Tab"),
+        0xff1b => named("Escape"),
+        0xffff => named("Delete"),
+        0xff51 => named("ArrowLeft"),
+        0xff52 => named("ArrowUp"),
+        0xff53 => named("ArrowRight"),
+        0xff54 => named("ArrowDown"),
+        0xff50 => named("Home"),
+        0xff57 => named("End"),
+        0xff55 => named("PageUp"),
+        0xff56 => named("PageDown"),
+        0xffe1 => Some(("Shift".into(), "ShiftLeft".into())),
+        0xffe2 => Some(("Shift".into(), "ShiftRight".into())),
+        0xffe3 => Some(("Control".into(), "ControlLeft".into())),
+        0xffe4 => Some(("Control".into(), "ControlRight".into())),
+        0xffe9 => Some(("Alt".into(), "AltLeft".into())),
+        0xffea => Some(("Alt".into(), "AltRight".into())),
+        0xffbe..=0xffc9 => named(&format!("F{}", sym - 0xffbe + 1)),
+        0x20 => Some((" ".into(), "Space".into())),
+        0x21..=0xff => {
+            let c = char::from_u32(sym)?;
+            let code = if c.is_ascii_alphabetic() {
+                format!("Key{}", c.to_ascii_uppercase())
+            } else if c.is_ascii_digit() {
+                format!("Digit{c}")
+            } else {
+                String::new()
+            };
+            Some((c.to_string(), code))
+        }
+        // Unicode keysyms (0x01000000 + code point).
+        0x0100_0100..=0x0110_ffff => Some((
+            char::from_u32(sym - 0x0100_0000)?.to_string(),
+            String::new(),
+        )),
+        _ => None,
+    }
 }
 
 fn escape(s: &str) -> String {
@@ -76,7 +142,53 @@ impl Page {
         let styles = aeris_style::compute(&doc, ctx);
         let lay = aeris_layout::layout(&doc, &styles, &self.fonts, ctx);
         let dl = aeris_layout::display_list(&lay);
+        self.live = false;
         self.raster(&dl)
+    }
+
+    fn show(&mut self, frame: aeris_content::Frame) -> Result<(), String> {
+        for u in &frame.unsupported {
+            eprintln!("unsupported: {u}");
+        }
+        // Console output is page content: printed only when the user opts in.
+        if std::env::var_os("AERIS_DEVTOOLS_CONSOLE").is_some() {
+            for c in &frame.console {
+                eprintln!("[console] {c}");
+            }
+        }
+        self.live = true;
+        self.raster(&frame.list)
+    }
+
+    fn failed(&mut self, e: HostError, width: u32, height: u32) -> Result<(), String> {
+        match e {
+            HostError::Load(m) => {
+                let page = internal_page("This page uses unsupported features", &m);
+                self.render_internal(&page, width, height)
+            }
+            e => {
+                eprintln!("renderer failure: {e:?}");
+                self.status = format!("renderer failure: {e:?}");
+                let page = internal_page(
+                    "This page crashed",
+                    "The renderer process stopped. Other windows are not affected.",
+                );
+                self.render_internal(&page, width, height)
+            }
+        }
+    }
+
+    /// Forward a user input event to the page. Returns true if a new frame was shown.
+    fn input(&mut self, ev: aeris_ipc::InputEvent, height: u32) -> Result<bool, String> {
+        if !self.live || self.host.as_ref().is_none_or(|h| !h.is_alive()) {
+            return Ok(false);
+        }
+        let width = self.width;
+        let host = self.host.as_mut().unwrap();
+        match host.input(&self.fonts.source, DocId(1), self.epoch, width, ev) {
+            Ok(frame) => self.show(frame).map(|_| true),
+            Err(e) => self.failed(e, width, height).map(|_| true),
+        }
     }
 
     fn render(&mut self, width: u32, height: u32) -> Result<(), String> {
@@ -103,6 +215,7 @@ impl Page {
             }
         }
         self.epoch += 1;
+        self.width = width;
         let host = self.host.as_mut().unwrap();
         match host.render(
             &self.fonts.source,
@@ -112,31 +225,8 @@ impl Page {
             width,
             height,
         ) {
-            Ok(frame) => {
-                for u in &frame.unsupported {
-                    eprintln!("unsupported: {u}");
-                }
-                // Console output is page content: printed only when the user opts in.
-                if std::env::var_os("AERIS_DEVTOOLS_CONSOLE").is_some() {
-                    for c in &frame.console {
-                        eprintln!("[console] {c}");
-                    }
-                }
-                self.raster(&frame.list)
-            }
-            Err(HostError::Load(m)) => {
-                let page = internal_page("This page uses unsupported features", &m);
-                self.render_internal(&page, width, height)
-            }
-            Err(e) => {
-                eprintln!("renderer failure: {e:?}");
-                self.status = format!("renderer failure: {e:?}");
-                let page = internal_page(
-                    "This page crashed",
-                    "The renderer process stopped. Other windows are not affected.",
-                );
-                self.render_internal(&page, width, height)
-            }
+            Ok(frame) => self.show(frame),
+            Err(e) => self.failed(e, width, height),
         }
     }
 
@@ -160,14 +250,28 @@ fn main() -> ExitCode {
     if args.first().map(String::as_str) == Some("--type=renderer") {
         aeris_content::renderer_main();
     }
+        let mut click: Option<(i16, i16)> = None;
     let (smoke, file) = match args.as_slice() {
         [f] => (false, f.clone()),
         [s, f] if s == "--smoke" => (true, f.clone()),
+        [s, f, x, y] if s == "--smoke-click" => match (x.parse(), y.parse()) {
+            (Ok(x), Ok(y)) => {
+                click = Some((x, y));
+                (false, f.clone())
+            }
+            _ => {
+                eprintln!("usage: aeris-desktop --smoke-click <file.html> <x> <y>");
+                return ExitCode::from(2);
+            }
+        },
         _ => {
-            eprintln!("usage: aeris-desktop [--smoke] <local-file.html>");
+            eprintln!("usage: aeris-desktop [--smoke | --smoke-click] <local-file.html> [x y]");
             return ExitCode::from(2);
         }
     };
+    // --smoke-click state: the first presented frame, and whether the click was sent.
+    let mut first_frame: Option<Vec<u8>> = None;
+    let mut click_sent = false;
     let src = match std::fs::metadata(&file).and_then(|m| {
         if m.len() > 16 << 20 {
             Err(std::io::Error::other("too large"))
@@ -204,6 +308,8 @@ fn main() -> ExitCode {
         w: 0,
         h: 0,
         status: String::new(),
+        live: false,
+        width: ww,
     };
     if let Err(e) = page.render(ww, wh) {
         eprintln!("error: {e}");
@@ -234,16 +340,43 @@ fn main() -> ExitCode {
         let max_scroll = page.h.saturating_sub(wh);
         let mut redraw = false;
         let mut rerender = false;
-        match ev {
-            Event::Close | Event::Key(Key::Escape) | Event::Key(Key::Q) => {
-                return ExitCode::SUCCESS
+        // Keys and buttons go to the page first (as DOM events); scrolling stays a
+        // browser action. Default-action cancellation (preventDefault) is not honored yet.
+        let forwarded = match &ev {
+            Event::Button { down, button, x, y } => Some(aeris_ipc::InputEvent::from_button(
+                *down,
+                *button,
+                *x as f32,
+                (*y + scroll as i32) as f32,
+            )),
+            Event::Key(k) | Event::KeyRelease(k) if !matches!(k, Key::Escape) => {
+                dom_key(*k).map(|(key, code)| aeris_ipc::InputEvent::Key {
+                    down: matches!(ev, Event::Key(_)),
+                    key,
+                    code,
+                })
             }
+            _ => None,
+        };
+        if let Some(fe) = forwarded {
+            match page.input(fe, wh) {
+                Ok(shown) => redraw |= shown,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(3);
+                }
+            }
+            scroll = scroll.min(page.h.saturating_sub(wh));
+        }
+        match ev {
+            Event::Close | Event::Key(Key::Escape) => return ExitCode::SUCCESS,
+            Event::Button { .. } | Event::KeyRelease(_) => {}
             Event::Expose => redraw = true,
             Event::Resized { width, height } => {
                 (ww, wh) = (width.max(1), height.max(1));
                 rerender = true;
             }
-            Event::Key(Key::R) => rerender = true,
+            Event::Key(Key::Other(0xffc2)) => rerender = true, // F5
             Event::Scroll { down: true } | Event::Key(Key::Down) => {
                 scroll = (scroll + step).min(max_scroll);
                 redraw = true;
@@ -284,9 +417,42 @@ fn main() -> ExitCode {
                 eprintln!("error: {e:?}");
                 return ExitCode::from(5);
             }
-            if smoke {
+                        if smoke {
                 println!("smoke: {}", page.status);
                 return smoke_check(&mut win, &img, ww, wh, &page.status);
+            }
+            if let Some((cx, cy)) = click {
+                match &first_frame {
+                    None => {
+                        first_frame = Some(img.clone());
+                        if !click_sent {
+                            click_sent = true;
+                            let r = win
+                                .send_test_button(true, 1, cx, cy)
+                                .and_then(|_| win.send_test_button(false, 1, cx, cy));
+                            if let Err(e) = r {
+                                eprintln!("smoke-click: SendEvent failed: {e:?}");
+                                return ExitCode::from(6);
+                            }
+                        }
+                    }
+                    Some(before) if matches!(ev, Event::Button { down: false, .. }) => {
+                        let changed = before
+                            .chunks(4)
+                            .zip(img.chunks(4))
+                            .filter(|(a, b)| a[..3] != b[..3])
+                            .count();
+                        println!("smoke-click: {} pixels changed after click at ({cx}, {cy})", changed);
+                        return if changed > 0 {
+                            println!("smoke-click: PASS");
+                            ExitCode::SUCCESS
+                        } else {
+                            println!("smoke-click: FAIL");
+                            ExitCode::from(6)
+                        };
+                    }
+                    Some(_) => {}
+                }
             }
         }
     }
