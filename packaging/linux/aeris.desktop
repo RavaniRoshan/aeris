@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Aeris
+GenericName=Web Browser (experimental, offline)
+Comment=Independent browser engine prototype (loopback and local files only)
+Exec=aeris-desktop %u
+Icon=aeris
+Terminal=false
+Categories=Network;WebBrowser;
+MimeType=text/html;application/xhtml+xml;
+StartupNotify=false

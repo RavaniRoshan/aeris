@@ -365,3 +365,15 @@ All section 8 gates. No license chosen (owner decision). No platform except Linu
 - Evidence: acceptance `governor` (`--smoke-governor`) runs three real renderer tabs under simulated Critical pressure. The background tab's renderer process exits and the journal records the observed private-memory delta (2.6 MB in the recorded run). The foreground tab and the tab with edited forms are kept, and the hibernated tab restores on activation.
 - Not done: memory-pressure notifications from the OS, JS heap byte accounting (object counts only), cooperative GC requests, the Archived state and session journal across restarts, GPU memory, Windows/macOS sampling, reproducible memory benchmarks (no memory claims are made).
 
+### Linux packaging (2026-12-09)
+- `tools/package-linux.sh` builds `dist/aeris-<version>-linux-<arch>.tar.gz`. Contents:
+  - `aeris-desktop`, `aeris-headless`, `aeris-js` (release builds);
+  - a freedesktop `.desktop` entry and an SVG icon;
+  - docs, a CycloneDX 1.5 SBOM (`tools/sbom.py`: 99 crates in the shipped dependency graph, licenses from crate metadata) and THIRD-PARTY-NOTICES;
+  - a README that states the prototype and offline limits;
+  - user-local `install.sh` (PREFIX, default `~/.local`, no root) and `uninstall.sh`, which keeps the profile unless `--purge` is given and confirmed.
+  - `dist/SHA256SUMS` sits beside the archive. The archive uses sorted entries, a fixed mtime and root ownership, but bit-for-bit reproducible binaries are not verified.
+- Third-party licenses in the shipped graph are all permissive: MIT/Apache-2.0 variants, Unicode-3.0, BSD-2/3-Clause, ISC, Zlib, 0BSD, CDLA-Permissive-2.0 (webpki-roots data). The project's own license is UNDECIDED (owner decision) and is stated as such.
+- `tools/test-package.sh` (acceptance `package`): builds, verifies checksums, installs into a temporary prefix, runs the installed headless renderer, JS shell and desktop smoke test, uninstalls, and checks that no files remain.
+- Not done: signing (keys are an owner decision), AppImage/deb/rpm, Windows/macOS packages (no machines), auto-update.
+

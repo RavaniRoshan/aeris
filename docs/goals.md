@@ -33,4 +33,5 @@ Status values: DONE (evidence in logs), IN-PROGRESS, TODO, BLOCKED(reason). "Lau
 | G-M9 | Resource governor: sampling, pressure, lifecycle policy, diagnostics | M9 | IN-PROGRESS: Linux sampling, pressure with hysteresis, deterministic policy, hibernate/trim/restore, aeris:memory, journal done; benchmarks, OS pressure events, Windows/macOS TODO |
 | G-M8, G-M10, G-M11 | Desktop alpha ... beta | | TODO |
 | G-M14 | Launch: GitHub repository, marketing landing page in the repo deployed with GitHub Pages (owner request 2026-12-09; only after the product is ready) | post-M12 | TODO |
+| G-M12a | Linux release packaging: tarball, SBOM, notices, install/uninstall, checksums | M12 | DONE (Linux x86_64 tarball; unsigned) |
 | G-M12 | Stable candidate: independent audit, signed releases | M12 | BLOCKED: needs external auditors, signing certs, maintainers |
