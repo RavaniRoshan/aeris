@@ -9,7 +9,7 @@ use aeris_layout::{DisplayList, Glyph, Item, Rgba};
 use aeris_text::{FaceInfo, FontCatalog};
 use std::io::{Read, Write};
 
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 pub const MAX_MESSAGE: usize = 64 << 20;
 pub const MAX_ITEMS: usize = 2_000_000;
 pub const MAX_GLYPHS: usize = 8_000_000;
@@ -48,7 +48,14 @@ pub enum ToRenderer {
         epoch: u32,
         width: u32,
         height: u32,
+        /// Document URL (base for subresources); `about:blank` for none.
+        url: String,
         html: String,
+    },
+    /// Reply to `NeedResource`: Ok((final URL, MIME essence, bytes)) or an error message.
+    Resource {
+        req: u32,
+        result: Result<(String, String, Vec<u8>), String>,
     },
     FontData {
         face: u32,
@@ -99,6 +106,14 @@ pub enum InputEvent {
 }
 
 pub const MAX_KEY_LEN: usize = 64;
+pub const MAX_URL_LEN: usize = 8192;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResourceKind {
+    Stylesheet,
+    Image,
+    Script,
+}
 
 impl InputEvent {
     /// From an X11-style button number (1 primary, 2 middle, 3 secondary) to a DOM button.
@@ -129,6 +144,13 @@ pub enum ToBrowser {
     },
     NeedFallback {
         ch: u32,
+    },
+    /// Subresource request from the renderer (absolute URL; the browser applies its network
+    /// policy). `kind`: see [`ResourceKind`].
+    NeedResource {
+        req: u32,
+        kind: ResourceKind,
+        url: String,
     },
     /// `console`: page console output and uncaught errors (page content; the browser must not log it
     /// unless the user enabled developer output).
@@ -484,6 +506,7 @@ impl ToRenderer {
                 epoch,
                 width,
                 height,
+                url,
                 html,
             } => {
                 e.u8(2);
@@ -491,7 +514,24 @@ impl ToRenderer {
                 e.u32(*epoch);
                 e.u32(*width);
                 e.u32(*height);
+                e.str(url);
                 e.str(html);
+            }
+            ToRenderer::Resource { req, result } => {
+                e.u8(10);
+                e.u32(*req);
+                match result {
+                    Ok((u, m, data)) => {
+                        e.bool(true);
+                        e.str(u);
+                        e.str(m);
+                        e.bytes(data);
+                    }
+                    Err(msg) => {
+                        e.bool(false);
+                        e.str(msg);
+                    }
+                }
             }
             ToRenderer::FontData {
                 face,
@@ -555,8 +595,18 @@ impl ToRenderer {
                 epoch: d.u32()?,
                 width: d.u32()?,
                 height: d.u32()?,
+                url: d.str()?,
                 html: d.str()?,
             },
+            10 => {
+                let req = d.u32()?;
+                let result = if d.bool()? {
+                    Ok((d.str()?, d.str()?, d.bytes()?))
+                } else {
+                    Err(d.str()?)
+                };
+                ToRenderer::Resource { req, result }
+            }
             3 => ToRenderer::FontData {
                 face: d.u32()?,
                 file_index: d.u32()?,
@@ -666,6 +716,12 @@ impl ToBrowser {
                 e.u8(6);
                 e.bool(*file_read_allowed);
             }
+            ToBrowser::NeedResource { req, kind, url } => {
+                e.u8(7);
+                e.u32(*req);
+                e.u8(*kind as u8);
+                e.str(url);
+            }
         }
         e.0
     }
@@ -708,6 +764,20 @@ impl ToBrowser {
             6 => ToBrowser::ProbeResult {
                 file_read_allowed: d.bool()?,
             },
+            7 => {
+                let req = d.u32()?;
+                let kind = match d.u8()? {
+                    0 => ResourceKind::Stylesheet,
+                    1 => ResourceKind::Image,
+                    2 => ResourceKind::Script,
+                    _ => return Err(IpcError::Malformed("resource kind")),
+                };
+                let url = d.str()?;
+                if url.len() > MAX_URL_LEN {
+                    return Err(IpcError::Malformed("resource URL length"));
+                }
+                ToBrowser::NeedResource { req, kind, url }
+            }
             _ => return Err(IpcError::Malformed("message tag")),
         };
         d.end()?;
@@ -869,7 +939,16 @@ mod tests {
                 epoch: 3,
                 width: 800,
                 height: 600,
+                url: "http://localhost/x".into(),
                 html: "<p>é</p>".into(),
+            },
+            ToRenderer::Resource {
+                req: 4,
+                result: Ok(("u".into(), "text/css".into(), vec![1, 2])),
+            },
+            ToRenderer::Resource {
+                req: 5,
+                result: Err("blocked".into()),
             },
             ToRenderer::FontData {
                 face: 2,
@@ -939,6 +1018,11 @@ mod tests {
             },
             ToBrowser::ProbeResult {
                 file_read_allowed: false,
+            },
+            ToBrowser::NeedResource {
+                req: 9,
+                kind: ResourceKind::Image,
+                url: "data:,x".into(),
             },
         ];
         for m in to_b {

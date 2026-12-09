@@ -2046,8 +2046,22 @@ fn take_console(vm: &mut Vm, run: &mut ScriptRun) {
 /// then run timers in virtual time. Returns the mutated document. No layout is available to
 /// scripts (geometry queries return empty boxes; getComputedStyle throws NotSupportedError).
 pub fn run_page_scripts(doc: Document, limits: aeris_js::Limits) -> (Document, ScriptRun) {
-    let (page, run) = Page::load(doc, limits, Box::new(NoLayout));
+    let (page, run) = Page::load(doc, limits, Box::new(NoLayout), &mut NoScripts);
     (page.into_document(), run)
+}
+
+/// Fetches classic external scripts (`<script src>`); `src` is the attribute value (the
+/// implementation resolves it against the document URL and applies its network policy).
+pub trait ScriptSource {
+    fn fetch_script(&mut self, src: &str) -> Result<String, String>;
+}
+
+/// No network: external scripts are reported unsupported.
+pub struct NoScripts;
+impl ScriptSource for NoScripts {
+    fn fetch_script(&mut self, _: &str) -> Result<String, String> {
+        Err(String::new())
+    }
 }
 
 /// A loaded document with its script realm, kept alive for input events.
@@ -2072,6 +2086,7 @@ impl Page {
         doc: Document,
         limits: aeris_js::Limits,
         layout: Box<dyn LayoutQueries>,
+        scripts_src: &mut dyn ScriptSource,
     ) -> (Page, ScriptRun) {
         let mut run = ScriptRun::default();
         let scripts: Vec<NodeId> = doc
@@ -2112,10 +2127,21 @@ impl Page {
                 }
                 Some(_) => continue, // data block, not executed (correct per HTML)
             }
-            if src.is_some() {
-                note(&mut run, "external scripts (no network)");
-                continue;
-            }
+            let text = match src {
+                None => text,
+                Some(src) => match scripts_src.fetch_script(&src) {
+                    Ok(t) => t,
+                    Err(e) if e.is_empty() => {
+                        note(&mut run, "external scripts (no network)");
+                        continue;
+                    }
+                    Err(e) => {
+                        // HTML fires `error` at the script element; we report it instead.
+                        run.errors.push(format!("Failed to load script {src}: {e}"));
+                        continue;
+                    }
+                },
+            };
             match aeris_js::eval_in(&mut vm, &text) {
                 aeris_js::Outcome::Normal => {}
                 aeris_js::Outcome::Threw(e) => run.errors.push(format!("Uncaught {e}")),

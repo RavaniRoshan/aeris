@@ -14,7 +14,13 @@ aeris-ipc = { path = "../ipc" }
 aeris-sandbox = { path = "../sandbox" }
 aeris-webapi = { path = "../webapi" }
 aeris-js = { path = "../js" }
+aeris-image = { path = "../image" }
+url = "2.5"
+aeris-net = { path = "../net" }
 
 [[bin]]
 name = "aeris-renderer"
 path = "src/bin/renderer.rs"
+
+[dev-dependencies]
+png = "=0.17.16"

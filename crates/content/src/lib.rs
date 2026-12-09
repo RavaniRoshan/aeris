@@ -82,6 +82,103 @@ impl FontSource for BrokeredFonts {
 
 type RFonts = Fonts<BrokeredFonts>;
 
+/// Maximum subresource requests per page load (stylesheets, images, scripts).
+const MAX_RESOURCES: usize = 256;
+
+type Fetched = Result<(String, String, Rc<Vec<u8>>), String>;
+
+/// Subresources requested from the browser (the renderer has no network access). Results
+/// are cached per page by absolute URL.
+struct ResourceBroker {
+    chan: Rc<UnixStream>,
+    base: Option<url::Url>,
+    next: std::cell::Cell<u32>,
+    cache: RefCell<HashMap<String, Fetched>>,
+    images: RefCell<HashMap<String, Option<aeris_layout::DecodedImage>>>,
+}
+
+impl ResourceBroker {
+    fn resolve(&self, base: Option<&str>, href: &str) -> Option<url::Url> {
+        let base = match base.and_then(|b| url::Url::parse(b).ok()) {
+            Some(b) => Some(b),
+            None => self.base.clone(),
+        };
+        match &base {
+            Some(b) => b.join(href.trim()).ok(),
+            None => url::Url::parse(href.trim()).ok(),
+        }
+    }
+
+    fn get(&self, u: &url::Url, kind: aeris_ipc::ResourceKind) -> Fetched {
+        let key = u.as_str().to_string();
+        if let Some(r) = self.cache.borrow().get(&key) {
+            return r.clone();
+        }
+        if self.cache.borrow().len() >= MAX_RESOURCES {
+            return Err("too many subresources".into());
+        }
+        let req = self.next.get();
+        self.next.set(req.wrapping_add(1));
+        send(
+            &self.chan,
+            &ToBrowser::NeedResource {
+                req,
+                kind,
+                url: key.clone(),
+            },
+        );
+        let r = match recv(&self.chan) {
+            ToRenderer::Resource { req: r, result } if r == req => {
+                result.map(|(u, m, d)| (u, m, Rc::new(d)))
+            }
+            m => panic!("renderer: unexpected reply to NeedResource: {m:?}"),
+        };
+        self.cache.borrow_mut().insert(key, r.clone());
+        r
+    }
+}
+
+impl aeris_layout::ImageSource for ResourceBroker {
+    fn image(&self, src: &str) -> Option<aeris_layout::DecodedImage> {
+        let u = self.resolve(None, src)?;
+        if let Some(i) = self.images.borrow().get(u.as_str()) {
+            return i.clone();
+        }
+        let img = self
+            .get(&u, aeris_ipc::ResourceKind::Image)
+            .ok()
+            .and_then(|(_, _, bytes)| aeris_image::decode(&bytes).ok())
+            .map(|i| aeris_layout::DecodedImage {
+                width: i.width,
+                height: i.height,
+                rgba: Rc::new(i.rgba),
+            });
+        self.images
+            .borrow_mut()
+            .insert(u.as_str().to_string(), img.clone());
+        img
+    }
+}
+
+/// External classic scripts through the broker.
+struct BrokerScripts(Rc<ResourceBroker>);
+impl aeris_webapi::ScriptSource for BrokerScripts {
+    fn fetch_script(&mut self, src: &str) -> Result<String, String> {
+        let u = self.0.resolve(None, src).ok_or("invalid script URL")?;
+        let (_, mime, bytes) = self.0.get(&u, aeris_ipc::ResourceKind::Script)?;
+        // Fetch 'script' destination: reject types that are certainly not JavaScript
+        // (HTML 4.12.1 / Fetch "should response to request be blocked due to its MIME type").
+        if mime.starts_with("image/")
+            || mime.starts_with("audio/")
+            || mime.starts_with("video/")
+            || mime == "text/csv"
+        {
+            return Err(format!("refused to execute script with MIME type {mime}"));
+        }
+        String::from_utf8(bytes.to_vec()).map_err(|_| "script is not UTF-8".to_string())
+    }
+}
+
 struct Rendered {
     list: DisplayList,
     unsupported: Vec<String>,
@@ -93,10 +190,23 @@ const MAX_CONSOLE_LINE: usize = 2000;
 /// Live documents kept per renderer for input events (oldest evicted first).
 const MAX_PAGES: usize = 8;
 
-struct FontMetricsOnly<'a>(&'a RFonts);
-impl aeris_style::StyleLoader for FontMetricsOnly<'_> {
-    fn load(&self, _: Option<&str>, _: &str) -> Option<(String, String)> {
-        None
+/// Style loader: external stylesheets through the broker, font metrics for ex/ch.
+struct PageStyleLoader<'a>(&'a RFonts, &'a ResourceBroker);
+impl aeris_style::StyleLoader for PageStyleLoader<'_> {
+    fn load(&self, base: Option<&str>, href: &str) -> Option<(String, String)> {
+        let u = self.1.resolve(base, href)?;
+        let (final_url, mime, bytes) = self.1.get(&u, aeris_ipc::ResourceKind::Stylesheet).ok()?;
+        // Stylesheets must be text/css (or untyped local files); others are ignored.
+        if !(mime == "text/css" || mime.is_empty() || mime == "application/octet-stream") {
+            return None;
+        }
+        Some((String::from_utf8_lossy(&bytes).into_owned(), final_url))
+    }
+    fn resolve(&self, base: Option<&str>, href: &str) -> String {
+        self.1
+            .resolve(base, href)
+            .map(|u| u.to_string())
+            .unwrap_or_else(|| href.to_string())
     }
     fn font_ratios(&self, families: &[String], weight: u16, italic: bool) -> Option<(f32, f32)> {
         self.0.font_ratios(families, weight, italic)
@@ -106,6 +216,7 @@ impl aeris_style::StyleLoader for FontMetricsOnly<'_> {
 /// Style + layout of a document, recomputed when the document's epoch changes.
 struct LayoutState {
     fonts: Rc<RFonts>,
+    res: Rc<ResourceBroker>,
     w: u32,
     h: u32,
     cache: Option<Cached>,
@@ -129,8 +240,9 @@ impl LayoutState {
     fn ensure(&mut self, doc: &aeris_dom::Document) -> &Cached {
         if self.cache.as_ref().is_none_or(|c| c.epoch != doc.epoch) {
             let ctx = self.ctx();
-            let styles = aeris_style::compute_with(doc, ctx, &FontMetricsOnly(&self.fonts));
-            let layout = aeris_layout::layout(doc, &styles, &*self.fonts, ctx);
+            let styles =
+                aeris_style::compute_with(doc, ctx, &PageStyleLoader(&self.fonts, &self.res));
+            let layout = aeris_layout::layout_with(doc, &styles, &*self.fonts, ctx, &*self.res);
             let mut boxes = HashMap::new();
             if let Some(r) = &layout.root {
                 collect_boxes(r, 0.0, 0.0, &mut boxes);
@@ -281,6 +393,8 @@ fn frame_of(p: &LivePage, extra_unsupported: Vec<String>, console: Vec<String>) 
 
 fn load_page(
     fonts: &Rc<RFonts>,
+    chan: &Rc<UnixStream>,
+    doc_url: &str,
     html: &str,
     w: u32,
     h: u32,
@@ -294,13 +408,26 @@ fn load_page(
         max_heap_objects: 4_000_000,
         ..aeris_js::Limits::default()
     };
+    let res = Rc::new(ResourceBroker {
+        chan: chan.clone(),
+        base: url::Url::parse(doc_url).ok(),
+        next: std::cell::Cell::new(1),
+        cache: RefCell::new(HashMap::new()),
+        images: RefCell::new(HashMap::new()),
+    });
     let layout = SharedLayout(Rc::new(RefCell::new(LayoutState {
         fonts: fonts.clone(),
+        res: res.clone(),
         w,
         h,
         cache: None,
     })));
-    let (page, run) = aeris_webapi::Page::load(doc, js_limits, Box::new(layout.clone()));
+    let (page, run) = aeris_webapi::Page::load(
+        doc,
+        js_limits,
+        Box::new(layout.clone()),
+        &mut BrokerScripts(res),
+    );
     let lines: Vec<String> = run
         .console
         .iter()
@@ -448,10 +575,11 @@ pub fn renderer_main() -> ! {
                 epoch,
                 width,
                 height,
+                url,
                 html,
             } => {
                 pages.retain(|(d, _)| *d != doc);
-                match load_page(&fonts, &html, width, height, epoch) {
+                match load_page(&fonts, &chan, &url, &html, width, height, epoch) {
                     Ok((live, r)) => {
                         if pages.len() >= MAX_PAGES {
                             pages.remove(0);
@@ -509,6 +637,28 @@ pub struct Frame {
     pub unsupported: Vec<String>,
     /// Page console output (page content: do not log unless the user enabled it).
     pub console: Vec<String>,
+}
+
+/// Fetches subresources for a renderer, applying the browser's network policy.
+/// Returns (final URL, MIME essence, bytes) or an error message.
+pub trait ResourceFetcher {
+    fn fetch(
+        &self,
+        kind: aeris_ipc::ResourceKind,
+        url: &str,
+    ) -> Result<(String, String, Vec<u8>), String>;
+}
+
+/// No network: every subresource request fails.
+pub struct NoFetch;
+impl ResourceFetcher for NoFetch {
+    fn fetch(
+        &self,
+        _: aeris_ipc::ResourceKind,
+        _: &str,
+    ) -> Result<(String, String, Vec<u8>), String> {
+        Err("network access is not available".into())
+    }
 }
 
 pub struct RendererHost {
@@ -655,6 +805,7 @@ impl RendererHost {
     }
 
     /// Render `html` and return a validated frame, servicing font requests from `fonts`.
+    /// Load a document without network access (subresources fail; `about:blank` base).
     pub fn render(
         &mut self,
         fonts: &LocalFonts,
@@ -664,14 +815,41 @@ impl RendererHost {
         width: u32,
         height: u32,
     ) -> Result<Frame, HostError> {
+        self.load_with(
+            fonts,
+            &NoFetch,
+            doc,
+            epoch,
+            "about:blank",
+            html,
+            width,
+            height,
+        )
+    }
+
+    /// Load a document whose subresources are fetched by `fetcher` (which applies the
+    /// browser's network policy). `url` is the document URL (base for relative URLs).
+    #[allow(clippy::too_many_arguments)]
+    pub fn load_with(
+        &mut self,
+        fonts: &LocalFonts,
+        fetcher: &dyn ResourceFetcher,
+        doc: DocId,
+        epoch: u32,
+        url: &str,
+        html: &str,
+        width: u32,
+        height: u32,
+    ) -> Result<Frame, HostError> {
         self.send(&ToRenderer::Load {
             doc,
             epoch,
             width,
             height,
+            url: url.to_string(),
             html: html.to_string(),
         })?;
-        self.await_frame(fonts, doc, epoch, width)
+        self.await_frame(fonts, fetcher, doc, epoch, width)
     }
 
     /// Forward a user input event to a loaded document and wait for the updated frame.
@@ -684,13 +862,26 @@ impl RendererHost {
         width: u32,
         event: aeris_ipc::InputEvent,
     ) -> Result<Frame, HostError> {
+        self.input_with(fonts, &NoFetch, doc, epoch, width, event)
+    }
+
+    pub fn input_with(
+        &mut self,
+        fonts: &LocalFonts,
+        fetcher: &dyn ResourceFetcher,
+        doc: DocId,
+        epoch: u32,
+        width: u32,
+        event: aeris_ipc::InputEvent,
+    ) -> Result<Frame, HostError> {
         self.send(&ToRenderer::Input { doc, epoch, event })?;
-        self.await_frame(fonts, doc, epoch, width)
+        self.await_frame(fonts, fetcher, doc, epoch, width)
     }
 
     fn await_frame(
         &mut self,
         fonts: &LocalFonts,
+        fetcher: &dyn ResourceFetcher,
         doc: DocId,
         epoch: u32,
         width: u32,
@@ -724,6 +915,18 @@ impl RendererHost {
                 ToBrowser::NeedFallback { ch } => {
                     let face = char::from_u32(ch).and_then(|c| fonts.fallback(c));
                     self.send(&ToRenderer::FallbackReply { ch, face })?;
+                }
+                ToBrowser::NeedResource { req, kind, url } => {
+                    let result = match fetcher.fetch(kind, &url) {
+                        Ok((u, m, data))
+                            if data.len() + u.len() + m.len() + 64 < aeris_ipc::MAX_MESSAGE =>
+                        {
+                            Ok((u, m, data))
+                        }
+                        Ok(_) => Err("resource too large".to_string()),
+                        Err(e) => Err(e),
+                    };
+                    self.send(&ToRenderer::Resource { req, result })?;
                 }
                 ToBrowser::Frame {
                     doc: d,
@@ -785,5 +988,36 @@ impl Drop for RendererHost {
             std::thread::sleep(Duration::from_millis(5));
             self.kill();
         }
+    }
+}
+
+/// Browser-side subresource fetcher over `aeris-net` (ADR 0010) for one document.
+/// Rules: the network policy of `aeris-net` (loopback only while the online gate is closed);
+/// no `http:` subresources in an `https:` document (mixed content); `file:` subresources
+/// only for `file:` documents, below the policy's file root.
+pub struct NetFetcher {
+    pub policy: aeris_net::Policy,
+    pub document: aeris_net::Url,
+}
+
+impl ResourceFetcher for NetFetcher {
+    fn fetch(
+        &self,
+        _kind: aeris_ipc::ResourceKind,
+        url: &str,
+    ) -> Result<(String, String, Vec<u8>), String> {
+        let u = aeris_net::parse_url(url, None).map_err(|e| e.to_string())?;
+        if self.document.scheme() == "https" && u.scheme() == "http" {
+            return Err("blocked: mixed content (http subresource in https document)".into());
+        }
+        if u.scheme() == "file" && self.document.scheme() != "file" {
+            return Err("blocked: file: subresource in a non-file document".into());
+        }
+        let r = aeris_net::fetch(&u, &self.policy).map_err(|e| e.to_string())?;
+        if !r.ok() {
+            return Err(format!("HTTP status {}", r.status));
+        }
+        let mime = r.mime().0;
+        Ok((r.url.to_string(), mime, r.body))
     }
 }

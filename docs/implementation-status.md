@@ -95,7 +95,7 @@ Parse-error reporting is not implemented, so the suites' error lists are not com
 - CSS: @font-face, @supports, @namespace, @page and other at-rules besides @media/@import; custom properties and `var()`; `min()`/`max()`/`clamp()` and other math functions besides `calc()`; calc() in non-length values (numbers, colors, angles); vertical writing modes (`writing-mode`, `text-orientation`); `aspect-ratio`; transforms; multiple backgrounds; `background-size`.
 - Layout: `::first-line` styles (reported, not applied), grid (laid out as block, reported), multi-column, `position: sticky` (laid out as relative, reported), list-style-image, SVG and other replaced content besides PNG `<img>`, bidi reordering, UAX #14 line breaking (breaks at spaces only), `flex-line-count`, flex baseline alignment across multi-line containers. Collapsed table borders use a widest-wins approximation.
 - Paint: tree-order painting equals CSS 2.2 Appendix E only for non-overlapping normal flow; underline offset/thickness approximated.
-- Not started: network (M6), storage, resource governor (M9), browser UI (tabs, address bar: M7), GPU process.
+- Not started: storage, resource governor (M9), browser UI (tabs, address bar: M7), GPU process. Network (M6) phase 1 is loopback-only (see below).
 
 ## Checks
 | Check | Result | Log |
@@ -240,4 +240,23 @@ All section 8 gates. No license chosen (owner decision). No platform except Linu
 - Desktop (X11): mouse buttons 1-3 and key press/release are forwarded to the page (Shift level applied to keysyms; Esc quits, F5 reloads; scrolling keys still scroll). `--smoke-click <file> x y` delivers a click through the X server (SendEvent) and checks the frame changed. It passes on tests/fixtures/m5b-click.html at (50,50): 59958 pixels changed. A click at (500,500), outside the target, correctly reports FAIL.
 - Not done (G-M5b remaining): focus and text input, mousemove/hover (`:hover` style), scrolling inside the renderer, cross-heap DOM GC (wrappers stay rooted for the document's lifetime), default actions (link navigation, form controls).
 - Tests: webapi `layout_queries_and_input_events` (fake layout), content `input_events_reach_page_scripts_in_the_renderer` (real sandboxed renderer: geometry, computed style, mousedown/click restyle, no click on up outside, key, stale epoch), layout `hit_test_finds_topmost_element`, style `computed_values_serialize`, IPC round-trip of input messages. Workspace: 148 tests.
+
+### M6 phase 1: network stack, navigation, subresources (2026-12-09)
+- `aeris-net` (ADR 0010) runs in the browser process only:
+  - WHATWG URLs; HTTP/1.1 GET with Content-Length, chunked (extensions, trailers), close-delimited and 1xx interim responses; gzip/deflate.
+  - TLS 1.2/1.3 via rustls with ring and the Mozilla roots.
+  - `data:` URLs; `file:` URLs under an explicit root.
+  - Limits: 64 KiB headers and 128 header fields, 32 MiB body (enforced again after decompression), 20 redirects, 30 s deadline. Redirects to non-HTTP(S) schemes are blocked.
+- **Online gate: closed.** `HostPolicy::LoopbackOnly` is the only policy. Non-`localhost` names are rejected before DNS, and IP literals must be loopback. `aeris-desktop http://example.com/` shows "This page could not be loaded" with "Internet access is disabled (online gate closed; loopback only)".
+- Navigation: `aeris-desktop <path | file:// | http(s)://127.0.0.1... | data:>`. The browser fetches the document and accepts only `text/html` in UTF-8; other types and encodings get an explicit error page. A `file:` document may load files from its own directory and below.
+- Subresources: renderers have no sockets. They send `NeedResource { kind, url }` over IPC (protocol v3; URLs at most 8 KiB, at most 256 requests per page, cached per page), and the browser answers through `NetFetcher`. Supported:
+  - `<link rel=stylesheet>` and `@import`, accepted only as text/css (or untyped local files);
+  - `<img>` and `background-image` (PNG/GIF decoders per ADR 0008);
+  - classic `<script src>`, refused for image/audio/video/csv MIME types.
+  - Rules: no `http:` subresources in `https:` documents (mixed content); no `file:` subresources from non-file documents. Failed script loads are reported as console errors.
+- Not implemented (release blockers for the online gate): cookies, HTTP cache, HTTP/2, CORS (no `fetch()`/XHR API yet), CSP, Referrer-Policy, HSTS, certificate error UI, download handling, encoding sniffing, `<iframe>` documents, process-per-site assignment, permissions.
+- Tests:
+  - `aeris-net` unit tests against in-process loopback HTTP and HTTPS servers, using a test CA in `crates/net/src/testdata` that is trusted only via `extra_roots`. HTTPS without the CA fails with a certificate error.
+  - Content integration test `subresources_are_fetched_by_the_browser_with_policy`: a real sandboxed renderer, with the stylesheet, script and image fetched over loopback, and an Internet script blocked.
+  - Acceptance `desktop-http`: an X11 smoke test of tests/fixtures/m6-subresources.html served by a local `python3 -m http.server`.
 

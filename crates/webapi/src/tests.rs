@@ -240,7 +240,12 @@ fn layout_queries_and_input_events() {
         console.log(m.clientX, m.ctrlKey, m.button, new KeyboardEvent('keyup', {key: 'a'}).key);
         </script>";
     let doc = aeris_dom::parse(html, aeris_html::Limits::default()).unwrap();
-    let (mut page, run) = Page::load(doc, aeris_js::Limits::default(), Box::new(FakeLayout));
+    let (mut page, run) = Page::load(
+        doc,
+        aeris_js::Limits::default(),
+        Box::new(FakeLayout),
+        &mut NoScripts,
+    );
     assert_eq!(run.errors, Vec::<String>::new());
     assert_eq!(
         run.console,

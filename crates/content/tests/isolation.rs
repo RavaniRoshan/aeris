@@ -265,3 +265,90 @@ fn input_events_reach_page_scripts_in_the_renderer() {
     }
     assert!(h.render(&fonts, DocId(6), 1, "<p>ok</p>", 100, 100).is_ok());
 }
+
+#[test]
+fn subresources_are_fetched_by_the_browser_with_policy() {
+    use std::io::{BufRead, BufReader, Write};
+    // Loopback server: page, stylesheet, script, PNG.
+    let png = png_2x2();
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in l.incoming().take(3) {
+            let mut s = s.unwrap();
+            let mut first = String::new();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            r.read_line(&mut first).unwrap();
+            loop {
+                let mut x = String::new();
+                if r.read_line(&mut x).unwrap() == 0 || x == "\r\n" {
+                    break;
+                }
+            }
+            let path = first.split(' ').nth(1).unwrap_or("").to_string();
+            let (ct, body): (&str, Vec<u8>) = match path.as_str() {
+                "/s.css" => (
+                    "text/css",
+                    b"#box{width:40px;height:30px;background:rgb(0,0,255)}".to_vec(),
+                ),
+                "/a.js" => (
+                    "text/javascript",
+                    b"console.log('ext', getComputedStyle(document.getElementById('box')).width)"
+                        .to_vec(),
+                ),
+                "/i.png" => ("image/png", png.clone()),
+                _ => ("text/plain", b"nope".to_vec()),
+            };
+            let _ = s.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+            let _ = s.write_all(&body);
+        }
+    });
+    let fonts = LocalFonts::load().unwrap();
+    let mut h = RendererHost::spawn(exe(), &[], fonts.catalog()).unwrap();
+    let doc_url = format!("http://127.0.0.1:{port}/page.html");
+    let fetcher = aeris_content::NetFetcher {
+        policy: aeris_net::Policy::default(),
+        document: aeris_net::parse_url(&doc_url, None).unwrap(),
+    };
+    let html =
+        "<link rel=stylesheet href=s.css><body style='margin:0'><div id=box></div><img src=i.png>\
+        <script src=a.js></script><script src='http://example.com/x.js'></script>";
+    let f = h
+        .load_with(&fonts, &fetcher, DocId(9), 1, &doc_url, html, 300, 200)
+        .unwrap();
+    assert!(f.console.iter().any(|c| c == "ext 40px"), "{:?}", f.console);
+    // The Internet script is blocked by policy (reported as a load failure, no DNS).
+    assert!(
+        f.console
+            .iter()
+            .any(|c| c.contains("x.js") && c.contains("blocked")),
+        "{:?}",
+        f.console
+    );
+    let has_blue = f.list.items.iter().any(|i| {
+        matches!(i, Item::Rect { color, w, h, .. } if (color.0, color.1, color.2) == (0, 0, 255) && *w == 40.0 && *h == 30.0)
+    });
+    assert!(has_blue, "external stylesheet applied");
+    assert!(
+        f.list.items.iter().any(|i| matches!(i, Item::Image { .. })),
+        "image fetched and decoded"
+    );
+}
+
+fn png_2x2() -> Vec<u8> {
+    let mut v = vec![];
+    {
+        let mut e = png::Encoder::new(&mut v, 2, 2);
+        e.set_color(png::ColorType::Rgba);
+        e.set_depth(png::BitDepth::Eight);
+        let mut w = e.write_header().unwrap();
+        w.write_image_data(&[0, 200, 0, 255].repeat(4)).unwrap();
+    }
+    v
+}

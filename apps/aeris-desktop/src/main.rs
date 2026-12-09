@@ -17,7 +17,11 @@ use aeris_platform::{Event, Key};
 use std::process::ExitCode;
 
 struct Page {
-    src: String,
+    /// Document URL (local file or loopback http/https while the online gate is closed).
+    target: aeris_net::Url,
+    /// Final URL of the loaded document (after redirects).
+    doc_url: aeris_net::Url,
+    policy: aeris_net::Policy,
     fonts: aeris_text::SystemFonts,
     host: Option<RendererHost>,
     epoch: u32,
@@ -87,6 +91,58 @@ fn dom_key(k: Key) -> Option<(String, String)> {
         )),
         _ => None,
     }
+}
+
+/// The navigation target: a URL (http/https/file/data) or a local path.
+fn target_of(arg: &str) -> Result<(aeris_net::Url, aeris_net::Policy), String> {
+    let url = match aeris_net::parse_url(arg, None) {
+        Ok(u) if matches!(u.scheme(), "http" | "https" | "file" | "data") => u,
+        _ => aeris_net::file_url_for(std::path::Path::new(arg))
+            .map_err(|e| format!("cannot open {arg}: {e}"))?,
+    };
+    let mut policy = aeris_net::Policy {
+        max_body_bytes: 16 << 20,
+        ..aeris_net::Policy::default()
+    };
+    if url.scheme() == "file" {
+        // A local document may load files from its own directory (and below) only.
+        let p = url
+            .to_file_path()
+            .map_err(|_| format!("not a local file URL: {url}"))?;
+        policy.file_root = p.parent().map(|d| d.to_path_buf());
+    }
+    Ok((url, policy))
+}
+
+/// Fetch the top-level document: (final URL, HTML text).
+fn fetch_document(
+    url: &aeris_net::Url,
+    policy: &aeris_net::Policy,
+) -> Result<(aeris_net::Url, String), String> {
+    let r = aeris_net::fetch(url, policy).map_err(|e| e.to_string())?;
+    if !r.ok() {
+        return Err(format!(
+            "The server answered with HTTP status {}.",
+            r.status
+        ));
+    }
+    let (mime, charset) = r.mime();
+    if !matches!(mime.as_str(), "text/html" | "" | "application/octet-stream") {
+        return Err(format!("Content of type {mime} cannot be displayed yet."));
+    }
+    if charset
+        .as_deref()
+        .is_some_and(|c| c != "utf-8" && c != "us-ascii")
+    {
+        return Err(format!(
+            "Text encoding {} is not supported yet (UTF-8 only).",
+            charset.unwrap()
+        ));
+    }
+    let html = String::from_utf8(r.body).map_err(|_| {
+        "The document is not valid UTF-8 (other encodings are not supported yet).".to_string()
+    })?;
+    Ok((r.url, html))
 }
 
 fn escape(s: &str) -> String {
@@ -184,8 +240,19 @@ impl Page {
             return Ok(false);
         }
         let width = self.width;
+        let fetcher = aeris_content::NetFetcher {
+            policy: self.policy.clone(),
+            document: self.doc_url.clone(),
+        };
         let host = self.host.as_mut().unwrap();
-        match host.input(&self.fonts.source, DocId(1), self.epoch, width, ev) {
+        match host.input_with(
+            &self.fonts.source,
+            &fetcher,
+            DocId(1),
+            self.epoch,
+            width,
+            ev,
+        ) {
             Ok(frame) => self.show(frame).map(|_| true),
             Err(e) => self.failed(e, width, height).map(|_| true),
         }
@@ -216,12 +283,29 @@ impl Page {
         }
         self.epoch += 1;
         self.width = width;
+        // Navigation: the browser process fetches the document (renderers have no network).
+        let (url, html) = match fetch_document(&self.target, &self.policy) {
+            Ok(x) => x,
+            Err(m) => {
+                // The URL is user input, not page content: safe to report locally.
+                eprintln!("navigation failed: {m}");
+                let page = internal_page("This page could not be loaded", &m);
+                return self.render_internal(&page, width, height);
+            }
+        };
+        self.doc_url = url.clone();
+        let fetcher = aeris_content::NetFetcher {
+            policy: self.policy.clone(),
+            document: url.clone(),
+        };
         let host = self.host.as_mut().unwrap();
-        match host.render(
+        match host.load_with(
             &self.fonts.source,
+            &fetcher,
             DocId(1),
             self.epoch,
-            &self.src,
+            url.as_str(),
+            &html,
             width,
             height,
         ) {
@@ -265,29 +349,17 @@ fn main() -> ExitCode {
             }
         },
         _ => {
-            eprintln!("usage: aeris-desktop [--smoke | --smoke-click] <local-file.html> [x y]");
+            eprintln!("usage: aeris-desktop [--smoke | --smoke-click] <file.html | http://localhost/...> [x y]");
             return ExitCode::from(2);
         }
     };
     // --smoke-click state: the first presented frame, and whether the click was sent.
     let mut first_frame: Option<Vec<u8>> = None;
     let mut click_sent = false;
-    let src = match std::fs::metadata(&file).and_then(|m| {
-        if m.len() > 16 << 20 {
-            Err(std::io::Error::other("too large"))
-        } else {
-            std::fs::read(&file)
-        }
-    }) {
-        Ok(b) => match String::from_utf8(b) {
-            Ok(s) => s,
-            Err(_) => {
-                eprintln!("unsupported: non-UTF-8 input");
-                return ExitCode::from(3);
-            }
-        },
+    let (target, policy) = match target_of(&file) {
+        Ok(x) => x,
         Err(e) => {
-            eprintln!("error: cannot read file: {e}");
+            eprintln!("error: {e}");
             return ExitCode::from(1);
         }
     };
@@ -300,7 +372,9 @@ fn main() -> ExitCode {
     };
     let (mut ww, mut wh) = (800u32, 600u32);
     let mut page = Page {
-        src,
+        doc_url: target.clone(),
+        target,
+        policy,
         fonts,
         host: None,
         epoch: 0,
