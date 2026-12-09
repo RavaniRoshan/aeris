@@ -1477,3 +1477,141 @@ fn expand_font(v: &[Cv], global: bool) -> Result<Vec<(String, Vec<Cv>)>, String>
         ("font-family".into(), fam.to_vec()),
     ])
 }
+
+// ---------- custom properties (CSS Custom Properties for Cascading Variables 1) ----------
+
+type CustomMap = std::collections::HashMap<String, Vec<Cv>>;
+
+pub(crate) fn has_var(v: &[Cv]) -> bool {
+    v.iter().any(|x| match x {
+        Cv::Function(n, args) => n == "var" || has_var(args),
+        _ => false,
+    })
+}
+
+/// Replace var() references (recursively, including in fallbacks and inside functions).
+/// None if a reference is invalid (missing without fallback, or the result is empty where
+/// tokens are required).
+pub(crate) fn substitute_vars(v: &[Cv], custom: &CustomMap) -> Option<Vec<Cv>> {
+    let mut out = vec![];
+    for x in v {
+        match x {
+            Cv::Function(n, args) if n == "var" => {
+                let (name, fallback) = match args.split_first() {
+                    Some((Cv::Ident(name), rest)) if name.starts_with("--") => {
+                        let fb = match rest.split_first() {
+                            Some((Cv::Comma, fb)) => Some(fb),
+                            None => None,
+                            Some(_) => return None,
+                        };
+                        (name, fb)
+                    }
+                    _ => return None,
+                };
+                match custom.get(name.as_str()) {
+                    Some(val) => out.extend(val.iter().cloned()),
+                    None => out.extend(substitute_vars(fallback?, custom)?),
+                }
+            }
+            Cv::Function(n, args) => {
+                out.push(Cv::Function(n.clone(), substitute_vars(args, custom)?))
+            }
+            other => out.push(other.clone()),
+        }
+    }
+    Some(out)
+}
+
+/// Cascade the custom properties of one element: winners in cascade order (entries are
+/// sorted), CSS-wide keywords, then var() resolution with cycle detection (a cycle makes all
+/// participating properties invalid, i.e. the guaranteed-invalid value = removed).
+pub(crate) fn cascade_custom(
+    entries: &[(crate::CascadeKey, &Declaration)],
+    parent: &std::rc::Rc<CustomMap>,
+) -> std::rc::Rc<CustomMap> {
+    let mut declared: Vec<(String, Vec<Cv>)> = vec![];
+    for (_, d) in entries {
+        if d.name.starts_with("--") {
+            declared.retain(|(n, _)| *n != d.name);
+            declared.push((d.name.clone(), d.value.clone()));
+        }
+    }
+    if declared.is_empty() {
+        return parent.clone();
+    }
+    let mut map: CustomMap = (**parent).clone();
+    let mut raw: CustomMap = CustomMap::new();
+    for (n, v) in declared {
+        match ident(&v).as_deref() {
+            Some("initial") => {
+                map.remove(&n);
+            }
+            Some("inherit") | Some("unset") | Some("revert") | Some("revert-layer") => {}
+            _ => {
+                raw.insert(n, v);
+            }
+        }
+    }
+    // Resolve references among this element's declared values (others are already resolved
+    // in the inherited map).
+    fn resolve(
+        name: &str,
+        raw: &CustomMap,
+        map: &mut CustomMap,
+        visiting: &mut Vec<String>,
+        done: &mut std::collections::HashSet<String>,
+    ) -> bool {
+        if done.contains(name) {
+            return map.contains_key(name);
+        }
+        let Some(v) = raw.get(name) else {
+            return map.contains_key(name);
+        };
+        if visiting.iter().any(|x| x == name) {
+            return false; // cycle
+        }
+        visiting.push(name.to_string());
+        // Resolve dependencies first.
+        let mut deps = vec![];
+        collect_var_names(v, &mut deps);
+        let mut ok = true;
+        for d in &deps {
+            if raw.contains_key(d) && !resolve(d, raw, map, visiting, done) && visiting.contains(d)
+            {
+                ok = false;
+            }
+        }
+        visiting.pop();
+        done.insert(name.to_string());
+        let resolved = if ok { substitute_vars(v, map) } else { None };
+        match resolved {
+            Some(r) => {
+                map.insert(name.to_string(), r);
+                true
+            }
+            None => {
+                map.remove(name);
+                false
+            }
+        }
+    }
+    let names: Vec<String> = raw.keys().cloned().collect();
+    let mut done = std::collections::HashSet::new();
+    for n in names {
+        resolve(&n, &raw, &mut map, &mut vec![], &mut done);
+    }
+    std::rc::Rc::new(map)
+}
+
+fn collect_var_names(v: &[Cv], out: &mut Vec<String>) {
+    for x in v {
+        if let Cv::Function(n, args) = x {
+            if n == "var" {
+                if let Some(Cv::Ident(name)) = args.first() {
+                    out.push(name.clone());
+                }
+            }
+            collect_var_names(args, out);
+        }
+    }
+}

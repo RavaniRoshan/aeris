@@ -209,7 +209,7 @@ impl PropMap {
     pub fn get(&self, k: &PKey) -> Option<&Value> {
         self.find(k).map(|i| &self.entries[i].1)
     }
-        pub fn flags(&self, k: &PKey) -> Option<u8> {
+    pub fn flags(&self, k: &PKey) -> Option<u8> {
         self.find(k).map(|i| self.entries[i].2)
     }
     /// Index of a property (for in-place access after one lookup).
@@ -2819,7 +2819,7 @@ impl Vm {
                         self.stack.push(v);
                         continue;
                     }
-                                        let name = PKey::S(kk);
+                    let name = PKey::S(kk);
                     let g = self.global;
                     // Fast path: own data property of the (ordinary) global object.
                     let gp = &self.heap.get(g).props;
@@ -2882,7 +2882,7 @@ impl Vm {
                         *cur = v;
                         continue;
                     }
-                                        let name = PKey::S(kk);
+                    let name = PKey::S(kk);
                     // Fast path: writable own data property of the global object.
                     let gref = self.global;
                     if let Some(i) = self.heap.get(gref).props.find_index(&name) {

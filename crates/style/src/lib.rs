@@ -18,6 +18,7 @@ use aeris_dom::{Document, NodeData, NodeId, Ns};
 pub use matching::matches;
 use matching::{attr, matches_element, parent_el};
 use std::collections::HashMap;
+use std::rc::Rc;
 use values::*;
 
 #[derive(Debug, Clone, Copy)]
@@ -431,6 +432,8 @@ pub struct ComputedStyle {
     pub row_gap: Option<Lpa>,
     pub column_gap: Option<Lpa>,
     pub break_word: bool,
+    /// Custom properties (`--name`), inherited; values are token lists with var() resolved.
+    pub custom: Rc<HashMap<String, Vec<aeris_css::ComponentValue>>>,
 }
 
 impl ComputedStyle {
@@ -515,6 +518,7 @@ impl ComputedStyle {
             row_gap: None,
             column_gap: None,
             break_word: false,
+            custom: Rc::new(HashMap::new()),
         }
     }
 
@@ -545,6 +549,7 @@ impl ComputedStyle {
             caption_bottom: p.caption_bottom,
             empty_cells_hide: p.empty_cells_hide,
             break_word: p.break_word,
+            custom: p.custom.clone(),
             border_width: [0.0; 4],
             outline_width: 0.0,
             ..Self::initial()
@@ -851,8 +856,18 @@ pub fn compute_with(doc: &Document, ctx: Context, loader: &dyn StyleLoader) -> S
         let parent = parent_el(doc, el).and_then(|p| map.get(&p)).cloned();
         let has_parent = parent.is_some();
         let parent = parent.unwrap_or_else(ComputedStyle::initial);
-        let won = cascade(&mut entries, &mut unsupported, &rules, loader, parent.rtl);
+        let mut custom = parent.custom.clone();
+        let won = cascade(
+            &mut entries,
+            &mut unsupported,
+            &rules,
+            loader,
+            parent.rtl,
+            &parent.custom,
+            &mut custom,
+        );
         let mut s = ComputedStyle::inherit_from(&parent);
+        s.custom = custom;
         apply_all(&mut s, &parent, &won, ctx, root_font, loader);
         fixup(&mut s, has_parent, doc, el, &parent);
         if doc.name(el) == Some("html") && !has_parent {
@@ -867,8 +882,18 @@ pub fn compute_with(doc: &Document, ctx: Context, loader: &dyn StyleLoader) -> S
             if es.is_empty() && !(p == PseudoElement::Marker && s.display == Display::ListItem) {
                 continue;
             }
-            let won = cascade(&mut es, &mut unsupported, &rules, loader, s.rtl);
+            let mut custom = s.custom.clone();
+            let won = cascade(
+                &mut es,
+                &mut unsupported,
+                &rules,
+                loader,
+                s.rtl,
+                &s.custom,
+                &mut custom,
+            );
             let mut ps = ComputedStyle::inherit_from(&s);
+            ps.custom = custom;
             apply_all(&mut ps, &s, &won, ctx, root_font, loader);
             if matches!(p, PseudoElement::Before | PseudoElement::After) {
                 if ps.content.is_none() || ps.display == Display::None {
@@ -899,8 +924,12 @@ fn cascade(
     rules: &[FlatRule],
     loader: &dyn StyleLoader,
     parent_rtl: bool,
+    parent_custom: &Rc<HashMap<String, Vec<aeris_css::ComponentValue>>>,
+    custom_out: &mut Rc<HashMap<String, Vec<aeris_css::ComponentValue>>>,
 ) -> HashMap<String, Sv> {
     entries.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    // Custom properties (CSS Variables 1): cascade raw values, then resolve var() references.
+    *custom_out = values::cascade_custom(entries, parent_custom);
     let mut won: HashMap<String, Sv> = HashMap::new();
     // Cascade order of each winning declaration, so logical and physical properties
     // sharing a box side resolve by whichever was declared later.
@@ -909,6 +938,22 @@ fn cascade(
     let mut counter = 0usize;
     for (key, d) in entries.iter() {
         let entries_order = key.2;
+        if d.name.starts_with("--") {
+            continue;
+        }
+        // var() substitution; invalid at computed-value time behaves as `unset`.
+        let substituted;
+        let d: &Declaration = if values::has_var(&d.value) {
+            substituted = Declaration {
+                name: d.name.clone(),
+                value: values::substitute_vars(&d.value, custom_out)
+                    .unwrap_or_else(|| vec![aeris_css::ComponentValue::Ident("unset".into())]),
+                important: d.important,
+            };
+            &substituted
+        } else {
+            d
+        };
         match expand(d) {
             Err(u) => {
                 if !unsupported.contains(&u) {

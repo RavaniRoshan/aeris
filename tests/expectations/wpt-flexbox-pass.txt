@@ -1,4 +1,4 @@
-# PASS 583, FAIL 445, ERROR 1, CRASH 0
+# PASS 590, FAIL 438, ERROR 1, CRASH 0
 PASS css/css-flexbox/abspos/abspos-autopos-htb-ltr.html
 PASS css/css-flexbox/abspos/abspos-autopos-vlr-ltr.html
 PASS css/css-flexbox/abspos/abspos-autopos-vrl-ltr.html
@@ -21,6 +21,7 @@ PASS css/css-flexbox/abspos/position-absolute-008.html
 PASS css/css-flexbox/abspos/position-absolute-009.html
 PASS css/css-flexbox/abspos/position-absolute-010.html
 PASS css/css-flexbox/abspos/position-absolute-011.html
+PASS css/css-flexbox/align-content-006.htm
 PASS css/css-flexbox/align-content-wrap-004.html
 PASS css/css-flexbox/align-content_center.html
 PASS css/css-flexbox/align-content_flex-end.html
@@ -28,6 +29,7 @@ PASS css/css-flexbox/align-content_flex-start.html
 PASS css/css-flexbox/align-content_space-around.html
 PASS css/css-flexbox/align-content_space-between.html
 PASS css/css-flexbox/align-content_stretch.html
+PASS css/css-flexbox/align-items-005.htm
 PASS css/css-flexbox/align-items-007.html
 PASS css/css-flexbox/align-items-008.html
 PASS css/css-flexbox/align-items-baseline-overflow-non-visible.html
@@ -69,6 +71,7 @@ PASS css/css-flexbox/column-flex-child-with-max-width.html
 PASS css/css-flexbox/css-box-justify-content.html
 PASS css/css-flexbox/css-flexbox-height-animation-stretch.html
 PASS css/css-flexbox/css-flexbox-img-expand-evenly.html
+PASS css/css-flexbox/display-flex-001.htm
 PASS css/css-flexbox/dynamic-change-simplified-layout-002.html
 PASS css/css-flexbox/empty-flex-box-and-margin-collapsing.html
 PASS css/css-flexbox/fieldset-as-item-overflow.html
@@ -76,6 +79,10 @@ PASS css/css-flexbox/fit-content-item-001.html
 PASS css/css-flexbox/fit-content-item-002.html
 PASS css/css-flexbox/fit-content-item-003.html
 PASS css/css-flexbox/fit-content-item-004.html
+PASS css/css-flexbox/flex-001.htm
+PASS css/css-flexbox/flex-002.htm
+PASS css/css-flexbox/flex-003.htm
+PASS css/css-flexbox/flex-004.htm
 PASS css/css-flexbox/flex-abspos-inset-cross-size-001.html
 PASS css/css-flexbox/flex-align-content-center.html
 PASS css/css-flexbox/flex-align-content-end.html

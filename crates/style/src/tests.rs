@@ -238,3 +238,30 @@ fn computed_values_serialize() {
         assert!(div.serialize(p).is_some(), "{p}");
     }
 }
+
+#[test]
+fn custom_properties_and_var() {
+    let d = doc(
+        "<style>:root{--c: #00ff00; --m: 3px 5px; --a: var(--b); --b: var(--a)}\
+         div{color: var(--c); margin: var(--m); padding-left: var(--nope, 7px)}\
+         p{--c: blue; color: var(--c)} i{color: var(--a, red)} b{color: var(--nope)}\
+         em{--x: var(--c) ; border-left: 2px solid var(--x)}</style>\
+         <div><p>a</p><i>b</i><b>c</b><em>d</em></div>",
+    );
+    let s = compute(&d, ctx());
+    let div = s.get(find(&d, "div", 0)).unwrap();
+    assert_eq!(div.color, Rgba(0, 255, 0, 255));
+    assert_eq!(
+        div.margin,
+        [Lpa::Px(3.0), Lpa::Px(5.0), Lpa::Px(3.0), Lpa::Px(5.0)]
+    );
+    assert_eq!(div.padding[3], Lpa::Px(7.0));
+    assert_eq!(s.get(find(&d, "p", 0)).unwrap().color, Rgba(0, 0, 255, 255));
+    // Cyclic --a/--b are invalid: the fallback applies.
+    assert_eq!(s.get(find(&d, "i", 0)).unwrap().color, Rgba(255, 0, 0, 255));
+    // Missing without fallback: invalid at computed-value time = unset (inherits green).
+    assert_eq!(s.get(find(&d, "b", 0)).unwrap().color, Rgba(0, 255, 0, 255));
+    let em = s.get(find(&d, "em", 0)).unwrap();
+    assert_eq!(em.border_width[3], 2.0);
+    assert_eq!(em.border_color[3], Rgba(0, 255, 0, 255));
+}
