@@ -32,7 +32,7 @@ Status values: DONE (evidence in logs), IN-PROGRESS, TODO, BLOCKED(reason). "Lau
 | G-M7 | Desktop UI: tabs, address bar with origin display, history | M7 | IN-PROGRESS: Linux X11 tabs/address bar/history done; link navigation, selection/clipboard, downloads, Windows/macOS shells TODO |
 | G-M9 | Resource governor: sampling, pressure, lifecycle policy, diagnostics | M9 | IN-PROGRESS: Linux sampling, pressure with hysteresis, deterministic policy, hibernate/trim/restore, aeris:memory, journal done; benchmarks, OS pressure events, Windows/macOS TODO |
 | G-M8, G-M10, G-M11 | Desktop alpha ... beta | | TODO |
-| G-M14 | Launch: GitHub repository, marketing landing page in the repo deployed with GitHub Pages (owner request 2026-12-09; only after the product is ready) | post-M12 | IN-PROGRESS: CI, release and Pages workflows, landing and download pages; Linux x86_64 developer preview only (Windows/macOS blocked by G-M4d, signing by G-M12) |
+| G-M14 | Launch: GitHub repository, marketing landing page in the repo deployed with GitHub Pages (owner request 2026-12-09; only after the product is ready) | post-M12 | DONE for the Linux developer preview: public repo, CI, tagged release v0.0.1, Pages site with download page (see implementation-status "Launch evidence"). Windows/macOS downloads BLOCKED (G-M4d), signed releases BLOCKED (G-M12), license undecided (owner) |
 | G-EMBED | Embeddable engine API (Rust) with example | deliverable | DONE (Linux; pre-1.0 API, docs/embedding.md) |
 | G-M12a | Linux release packaging: tarball, SBOM, notices, install/uninstall, checksums | M12 | DONE (Linux x86_64 tarball; unsigned) |
 | G-M12 | Stable candidate: independent audit, signed releases | M12 | BLOCKED: needs external auditors, signing certs, maintainers |

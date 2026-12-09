@@ -15,4 +15,7 @@ PASS    desktop-smoke
 PASS    desktop-http
 PASS    desktop-link
 PASS    desktop-click
-tests: 176 passed, 0 failed, 0 ignored
+PASS    desktop-hover
+PASS    desktop-fragment
+PASS    desktop-post
+tests: 182 passed, 0 failed, 0 ignored

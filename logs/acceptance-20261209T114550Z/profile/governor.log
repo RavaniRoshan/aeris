@@ -1,0 +1,2 @@
+t=266ms TrimCaches Applied tab=3 origin=null reason="Critical pressure" delta=None latency=0ms
+t=266ms Hibernate Applied tab=3 origin=null reason="Critical pressure, idle background tab" delta=Some(-2437120) latency=5ms

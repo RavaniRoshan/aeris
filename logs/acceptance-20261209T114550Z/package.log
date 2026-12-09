@@ -1,0 +1,6 @@
+aeris-0.0.1-linux-x86_64.tar.gz: OK
+Installed Aeris into /tmp/tmp.molljuDdKh/prefix (run: aeris-desktop)
+wrote 800x600 /tmp/tmp.molljuDdKh/out.png
+renderer pid=403430 seccomp=true namespaces=true
+Aeris removed from /tmp/tmp.molljuDdKh/prefix
+package: PASS (dist/aeris-0.0.1-linux-x86_64.tar.gz)

@@ -419,3 +419,10 @@ All section 8 gates. No license chosen (owner decision). No platform except Linu
 ### Font face selection: font-stretch (IPC v13)
 - `aeris_text::select_face` matches the first listed family with faces, then font-stretch, then style, then weight (CSS Fonts 4 section 5.2 subset). Because `font-stretch` is not a supported property, the requested width is always normal: the closest width at or below normal wins, then wider ones. Before this, faces of the same family with equal weight were chosen in enumeration order, so on machines with DejaVu Sans Condensed installed, bold text could use the condensed face. The CI runner found this (`bold_is_wider_or_equal_and_fallback_returns_one_glyph` failed there). The catalog sent to renderers carries the width class (1-9, validated at decode).
 - Evidence: `face_selection_prefers_normal_stretch_then_style_then_weight` (synthetic catalog, independent of installed fonts); WPT CSS2 and flexbox 0 regressions.
+
+### Launch evidence (2026-12-09)
+- Repository: https://github.com/RavaniRoshan/aeris (public; branch `main`). Site: https://ravaniroshan.github.io/aeris/ (landing) and `/download.html`, deployed by the Pages workflow.
+- CI run 48293167979: success (fmt, clippy, 182 tests including the sandboxed renderer on ubuntu-24.04, denylist, package install test). An earlier run (48292092843) failed on nondeterministic font face selection, fixed in a1b0122.
+- Release v0.0.1 (prerelease, unsigned), built by the Release workflow: `aeris-0.0.1-linux-x86_64.tar.gz` and its stable-name copy (9,582,553 bytes), `SHA256SUMS`, `sbom.cdx.json`. Verified from a clean temporary directory: `sha256sum -c` OK, install into a temporary prefix, `aeris-js` prints 42, `aeris-headless render` writes 800x600, `aeris-desktop --smoke` PASS with seccomp=true namespaces=true, and uninstall removes everything.
+- The live download page resolves the v0.0.1 asset URLs and reports "Aeris v0.0.1 (developer preview), published 2026-12-09 (9.1 MB)".
+- Local acceptance: 20/20 steps PASS (`logs/acceptance-latest.txt`).
