@@ -265,3 +265,43 @@ fn https_with_trusted_and_untrusted_roots() {
         r => panic!("{r:?}"),
     }
 }
+
+#[test]
+fn cookies_round_trip_over_http() {
+    use std::io::Read;
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in l.incoming().take(3) {
+            let mut s = s.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let n = s.read(&mut buf).unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let cookie = req
+                .lines()
+                .find_map(|l| l.strip_prefix("Cookie: "))
+                .unwrap_or("-")
+                .to_string();
+            let body = format!("got:{cookie}");
+            let _ = s.write_all(
+                format!("HTTP/1.1 200 OK\r\nSet-Cookie: a=1; Path=/\r\nSet-Cookie: b=2; HttpOnly\r\nContent-Length: {}\r\n\r\n{body}", body.len())
+                    .as_bytes(),
+            );
+        }
+    });
+    let jar = std::cell::RefCell::new(CookieJar::new());
+    let url = parse_url(&format!("http://127.0.0.1:{port}/x"), None).unwrap();
+    let ctx = RequestContext {
+        jar: Some(&jar),
+        credentials: true,
+        ..Default::default()
+    };
+    let p = Policy::default();
+    assert_eq!(fetch_with(&url, &p, &ctx).unwrap().body, b"got:-");
+    assert_eq!(fetch_with(&url, &p, &ctx).unwrap().body, b"got:a=1; b=2");
+    let no_creds = RequestContext {
+        credentials: false,
+        ..ctx
+    };
+    assert_eq!(fetch_with(&url, &p, &no_creds).unwrap().body, b"got:-");
+}

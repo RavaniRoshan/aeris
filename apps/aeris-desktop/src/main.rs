@@ -154,9 +154,9 @@ fn main() -> ExitCode {
                     redraw = true;
                 }
                 let fonts = &b.fonts;
-                let profile = b.profile.clone();
+                let net = b.net.clone();
                 let t = &mut b.tabs[b.active];
-                match t.input(fonts, profile, pe, page_h) {
+                match t.input(fonts, &net, pe, page_h) {
                     Ok(shown) => redraw |= shown,
                     Err(e) => {
                         eprintln!("error: {e}");
@@ -275,14 +275,14 @@ fn main() -> ExitCode {
                     // (preventDefault is not honored yet).
                     if let Some((key, code)) = ui::dom_key(*k) {
                         let fonts = &b.fonts;
-                        let profile = b.profile.clone();
+                        let net = b.net.clone();
                         let t = &mut b.tabs[b.active];
                         let ev = aeris_ipc::InputEvent::Key {
                             down: true,
                             key,
                             code,
                         };
-                        match t.input(fonts, profile, ev, page_h) {
+                        match t.input(fonts, &net, ev, page_h) {
                             Ok(shown) => redraw |= shown,
                             Err(e) => {
                                 eprintln!("error: {e}");
@@ -314,14 +314,14 @@ fn main() -> ExitCode {
                 if b.editing.is_none() && !mods.ctrl && !mods.alt {
                     if let Some((key, code)) = ui::dom_key(*k) {
                         let fonts = &b.fonts;
-                        let profile = b.profile.clone();
+                        let net = b.net.clone();
                         let t = &mut b.tabs[b.active];
                         let ev = aeris_ipc::InputEvent::Key {
                             down: false,
                             key,
                             code,
                         };
-                        match t.input(fonts, profile, ev, page_h) {
+                        match t.input(fonts, &net, ev, page_h) {
                             Ok(shown) => redraw |= shown,
                             Err(e) => {
                                 eprintln!("error: {e}");

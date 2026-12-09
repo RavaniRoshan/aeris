@@ -316,6 +316,7 @@ fn subresources_are_fetched_by_the_browser_with_policy() {
         policy: aeris_net::Policy::default(),
         document: aeris_net::parse_url(&doc_url, None).unwrap(),
         storage: None,
+        cookies: None,
     };
     let html =
         "<link rel=stylesheet href=s.css><body style='margin:0'><div id=box></div><img src=i.png>\
@@ -658,6 +659,7 @@ fn fetch_same_origin_and_cors() {
         policy: aeris_net::Policy::default(),
         document: aeris_net::parse_url(&doc_url, None).unwrap(),
         storage: None,
+        cookies: None,
     };
     let html = format!(
         "<script>\
@@ -694,6 +696,7 @@ fn local_storage_persists_per_origin() {
         let fetcher = aeris_content::NetFetcher {
             policy: aeris_net::Policy::default(),
             storage: aeris_content::OriginStorage::for_document(profile.clone(), &u),
+            cookies: None,
             document: u,
         };
         let html = format!("<script>{js}</script>");
@@ -743,4 +746,59 @@ fn local_storage_persists_per_origin() {
         .unwrap();
     assert_eq!(f.console, vec!["SecurityError"]);
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn cookies_document_cookie_and_fetch_credentials() {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in l.incoming().take(2) {
+            let mut s = s.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let n = s.read(&mut buf).unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let c = req
+                .lines()
+                .find_map(|l| l.strip_prefix("Cookie: "))
+                .unwrap_or("-")
+                .to_string();
+            let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\n\r\n{c}", c.len()).as_bytes());
+        }
+    });
+    let fonts = LocalFonts::load().unwrap();
+    let mut h = RendererHost::spawn(exe(), &[], fonts.catalog()).unwrap();
+    let doc_url = format!("http://127.0.0.1:{port}/page");
+    let doc = aeris_net::parse_url(&doc_url, None).unwrap();
+    let jar = std::rc::Rc::new(std::cell::RefCell::new(aeris_net::CookieJar::new()));
+    assert!(jar
+        .borrow_mut()
+        .set(&doc, "session=s3cret; Path=/; HttpOnly", false));
+    let fetcher = aeris_content::NetFetcher {
+        policy: aeris_net::Policy::default(),
+        document: doc.clone(),
+        storage: None,
+        cookies: Some(jar.clone()),
+    };
+    let other = port.wrapping_add(1); // nothing listens here: cross-origin fetch fails, but must carry no cookies
+    let html = format!(
+        "<script>document.cookie = 'theme=dark; Path=/'; document.cookie = 'session=stolen';\
+         console.log('js', document.cookie);\
+         fetch('/echo').then(r => r.text()).then(t => console.log('sent', t));\
+         fetch('http://127.0.0.1:{other}/x').catch(e => console.log('cross', e.name));</script>"
+    );
+    let f = h
+        .load_with(&fonts, &fetcher, DocId(30), 1, &doc_url, &html, 100, 100)
+        .unwrap();
+    let mut c = f.console.clone();
+    c.sort();
+    assert_eq!(
+        c,
+        vec![
+            "cross TypeError",
+            "js theme=dark",
+            "sent session=s3cret; theme=dark"
+        ]
+    );
 }

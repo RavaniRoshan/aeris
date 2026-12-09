@@ -28,7 +28,7 @@ Status values: DONE (evidence in logs), IN-PROGRESS, TODO, BLOCKED(reason). "Lau
 | G-M4d | Windows/macOS sandboxes, GPU/utility processes, async IPC | M4 | TODO (no Windows/macOS machine here) |
 | G-M5a | DOM bindings, events, timers, scripts in sandboxed renderer | M5 | DONE (subset) |
 | G-M5b | Input events + hit testing, layout queries, getComputedStyle, cross-heap DOM GC | M5 | IN-PROGRESS: mouse/key events, hit testing, CSSOM View geometry, getComputedStyle, focus, text input, forms (GET), link navigation done; hover (pointer motion), renderer scrolling, cross-heap GC TODO |
-| G-M6 | Network, TLS, security policy, online gate | M6 | IN-PROGRESS: HTTP/1.1+TLS client, loopback-only policy, navigation, brokered subresources (ADR 0010); cookies, cache, CORS/fetch(), CSP, iframes, site isolation TODO; online gate CLOSED |
+| G-M6 | Network, TLS, security policy, online gate | M6 | IN-PROGRESS: HTTP/1.1+TLS client, loopback-only policy, navigation, brokered subresources (ADR 0010), fetch() with CORS, cookies, localStorage done; HTTP cache, POST/request bodies, CSP, iframes, site isolation, HSTS, certificate UI TODO; online gate CLOSED |
 | G-M7 | Desktop UI: tabs, address bar with origin display, history | M7 | IN-PROGRESS: Linux X11 tabs/address bar/history done; link navigation, selection/clipboard, downloads, Windows/macOS shells TODO |
 | G-M8..M11 | Desktop alpha ... beta | | TODO |
 | G-M14 | Launch: GitHub repository, marketing landing page in the repo deployed with GitHub Pages (owner request 2026-12-09; only after the product is ready) | post-M12 | TODO |

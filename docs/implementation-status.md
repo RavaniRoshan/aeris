@@ -95,7 +95,7 @@ Parse-error reporting is not implemented, so the suites' error lists are not com
 - CSS: @font-face, @supports, @namespace, @page and other at-rules besides @media/@import; custom properties and `var()`; `min()`/`max()`/`clamp()` and other math functions besides `calc()`; calc() in non-length values (numbers, colors, angles); vertical writing modes (`writing-mode`, `text-orientation`); `aspect-ratio`; transforms; multiple backgrounds; `background-size`.
 - Layout: `::first-line` styles (reported, not applied), grid (laid out as block, reported), multi-column, `position: sticky` (laid out as relative, reported), list-style-image, SVG and other replaced content besides PNG `<img>`, bidi reordering, UAX #14 line breaking (breaks at spaces only), `flex-line-count`, flex baseline alignment across multi-line containers. Collapsed table borders use a widest-wins approximation.
 - Paint: tree-order painting equals CSS 2.2 Appendix E only for non-overlapping normal flow; underline offset/thickness approximated.
-- Not started: IndexedDB, Cache API, cookies, resource governor (M9), GPU process. Web Storage exists (see below). Browser UI (M7) is in progress (see below). Network (M6) phase 1 is loopback-only (see below).
+- Not started: IndexedDB, Cache API, resource governor (M9), GPU process. Web Storage exists (see below). Browser UI (M7) is in progress (see below). Network (M6) phase 1 is loopback-only (see below).
 
 ## Checks
 | Check | Result | Log |
@@ -254,7 +254,7 @@ All section 8 gates. No license chosen (owner decision). No platform except Linu
   - `<img>` and `background-image` (PNG/GIF decoders per ADR 0008);
   - classic `<script src>`, refused for image/audio/video/csv MIME types.
   - Rules: no `http:` subresources in `https:` documents (mixed content); no `file:` subresources from non-file documents. Failed script loads are reported as console errors.
-- Not implemented (release blockers for the online gate): cookies, HTTP cache, HTTP/2, XMLHttpRequest, CORS preflight (only simple GET/HEAD requests exist), CSP, Referrer-Policy, HSTS, certificate error UI, download handling, encoding sniffing, `<iframe>` documents, process-per-site assignment, permissions.
+- Not implemented (release blockers for the online gate): HTTP cache, HTTP/2, XMLHttpRequest, CORS preflight (only simple GET/HEAD requests exist), CSP, Referrer-Policy, HSTS, certificate error UI, download handling, encoding sniffing, `<iframe>` documents, process-per-site assignment, permissions.
 - Tests:
   - `aeris-net` unit tests against in-process loopback HTTP and HTTPS servers, using a test CA in `crates/net/src/testdata` that is trusted only via `extra_roots`. HTTPS without the CA fails with a certificate error.
   - Content integration test `subresources_are_fetched_by_the_browser_with_policy`: a real sandboxed renderer, with the stylesheet, script and image fetched over loopback, and an Internet script blocked.
@@ -312,4 +312,17 @@ All section 8 gates. No license chosen (owner decision). No platform except Linu
 - sessionStorage lives with the page in the renderer and does not survive navigation (deviation).
 - Privacy: storage stays local in the profile; it is never logged.
 - Tests: `aeris-storage` unit test (escaping, origin separation, quota); content `local_storage_persists_per_origin` (real renderer across loads; other origin isolated; clear; SecurityError without storage).
+
+### Cookies (2026-12-09)
+- `aeris_net::cookies` (RFC 6265bis subset):
+  - `Set-Cookie` parsing with Expires (lenient date parser), Max-Age, Domain, Path, Secure, HttpOnly and SameSite (Strict/Lax/None; default Lax; None requires Secure); `__Secure-`/`__Host-` prefixes.
+  - Matching by host/domain, path and Secure (loopback hosts count as potentially trustworthy); ordering by path length, then creation.
+  - Limits: 4096 bytes per name+value, 50 per host, 3000 total, oldest evicted.
+- Deviations: there is no Public Suffix List offline. `Domain` must domain-match and must not be a single label (except `localhost`); IP hosts get host-only cookies. "Same site" is approximated as same scheme and host, which is stricter than registrable-domain matching.
+- Requests: `fetch_with(url, policy, RequestContext { jar, initiator, navigation, credentials })` attaches `Cookie` per hop according to SameSite against the initiating document (cross-site subresources get only SameSite=None cookies; cross-site navigations get Lax and None) and stores every `Set-Cookie`, including on redirects.
+  - Navigations carry the initiating document for links, forms and location; typed navigations have none.
+  - Subresources send credentials; `fetch()` sends them only to the same origin (credentials "same-origin"). `Set-Cookie` is never exposed to scripts.
+- `document.cookie` getter and setter are brokered over IPC (`CookieGet`/`CookieSet`, protocol v8). The browser uses the document it loaded. Scripts cannot see, set or overwrite HttpOnly cookies.
+- Persistence: non-session cookies are saved to `<profile>/cookies` (atomic replace) after each load and each input event. Session cookies last for the browser process lifetime.
+- Tests: cookie unit tests (attributes, SameSite contexts, domain rules, prefixes, expiry, persistence, date parsing); net `cookies_round_trip_over_http`; content `cookies_document_cookie_and_fetch_credentials` (HttpOnly hidden from script but sent with same-origin fetch; script overwrite of an HttpOnly cookie refused).
 

@@ -180,6 +180,28 @@ impl BrokerScripts {
 }
 
 impl aeris_webapi::PageLoader for BrokerScripts {
+    fn document_cookie(&mut self) -> String {
+        let req = self.req();
+        send(&self.0.chan, &ToBrowser::CookieGet { req });
+        match recv(&self.0.chan) {
+            ToRenderer::CookieValue { req: r, value } if r == req => value,
+            m => panic!("renderer: unexpected reply to CookieGet: {m:?}"),
+        }
+    }
+    fn set_document_cookie(&mut self, value: &str) {
+        let req = self.req();
+        send(
+            &self.0.chan,
+            &ToBrowser::CookieSet {
+                req,
+                value: value.chars().take(8192).collect(),
+            },
+        );
+        match recv(&self.0.chan) {
+            ToRenderer::CookieValue { req: r, .. } if r == req => {}
+            m => panic!("renderer: unexpected reply to CookieSet: {m:?}"),
+        }
+    }
     fn local_storage(&mut self) -> Option<Vec<(String, String)>> {
         let req = self.req();
         send(&self.0.chan, &ToBrowser::StorageLoad { req });
@@ -1072,6 +1094,13 @@ pub trait ResourceFetcher {
     fn storage_load(&self) -> Option<Vec<(String, String)>> {
         None
     }
+    /// `document.cookie` for the document (non-HttpOnly cookies).
+    fn cookie_get(&self) -> String {
+        String::new()
+    }
+    fn cookie_set(&self, value: &str) {
+        let _ = value;
+    }
     fn storage_set(&self, key: &str, value: Option<&str>) -> bool {
         let _ = (key, value);
         false
@@ -1381,6 +1410,17 @@ impl RendererHost {
                     let face = char::from_u32(ch).and_then(|c| fonts.fallback(c));
                     self.send(&ToRenderer::FallbackReply { ch, face })?;
                 }
+                ToBrowser::CookieGet { req } => {
+                    let value = fetcher.cookie_get();
+                    self.send(&ToRenderer::CookieValue { req, value })?;
+                }
+                ToBrowser::CookieSet { req, value } => {
+                    fetcher.cookie_set(&value);
+                    self.send(&ToRenderer::CookieValue {
+                        req,
+                        value: String::new(),
+                    })?;
+                }
                 ToBrowser::StorageLoad { req } => {
                     let items = fetcher.storage_load();
                     self.send(&ToRenderer::StorageItems { req, items })?;
@@ -1489,6 +1529,19 @@ pub struct NetFetcher {
     pub document: aeris_net::Url,
     /// localStorage of the document's origin (None: unavailable).
     pub storage: Option<OriginStorage>,
+    /// Cookie jar shared by the browser (None: cookies disabled).
+    pub cookies: Option<Rc<RefCell<aeris_net::CookieJar>>>,
+}
+
+impl NetFetcher {
+    fn ctx(&self, credentials: bool) -> aeris_net::RequestContext<'_> {
+        aeris_net::RequestContext {
+            jar: self.cookies.as_deref(),
+            initiator: Some(&self.document),
+            navigation: false,
+            credentials,
+        }
+    }
 }
 
 /// CORS-safelisted response header names (Fetch Standard).
@@ -1503,6 +1556,20 @@ const SAFELISTED: &[&str] = &[
 ];
 
 impl ResourceFetcher for NetFetcher {
+    fn cookie_get(&self) -> String {
+        match (&self.cookies, self.document.scheme()) {
+            (Some(j), "http" | "https") => {
+                j.borrow_mut()
+                    .get(&self.document, aeris_net::cookies::Context::SameSite, true)
+            }
+            _ => String::new(),
+        }
+    }
+    fn cookie_set(&self, value: &str) {
+        if let (Some(j), "http" | "https") = (&self.cookies, self.document.scheme()) {
+            j.borrow_mut().set(&self.document, value, true);
+        }
+    }
     fn storage_load(&self) -> Option<Vec<(String, String)>> {
         let s = self.storage.as_ref()?;
         Some(s.with(|a| a.items.clone()))
@@ -1530,7 +1597,10 @@ impl ResourceFetcher for NetFetcher {
         if self.document.scheme() == "https" && u.scheme() == "http" {
             return Err("blocked: mixed content".into());
         }
-        let r = aeris_net::fetch(&u, &self.policy).map_err(|e| e.to_string())?;
+        // credentials "same-origin": cookies only for same-origin requests.
+        let same_origin = u.origin() == self.document.origin();
+        let r = aeris_net::fetch_with(&u, &self.policy, &self.ctx(same_origin))
+            .map_err(|e| e.to_string())?;
         let doc_origin = self.document.origin();
         let same = r.url.scheme() == "data" || r.url.origin() == doc_origin;
         let mut headers: Vec<(String, String)> = r
@@ -1580,7 +1650,9 @@ impl ResourceFetcher for NetFetcher {
         if u.scheme() == "file" && self.document.scheme() != "file" {
             return Err("blocked: file: subresource in a non-file document".into());
         }
-        let r = aeris_net::fetch(&u, &self.policy).map_err(|e| e.to_string())?;
+        // Subresources (no-cors, credentials "include"): SameSite rules apply.
+        let r =
+            aeris_net::fetch_with(&u, &self.policy, &self.ctx(true)).map_err(|e| e.to_string())?;
         if !r.ok() {
             return Err(format!("HTTP status {}", r.status));
         }

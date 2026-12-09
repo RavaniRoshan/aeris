@@ -117,6 +117,10 @@ impl Profile {
         Some(base.join("aeris/profile"))
     }
 
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     fn path(&self, origin: &str) -> PathBuf {
         let hex: String = origin.bytes().map(|b| format!("{b:02x}")).collect();
         self.dir.join("local-storage").join(hex)

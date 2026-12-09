@@ -1946,6 +1946,7 @@ fn install(
     forms::install_forms(vm, element, document);
     fetch::install_fetch(vm);
     storage::install_storage(vm);
+    storage::install_cookie(vm, document);
     interface(vm, "EventTarget", et, illegal_ctor);
     let nc = interface(vm, "Node", node, illegal_ctor);
     for (n, v) in [
@@ -2117,6 +2118,14 @@ pub trait PageLoader {
         Err("unavailable".into())
     }
     fn local_storage_clear(&mut self) {}
+    /// `document.cookie` getter (non-HttpOnly cookies for the document URL).
+    fn document_cookie(&mut self) -> String {
+        String::new()
+    }
+    /// `document.cookie` setter.
+    fn set_document_cookie(&mut self, value: &str) {
+        let _ = value;
+    }
 }
 
 /// No network: external scripts are reported unsupported and `fetch()` rejects.

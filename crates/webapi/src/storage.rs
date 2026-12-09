@@ -62,6 +62,24 @@ fn str_of(vm: &mut Vm, v: &Value) -> Result<String, Abrupt> {
     Ok(rust_string(&s))
 }
 
+/// `document.cookie` (HTML 3.1.x): brokered to the browser's cookie jar.
+pub(crate) fn install_cookie(vm: &mut Vm, document: ObjRef) {
+    accessor(
+        vm,
+        document,
+        "cookie",
+        |vm, _, _| with_host(vm, |_, h| Ok(js(&h.loader.document_cookie()))),
+        |vm, _, a| {
+            let v = vm.to_string(&arg(a, 0))?;
+            let v = rust_string(&v);
+            with_host(vm, |_, h| {
+                h.loader.set_document_cookie(&v);
+                Ok(Value::Undefined)
+            })
+        },
+    );
+}
+
 pub(crate) fn install_storage(vm: &mut Vm) {
     let op = vm.intr.object_proto;
     let proto = vm.alloc(Some(op), Kind::Ordinary);

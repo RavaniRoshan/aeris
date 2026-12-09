@@ -23,6 +23,21 @@ use std::time::{Duration, Instant};
 
 pub use url::Url;
 
+pub mod cookies;
+pub use cookies::CookieJar;
+
+/// Request context: cookie jar, initiator (for SameSite) and request type.
+#[derive(Clone, Copy, Default)]
+pub struct RequestContext<'a> {
+    pub jar: Option<&'a std::cell::RefCell<CookieJar>>,
+    /// The document that initiated the request (None: user-initiated navigation).
+    pub initiator: Option<&'a Url>,
+    /// Top-level navigation (Lax cookies are sent cross-site).
+    pub navigation: bool,
+    /// Include cookies (fetch() credentials "same-origin" sets this only for same-origin).
+    pub credentials: bool,
+}
+
 /// Which hosts may be contacted.
 #[derive(Debug, Clone, PartialEq)]
 pub enum HostPolicy {
@@ -138,14 +153,47 @@ pub fn parse_url(s: &str, base: Option<&Url>) -> Result<Url, NetError> {
     .map_err(|e| NetError::InvalidUrl(e.to_string()))
 }
 
-/// Fetch a URL with GET, following redirects.
+/// Fetch a URL with GET, following redirects (no cookies).
 pub fn fetch(url: &Url, policy: &Policy) -> Result<Response, NetError> {
+    fetch_with(url, policy, &RequestContext::default())
+}
+
+/// Fetch with a request context: cookies are attached per hop (SameSite against the
+/// initiator) and `Set-Cookie` headers of every response (including redirects) are stored.
+pub fn fetch_with(url: &Url, policy: &Policy, ctx: &RequestContext) -> Result<Response, NetError> {
     let deadline = Instant::now() + policy.timeout;
     let mut url = url.clone();
     let mut redirected = false;
     for _ in 0..=policy.max_redirects {
         let r = match url.scheme() {
-            "http" | "https" => http_get(&url, policy, deadline)?,
+            "http" | "https" => {
+                let cookie = match (ctx.jar, ctx.credentials) {
+                    (Some(j), true) => {
+                        let c = match ctx.initiator {
+                            None => cookies::Context::SameSite,
+                            Some(i) if cookies::same_site(i, &url) => cookies::Context::SameSite,
+                            Some(_) if ctx.navigation => cookies::Context::CrossSiteNavigation,
+                            Some(_) => cookies::Context::CrossSite,
+                        };
+                        Some(j.borrow_mut().get(&url, c, false))
+                    }
+                    _ => None,
+                };
+                let r = http_get(
+                    &url,
+                    policy,
+                    deadline,
+                    cookie.filter(|c| !c.is_empty()).as_deref(),
+                )?;
+                if let (Some(j), true) = (ctx.jar, ctx.credentials) {
+                    for (k, v) in &r.headers {
+                        if k == "set-cookie" {
+                            j.borrow_mut().set(&url, v, false);
+                        }
+                    }
+                }
+                r
+            }
             "data" => return data_url(&url),
             "file" => return file_url(&url, policy),
             s => return Err(NetError::UnsupportedScheme(s.to_string())),
@@ -252,7 +300,12 @@ fn tls_config(policy: &Policy) -> Result<Arc<rustls::ClientConfig>, NetError> {
     Ok(Arc::new(cfg))
 }
 
-fn http_get(url: &Url, policy: &Policy, deadline: Instant) -> Result<Response, NetError> {
+fn http_get(
+    url: &Url,
+    policy: &Policy,
+    deadline: Instant,
+    cookie: Option<&str>,
+) -> Result<Response, NetError> {
     let addr = resolve_checked(url, policy)?;
     let tcp = TcpStream::connect_timeout(&addr, remaining(deadline)?)
         .map_err(|e| NetError::Connect(e.to_string()))?;
@@ -285,8 +338,13 @@ fn http_get(url: &Url, policy: &Policy, deadline: Instant) -> Result<Response, N
     };
     let req = format!(
         "GET {target} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Aeris/{} (offline prototype)\r\n\
-         Accept: text/html,*/*;q=0.8\r\nAccept-Encoding: gzip, deflate\r\nConnection: close\r\n\r\n",
-        env!("CARGO_PKG_VERSION")
+                  Accept: text/html,*/*;q=0.8\r\nAccept-Encoding: gzip, deflate\r\nConnection: close\r\n{}\r\n",
+        env!("CARGO_PKG_VERSION"),
+        match cookie {
+            // Cookie values cannot contain CR/LF (rejected when stored).
+            Some(c) => format!("Cookie: {c}\r\n"),
+            None => String::new(),
+        }
     );
     conn.write_all(req.as_bytes()).map_err(|e| match e.kind() {
         std::io::ErrorKind::InvalidData => NetError::Tls(e.to_string()),

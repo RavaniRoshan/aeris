@@ -74,6 +74,62 @@ pub struct Tab {
     pub status: String,
     /// Navigation requested by the page in the last frame (untrusted, not yet validated).
     pending: Option<String>,
+    /// The document that initiated the next navigation (SameSite context).
+    initiator: Option<aeris_net::Url>,
+}
+
+/// Profile-backed state shared by all tabs: localStorage and the cookie jar.
+#[derive(Clone)]
+pub struct Net {
+    pub profile: Option<Rc<aeris_storage::Profile>>,
+    pub cookies: Rc<std::cell::RefCell<aeris_net::CookieJar>>,
+}
+
+impl Net {
+    pub fn open() -> Net {
+        let profile = aeris_storage::Profile::default_dir().and_then(|d| match aeris_storage::Profile::open(&d) {
+            Ok(p) => Some(Rc::new(p)),
+            Err(e) => {
+                eprintln!("warning: profile unavailable ({e:?}); storage and persistent cookies disabled");
+                None
+            }
+        });
+        let jar = profile
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p.dir().join("cookies")).ok())
+            .map(|s| aeris_net::CookieJar::deserialize(&s))
+            .unwrap_or_default();
+        Net {
+            profile,
+            cookies: Rc::new(std::cell::RefCell::new(jar)),
+        }
+    }
+    /// Persist non-session cookies (atomic replace).
+    pub fn save_cookies(&self) {
+        if let Some(p) = &self.profile {
+            let data = self.cookies.borrow_mut().serialize();
+            let path = p.dir().join("cookies");
+            let tmp = path.with_extension("tmp");
+            if std::fs::write(&tmp, data).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
+    }
+    fn fetcher(
+        &self,
+        policy: &aeris_net::Policy,
+        doc: &aeris_net::Url,
+    ) -> aeris_content::NetFetcher {
+        aeris_content::NetFetcher {
+            policy: policy.clone(),
+            storage: self
+                .profile
+                .clone()
+                .and_then(|p| aeris_content::OriginStorage::for_document(p, doc)),
+            cookies: Some(self.cookies.clone()),
+            document: doc.clone(),
+        }
+    }
 }
 
 pub fn policy_for(url: &aeris_net::Url) -> aeris_net::Policy {
@@ -90,12 +146,21 @@ pub fn policy_for(url: &aeris_net::Url) -> aeris_net::Policy {
     policy
 }
 
-/// Fetch the top-level document: (final URL, HTML text).
+/// Fetch the top-level document: (final URL, HTML text). `initiator`: the document that
+/// navigated (links, forms, location), None for user-typed navigation.
 pub fn fetch_document(
     url: &aeris_net::Url,
     policy: &aeris_net::Policy,
+    net: &Net,
+    initiator: Option<&aeris_net::Url>,
 ) -> Result<(aeris_net::Url, String), String> {
-    let r = aeris_net::fetch(url, policy).map_err(|e| e.to_string())?;
+    let ctx = aeris_net::RequestContext {
+        jar: Some(&net.cookies),
+        initiator,
+        navigation: true,
+        credentials: true,
+    };
+    let r = aeris_net::fetch_with(url, policy, &ctx).map_err(|e| e.to_string())?;
     if !r.ok() {
         return Err(format!(
             "The server answered with HTTP status {}.",
@@ -129,6 +194,7 @@ impl Tab {
             policy: aeris_net::Policy::default(),
             status: String::new(),
             pending: None,
+            initiator: None,
         }
     }
 
@@ -173,7 +239,7 @@ impl Tab {
     pub fn load(
         &mut self,
         fonts: &aeris_text::SystemFonts,
-        profile: Option<Rc<aeris_storage::Profile>>,
+        net: &Net,
         w: u32,
         h: u32,
     ) -> Result<(), String> {
@@ -212,7 +278,10 @@ impl Tab {
         self.epoch += 1;
         self.policy = policy_for(&url);
         // Navigation: the browser process fetches the document (renderers have no network).
-        let (final_url, html) = match fetch_document(&url, &self.policy) {
+        let initiator = self.initiator.take();
+        let r = fetch_document(&url, &self.policy, net, initiator.as_ref());
+        net.save_cookies();
+        let (final_url, html) = match r {
             Ok(x) => x,
             Err(m) => {
                 // The URL is user input, not page content: safe to report locally.
@@ -224,12 +293,7 @@ impl Tab {
             }
         };
         self.doc_url = Some(final_url.clone());
-        let fetcher = aeris_content::NetFetcher {
-            policy: self.policy.clone(),
-            document: final_url.clone(),
-            storage: profile
-                .and_then(|p| aeris_content::OriginStorage::for_document(p, &final_url)),
-        };
+        let fetcher = net.fetcher(&self.policy, &final_url);
         let host = self.host.as_mut().unwrap();
         let r = host.load_with(
             &fonts.source,
@@ -241,7 +305,9 @@ impl Tab {
             w,
             h,
         );
-        self.accept(fonts, r, w, h)
+        let res = self.accept(fonts, r, w, h);
+        net.save_cookies();
+        res
     }
 
     fn accept(
@@ -305,7 +371,10 @@ impl Tab {
             Ok(u) if u.scheme() == "file" && from.as_deref() != Some("file") => {
                 Err("A web page cannot open local files.".into())
             }
-            Ok(u) => Ok(u),
+            Ok(u) => {
+                self.initiator = self.doc_url.clone();
+                Ok(u)
+            }
             Err(e) => Err(e.to_string()),
         })
     }
@@ -314,7 +383,7 @@ impl Tab {
     pub fn input(
         &mut self,
         fonts: &aeris_text::SystemFonts,
-        profile: Option<Rc<aeris_storage::Profile>>,
+        net: &Net,
         ev: aeris_ipc::InputEvent,
         h: u32,
     ) -> Result<bool, String> {
@@ -324,16 +393,13 @@ impl Tab {
         let Some(doc) = self.doc_url.clone() else {
             return Ok(false);
         };
-        let fetcher = aeris_content::NetFetcher {
-            policy: self.policy.clone(),
-            storage: profile.and_then(|p| aeris_content::OriginStorage::for_document(p, &doc)),
-            document: doc,
-        };
+        let fetcher = net.fetcher(&self.policy, &doc);
         let w = self.width;
         let host = self.host.as_mut().unwrap();
         let r = host.input_with(&fonts.source, &fetcher, DocId(1), self.epoch, w, ev);
         let title = self.title.clone();
         self.accept(fonts, r, w, h)?;
+        net.save_cookies();
         if self.title.is_empty() {
             self.title = title;
         }
@@ -355,8 +421,8 @@ pub enum ChromeHit {
 
 pub struct Browser {
     pub fonts: aeris_text::SystemFonts,
-    /// Persistent profile (localStorage); None if it could not be opened.
-    pub profile: Option<Rc<aeris_storage::Profile>>,
+    /// Profile storage and cookies.
+    pub net: Net,
     pub tabs: Vec<Tab>,
     pub active: usize,
     /// Address bar text being edited, and whether the next keystroke replaces it.
@@ -368,19 +434,9 @@ pub struct Browser {
 
 impl Browser {
     pub fn new(fonts: aeris_text::SystemFonts, ww: u32, wh: u32) -> Browser {
-        let profile =
-            aeris_storage::Profile::default_dir().and_then(|d| match aeris_storage::Profile::open(
-                &d,
-            ) {
-                Ok(p) => Some(Rc::new(p)),
-                Err(e) => {
-                    eprintln!("warning: profile unavailable ({e:?}); localStorage disabled");
-                    None
-                }
-            });
         Browser {
             fonts,
-            profile,
+            net: Net::open(),
             tabs: vec![Tab::new()],
             active: 0,
             editing: None,
@@ -401,7 +457,7 @@ impl Browser {
     pub fn load_active(&mut self) -> Result<(), String> {
         let (w, h) = (self.ww, self.page_h());
         let fonts = &self.fonts;
-        let r = self.tabs[self.active].load(fonts, self.profile.clone(), w, h);
+        let r = self.tabs[self.active].load(fonts, &self.net, w, h);
         self.invalidate_chrome();
         r?;
         self.follow_pending()
@@ -417,7 +473,7 @@ impl Browser {
                 None => return Ok(()),
                 Some(Ok(u)) => {
                     t.navigate(u);
-                    t.load(&self.fonts, self.profile.clone(), w, h)?;
+                    t.load(&self.fonts, &self.net, w, h)?;
                 }
                 Some(Err(m)) => {
                     eprintln!("navigation refused: {m}");

@@ -9,7 +9,7 @@ use aeris_layout::{DisplayList, Glyph, Item, Rgba};
 use aeris_text::{FaceInfo, FontCatalog};
 use std::io::{Read, Write};
 
-pub const PROTOCOL_VERSION: u32 = 7;
+pub const PROTOCOL_VERSION: u32 = 8;
 pub const MAX_MESSAGE: usize = 64 << 20;
 pub const MAX_ITEMS: usize = 2_000_000;
 pub const MAX_GLYPHS: usize = 8_000_000;
@@ -51,6 +51,11 @@ pub enum ToRenderer {
         /// Document URL (base for subresources); `about:blank` for none.
         url: String,
         html: String,
+    },
+    /// Reply to `CookieGet`/`CookieSet`: the document's `document.cookie` string.
+    CookieValue {
+        req: u32,
+        value: String,
     },
     /// Reply to `StorageLoad`: the document origin's localStorage, or None (unavailable).
     StorageItems {
@@ -171,6 +176,15 @@ pub enum ToBrowser {
     },
     NeedFallback {
         ch: u32,
+    },
+    /// `document.cookie` getter for the current document (the browser decides the URL).
+    CookieGet {
+        req: u32,
+    },
+    /// `document.cookie = value` for the current document.
+    CookieSet {
+        req: u32,
+        value: String,
     },
     /// localStorage of the current document's origin (the browser decides the origin).
     StorageLoad {
@@ -569,6 +583,11 @@ impl ToRenderer {
                 e.str(url);
                 e.str(html);
             }
+            ToRenderer::CookieValue { req, value } => {
+                e.u8(14);
+                e.u32(*req);
+                e.str(value);
+            }
             ToRenderer::StorageItems { req, items } => {
                 e.u8(12);
                 e.u32(*req);
@@ -688,6 +707,10 @@ impl ToRenderer {
                 height: d.u32()?,
                 url: d.str()?,
                 html: d.str()?,
+            },
+            14 => ToRenderer::CookieValue {
+                req: d.u32()?,
+                value: d.str()?,
             },
             12 => {
                 let req = d.u32()?;
@@ -855,6 +878,15 @@ impl ToBrowser {
                 e.u8(6);
                 e.bool(*file_read_allowed);
             }
+            ToBrowser::CookieGet { req } => {
+                e.u8(12);
+                e.u32(*req);
+            }
+            ToBrowser::CookieSet { req, value } => {
+                e.u8(13);
+                e.u32(*req);
+                e.str(value);
+            }
             ToBrowser::StorageLoad { req } => {
                 e.u8(9);
                 e.u32(*req);
@@ -937,6 +969,15 @@ impl ToBrowser {
                 file_read_allowed: d.bool()?,
             },
             9 => ToBrowser::StorageLoad { req: d.u32()? },
+            12 => ToBrowser::CookieGet { req: d.u32()? },
+            13 => {
+                let req = d.u32()?;
+                let value = d.str()?;
+                if value.len() > 8192 {
+                    return Err(IpcError::Malformed("cookie length"));
+                }
+                ToBrowser::CookieSet { req, value }
+            }
             10 => {
                 let req = d.u32()?;
                 let key = d.str()?;
@@ -1168,6 +1209,10 @@ mod tests {
                 items: None,
             },
             ToRenderer::StorageAck { req: 3, ok: false },
+            ToRenderer::CookieValue {
+                req: 4,
+                value: "a=1".into(),
+            },
             ToRenderer::FontData {
                 face: 2,
                 file_index: 0,
@@ -1261,6 +1306,11 @@ mod tests {
                 value: None,
             },
             ToBrowser::StorageClear { req: 4 },
+            ToBrowser::CookieGet { req: 5 },
+            ToBrowser::CookieSet {
+                req: 6,
+                value: "a=1; Path=/".into(),
+            },
         ];
         for m in to_b {
             assert_eq!(ToBrowser::decode(&m.encode()).unwrap(), m);
