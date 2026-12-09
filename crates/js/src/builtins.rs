@@ -1686,6 +1686,7 @@ fn json_ser(
         }),
         Value::Str(s) => json_quote(s, out),
         Value::Undefined | Value::Empty | Value::Sym(_) => return Ok(false),
+        Value::Big(_) => throw!(vm, TypeError, "Do not know how to serialize a BigInt"),
         Value::Obj(o) => {
             if vm.is_callable(&v) {
                 return Ok(false);
@@ -1973,6 +1974,7 @@ fn json_string(vm: &mut Vm, p: &mut JsonP) -> Result<JsStr, Abrupt> {
 
 pub fn inspect(vm: &mut Vm, v: &Value, depth: usize, top: bool, seen: &mut Vec<ObjRef>) -> String {
     match v {
+        Value::Big(b) => format!("{}n", b.to_string_radix(10)),
         Value::Sym(y) => format!(
             "Symbol({})",
             y.0.description

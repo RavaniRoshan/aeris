@@ -81,7 +81,10 @@ impl Vm {
             if let Some(n) = crate::builtins_typed::canonical_numeric(k) {
                 let i = crate::builtins_typed::valid_index(self, o, n)?;
                 let x = crate::builtins_typed::get_el(self, v, i)?;
-                return Some(PropDesc::data(Value::Num(x), DEFAULT_FLAGS));
+                return Some(PropDesc::data(
+                    crate::builtins_typed::el_to_value(v.kind, x),
+                    DEFAULT_FLAGS,
+                ));
             }
         }
         if let PKey::S(s) = k {
@@ -270,7 +273,7 @@ impl Vm {
                     return Ok(false);
                 }
                 if let Some(val) = desc.value {
-                    let num = self.to_number(&val)?;
+                    let num = crate::builtins_typed::to_el(self, v.kind, &val)?;
                     if crate::builtins_typed::valid_index(self, o, n).is_some() {
                         crate::builtins_typed::put_el(self, &v, i, num);
                     }

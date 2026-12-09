@@ -227,6 +227,10 @@ pub enum Op {
     /// Sloppy direct eval in a function: create a var binding in the function environment
     /// `depth` levels up (if absent).
     DeclareDynVar(u32, u16),
+    /// ToNumeric operand +1 (true) or -1 (false), for Number or BigInt (update expressions).
+    Inc(bool),
+    /// BigInt literal from `Code::bigs`.
+    BigConst(u32),
 }
 
 #[derive(Debug)]
@@ -235,6 +239,7 @@ pub struct Code {
     /// String constants, shared (Rc) so loading one is a reference-count bump.
     pub consts: Vec<Rc<[u16]>>,
     pub nums: Vec<f64>,
+    pub bigs: Vec<Rc<crate::bigint::BigInt>>,
     pub functions: Vec<Rc<FuncCode>>,
     pub lines: Vec<u32>,
     /// Binding name (const index) for env access instructions, for TDZ error messages.
@@ -501,6 +506,7 @@ impl Fn {
                 ops: vec![],
                 consts: vec![],
                 nums: vec![],
+                bigs: vec![],
                 functions: vec![],
                 lines: vec![],
                 env_names: HashMap::new(),
@@ -1752,6 +1758,17 @@ impl Compiler {
                 let k = self.num(*n);
                 self.emit(Op::Const(k));
             }
+            Expr::Big(b) => {
+                let bigs = &mut self.f().code.bigs;
+                let k = match bigs.iter().position(|x| **x == *b) {
+                    Some(i) => i,
+                    None => {
+                        bigs.push(Rc::new(b.clone()));
+                        bigs.len() - 1
+                    }
+                };
+                self.emit(Op::BigConst(k as u32));
+            }
             Expr::Str(s) => {
                 let k = self.konst16(s.clone());
                 self.emit(Op::Const(k));
@@ -2019,7 +2036,6 @@ impl Compiler {
             },
             Expr::Update { op, prefix, target } => {
                 let bin = if *op == "++" { Bin::Add } else { Bin::Sub };
-                let one = self.num(1.0);
                 match &**target {
                     Expr::Ident(n) => {
                         self.get_var(n)?;
@@ -2027,8 +2043,7 @@ impl Compiler {
                         if !prefix {
                             self.emit(Op::Dup);
                         }
-                        self.emit(Op::Const(one));
-                        self.emit(Op::Bin(bin));
+                        self.emit(Op::Inc(bin == Bin::Add));
                         self.set_var(n)?;
                         if !prefix {
                             self.emit(Op::Pop);
@@ -2044,8 +2059,7 @@ impl Compiler {
                             self.emit(Op::Dup);
                             self.emit(Op::Rot3);
                         }
-                        self.emit(Op::Const(one));
-                        self.emit(Op::Bin(bin));
+                        self.emit(Op::Inc(bin == Bin::Add));
                         self.emit(Op::SetProp(k));
                         if !prefix {
                             self.emit(Op::Pop);
@@ -2062,8 +2076,7 @@ impl Compiler {
                             self.emit(Op::Dup);
                             self.emit(Op::Rot4);
                         }
-                        self.emit(Op::Const(one));
-                        self.emit(Op::Bin(bin));
+                        self.emit(Op::Inc(bin == Bin::Add));
                         self.emit(Op::SetIndex);
                         if !prefix {
                             self.emit(Op::Pop);
@@ -2462,9 +2475,7 @@ impl Compiler {
                 self.emit(Op::Roll(n + 1));
             }
         }
-        let one = self.num(1.0);
-        self.emit(Op::Const(one));
-        self.emit(Op::Bin(bin));
+        self.emit(Op::Inc(bin == Bin::Add));
         self.ref_set(t)?;
         if !prefix {
             self.emit(Op::Pop);

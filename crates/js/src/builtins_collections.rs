@@ -29,6 +29,7 @@ pub enum MapKey {
     Str(Key),
     Sym(usize),
     Obj(ObjRef),
+    Big(crate::bigint::BigInt),
 }
 
 pub fn map_key(v: &Value) -> MapKey {
@@ -49,6 +50,7 @@ pub fn map_key(v: &Value) -> MapKey {
         Value::Str(s) => MapKey::Str(s.clone()),
         Value::Sym(s) => MapKey::Sym(std::rc::Rc::as_ptr(&s.0) as usize),
         Value::Obj(o) => MapKey::Obj(*o),
+        Value::Big(b) => MapKey::Big((**b).clone()),
     }
 }
 

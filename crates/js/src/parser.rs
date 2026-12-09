@@ -121,7 +121,7 @@ type Params = (Vec<(Pattern, Option<Expr>)>, Option<Pattern>);
 fn describe(t: &Tok) -> String {
     match t {
         Tok::Ident(s) => format!("identifier {s}"),
-        Tok::Num(_) => "number".into(),
+        Tok::Num(_) | Tok::Big(_) => "number".into(),
         Tok::Str(_) => "string".into(),
         Tok::Template(..) => "template".into(),
         Tok::Punct(p) => p.to_string(),
@@ -150,7 +150,7 @@ fn ends_expr(t: &Tok) -> bool {
                 | "yield"
                 | "await"
         ),
-        Tok::Num(_) | Tok::Str(_) | Tok::Private(_) | Tok::Regex(..) => true,
+        Tok::Num(_) | Tok::Big(_) | Tok::Str(_) | Tok::Private(_) | Tok::Regex(..) => true,
         Tok::Template(_, tail) => *tail,
         Tok::Punct(p) => matches!(*p, ")" | "]" | "}" | "++" | "--"),
         Tok::Eof => false,
@@ -426,6 +426,10 @@ impl Parser {
             Tok::Str(s) => (PropKey::Named(s), None),
             Tok::Num(n) => (
                 PropKey::Named(crate::value::number_to_string(n).encode_utf16().collect()),
+                None,
+            ),
+            Tok::Big(b) => (
+                PropKey::Named(b.to_string_radix(10).encode_utf16().collect()),
                 None,
             ),
             Tok::Punct("[") => {
@@ -2117,6 +2121,10 @@ impl Parser {
             Tok::Num(n) => {
                 self.advance()?;
                 Ok(Expr::Num(n))
+            }
+            Tok::Big(b) => {
+                self.advance()?;
+                Ok(Expr::Big(b))
             }
             Tok::Str(s) => {
                 self.advance()?;

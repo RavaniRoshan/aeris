@@ -1,7 +1,10 @@
 //! ArrayBuffer (25.1), TypedArrays (23.2) and DataView (25.3), including resizable buffers,
 //! length-tracking views, detaching (transfer) and the integer-indexed exotic object
-//! behavior (10.4.5). BigInt64Array/BigUint64Array and DataView BigInt accessors are absent
-//! until BigInt exists (no phantom APIs).
+//! behavior (10.4.5), BigInt64Array/BigUint64Array and the DataView BigInt accessors.
+//!
+//! Element values travel through this module as f64. For the BigInt kinds the f64 carries the
+//! element's 64-bit pattern in its bits (`f64::from_bits`) and is never used arithmetically;
+//! `to_el`/`el_to_value` convert at the boundary with script values.
 use crate::builtins_array::{iterator_step_value, rooted, to_integer_or_infinity};
 use crate::vm::*;
 
@@ -35,9 +38,11 @@ pub enum TaKind {
     Float16,
     Float32,
     Float64,
+    BigInt64,
+    BigUint64,
 }
 
-pub const KINDS: [(TaKind, &str); 10] = [
+pub const KINDS: [(TaKind, &str); 12] = [
     (TaKind::Int8, "Int8Array"),
     (TaKind::Uint8, "Uint8Array"),
     (TaKind::Uint8C, "Uint8ClampedArray"),
@@ -48,6 +53,8 @@ pub const KINDS: [(TaKind, &str); 10] = [
     (TaKind::Float16, "Float16Array"),
     (TaKind::Float32, "Float32Array"),
     (TaKind::Float64, "Float64Array"),
+    (TaKind::BigInt64, "BigInt64Array"),
+    (TaKind::BigUint64, "BigUint64Array"),
 ];
 
 impl TaKind {
@@ -56,8 +63,12 @@ impl TaKind {
             TaKind::Int8 | TaKind::Uint8 | TaKind::Uint8C => 1,
             TaKind::Int16 | TaKind::Uint16 | TaKind::Float16 => 2,
             TaKind::Int32 | TaKind::Uint32 | TaKind::Float32 => 4,
-            TaKind::Float64 => 8,
+            TaKind::Float64 | TaKind::BigInt64 | TaKind::BigUint64 => 8,
         }
+    }
+    /// [[ContentType]] is BigInt.
+    pub fn is_big(self) -> bool {
+        matches!(self, TaKind::BigInt64 | TaKind::BigUint64)
     }
     fn index(self) -> usize {
         KINDS.iter().position(|(k, _)| *k == self).unwrap()
@@ -170,7 +181,40 @@ pub fn encode(kind: TaKind, n: f64, out: &mut [u8]) {
         TaKind::Float16 => out[..2].copy_from_slice(&f32_to_f16_bits(n).to_le_bytes()),
         TaKind::Float32 => out[..4].copy_from_slice(&(n as f32).to_le_bytes()),
         TaKind::Float64 => out[..8].copy_from_slice(&n.to_le_bytes()),
+        TaKind::BigInt64 | TaKind::BigUint64 => {
+            out[..8].copy_from_slice(&n.to_bits().to_le_bytes())
+        }
     }
+}
+
+/// ToNumber, or ToBigInt64/ToBigUint64 for BigInt kinds (bit pattern carried in the f64).
+pub fn to_el(vm: &mut Vm, kind: TaKind, v: &Value) -> Result<f64, Abrupt> {
+    if kind.is_big() {
+        let b = vm.to_bigint(v)?;
+        Ok(f64::from_bits(b.to_u64_wrapping()))
+    } else {
+        vm.to_number(v)
+    }
+}
+
+/// Script value of an element read with `get_el`.
+pub fn el_to_value(kind: TaKind, x: f64) -> Value {
+    match kind {
+        TaKind::BigInt64 => {
+            crate::builtins_bigint::big(crate::bigint::BigInt::from_i64(x.to_bits() as i64))
+        }
+        TaKind::BigUint64 => {
+            crate::builtins_bigint::big(crate::bigint::BigInt::from_u64(x.to_bits()))
+        }
+        _ => Value::Num(x),
+    }
+}
+
+fn content_mismatch(vm: &mut Vm) -> Abrupt {
+    type_error(
+        vm,
+        "Cannot mix BigInt and other types, use explicit conversions",
+    )
 }
 
 /// RawBytesToNumeric (25.1.3.15), little-endian.
@@ -185,6 +229,9 @@ pub fn decode(kind: TaKind, b: &[u8]) -> f64 {
         TaKind::Float16 => f16_bits_to_f64(u16::from_le_bytes([b[0], b[1]])),
         TaKind::Float32 => f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64,
         TaKind::Float64 => f64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]),
+        TaKind::BigInt64 | TaKind::BigUint64 => f64::from_bits(u64::from_le_bytes([
+            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+        ])),
     }
 }
 
@@ -383,7 +430,11 @@ fn species_create(
 ) -> Result<ObjRef, Abrupt> {
     let default = ta_ctor(vm, kind);
     let c = crate::builtins_promise::species_constructor(vm, &Value::Obj(exemplar), default)?;
-    create_from_ctor(vm, &c, args)
+    let r = create_from_ctor(vm, &c, args)?;
+    if view(vm, r).is_some_and(|rv| rv.kind.is_big() != kind.is_big()) {
+        return Err(content_mismatch(vm));
+    }
+    Ok(r)
 }
 
 fn create_from_ctor(vm: &mut Vm, c: &Value, args: &[Value]) -> Result<ObjRef, Abrupt> {
@@ -499,6 +550,9 @@ fn typed_array_ctor(vm: &mut Vm, t: Value, a: &[Value], k: TaKind) -> Result<Val
                         "source typed array is detached or out of bounds",
                     ));
                 };
+                if src.kind.is_big() != k.is_big() {
+                    return Err(content_mismatch(vm));
+                }
                 let b = new_buffer(vm, len * sz, None, None)?;
                 setup(
                     vm,
@@ -556,7 +610,7 @@ fn typed_array_ctor(vm: &mut Vm, t: Value, a: &[Value], k: TaKind) -> Result<Val
                     let dst = view(vm, this).unwrap();
                     for i in 0..len {
                         let v = vm.get(&first, &key(&i.to_string()))?;
-                        let n = vm.to_number(&v)?;
+                        let n = to_el(vm, k, &v)?;
                         put_el(vm, &dst, i, n);
                     }
                     return Ok(Value::Obj(this));
@@ -575,7 +629,7 @@ fn typed_array_ctor(vm: &mut Vm, t: Value, a: &[Value], k: TaKind) -> Result<Val
                 );
                 let dst = view(vm, this).unwrap();
                 for (i, v) in values.iter().enumerate() {
-                    let n = vm.to_number(v)?;
+                    let n = to_el(vm, k, v)?;
                     put_el(vm, &dst, i, n);
                 }
                 Ok(Value::Obj(this))
@@ -782,9 +836,12 @@ fn install_array_buffer(vm: &mut Vm) {
             }
             let cur = buf_len(vm, b).unwrap();
             if n > cur {
-                let extra = zeroed(vm, n - cur)?;
+                // Grow into a fresh exact-size allocation (fallible; no capacity doubling).
+                let mut grown = zeroed(vm, n)?;
                 if let Kind::ArrayBuffer(d) = &mut vm.heap.get_mut(b).kind {
-                    d.data.as_mut().unwrap().extend_from_slice(&extra);
+                    let old = d.data.as_ref().unwrap();
+                    grown[..cur].copy_from_slice(old);
+                    d.data = Some(grown);
                 }
             } else if let Kind::ArrayBuffer(d) = &mut vm.heap.get_mut(b).kind {
                 d.data.as_mut().unwrap().truncate(n);
@@ -851,18 +908,14 @@ fn install_array_buffer(vm: &mut Vm) {
                 return Err(type_error(vm, "ArrayBuffer was detached"));
             };
             let first = first as usize;
-            let src: Vec<u8> = match &vm.heap.get(b).kind {
-                Kind::ArrayBuffer(d) => {
-                    let data = d.data.as_ref().unwrap();
-                    let end = (first + new_len).min(cur);
-                    if first < end {
-                        data[first..end].to_vec()
-                    } else {
-                        vec![]
-                    }
+            let end = (first + new_len).min(cur);
+            let mut src = zeroed(vm, end.saturating_sub(first))?;
+            if let Kind::ArrayBuffer(d) = &vm.heap.get(b).kind {
+                let data = d.data.as_ref().unwrap();
+                if first < end {
+                    src.copy_from_slice(&data[first..end]);
                 }
-                _ => vec![],
-            };
+            }
             if let Kind::ArrayBuffer(d) = &mut vm.heap.get_mut(nb).kind {
                 d.data.as_mut().unwrap()[..src.len()].copy_from_slice(&src);
             }
@@ -883,7 +936,7 @@ fn install_array_buffer(vm: &mut Vm) {
 
 fn el_value(vm: &Vm, v: &TaView, i: usize) -> Value {
     match get_el(vm, v, i) {
-        Some(n) => Value::Num(n),
+        Some(n) => el_to_value(v.kind, n),
         None => Value::Undefined,
     }
 }
@@ -972,7 +1025,7 @@ fn ta_method_inner(
             })
         }
         "fill" => {
-            let n = vm.to_number(&arg(a, 0))?;
+            let n = to_el(vm, v.kind, &arg(a, 0))?;
             let k = rel_index(vm, &arg(a, 1), lenf, 0.0)? as usize;
             let fin = rel_index(vm, &arg(a, 2), lenf, lenf)? as usize;
             let Some(len2) = ta_length(vm, &v) else {
@@ -1007,8 +1060,8 @@ fn ta_method_inner(
                     lenf + n
                 };
                 while k >= 0.0 {
-                    if let (Some(x), Value::Num(tn)) = (get_el(vm, &v, k as usize), &target) {
-                        if x == *tn {
+                    if let Some(x) = get_el(vm, &v, k as usize) {
+                        if strict_equals(&el_to_value(v.kind, x), &target) {
                             return Ok(Value::Num(k));
                         }
                     }
@@ -1026,18 +1079,19 @@ fn ta_method_inner(
             }
             let mut k = if n >= 0.0 { n } else { (lenf + n).max(0.0) };
             while k < lenf {
-                let x = get_el(vm, &v, k as usize);
+                let x = get_el(vm, &v, k as usize).map(|x| el_to_value(v.kind, x));
                 if name == "includes" {
                     let hit = match (x, &target) {
-                        (Some(x), Value::Num(tn)) => same_value_zero(x, *tn),
+                        (Some(Value::Num(x)), Value::Num(tn)) => same_value_zero(x, *tn),
+                        (Some(x), t) => strict_equals(&x, t),
                         (None, Value::Undefined) => true,
                         _ => false,
                     };
                     if hit {
                         return Ok(Value::Bool(true));
                     }
-                } else if let (Some(x), Value::Num(tn)) = (x, &target) {
-                    if x == *tn {
+                } else if let Some(x) = x {
+                    if strict_equals(&x, &target) {
                         return Ok(Value::Num(k));
                     }
                 }
@@ -1198,6 +1252,9 @@ fn ta_method_inner(
                         "source typed array is detached or out of bounds",
                     ));
                 };
+                if sv.kind.is_big() != v.kind.is_big() {
+                    return Err(content_mismatch(vm));
+                }
                 if offset == f64::INFINITY || slen as f64 + offset > len as f64 {
                     return Err(range_error(vm, "offset is out of bounds"));
                 }
@@ -1216,7 +1273,7 @@ fn ta_method_inner(
             }
             for i in 0..slen as usize {
                 let x = vm.get(&Value::Obj(so), &key(&i.to_string()))?;
-                let n = vm.to_number(&x)?;
+                let n = to_el(vm, v.kind, &x)?;
                 put_el(vm, &v, offset as usize + i, n);
             }
             Ok(Value::Undefined)
@@ -1237,7 +1294,8 @@ fn ta_method_inner(
                     if rv.kind == v.kind {
                         put_el(vm, &rv, n, x);
                     } else {
-                        vm.set_strict(&Value::Obj(r), key(&n.to_string()), Value::Num(x))?;
+                        let xv = el_to_value(v.kind, x);
+                        vm.set_strict(&Value::Obj(r), key(&n.to_string()), xv)?;
                     }
                 }
             }
@@ -1253,7 +1311,16 @@ fn ta_method_inner(
             }
             let mut vals: Vec<f64> = (0..len).map(|i| get_el(vm, &v, i).unwrap_or(0.0)).collect();
             let mut err = None;
-            if matches!(cmp, Value::Undefined) {
+            if matches!(cmp, Value::Undefined) && v.kind.is_big() {
+                let signed = v.kind == TaKind::BigInt64;
+                vals.sort_by(|x, y| {
+                    if signed {
+                        (x.to_bits() as i64).cmp(&(y.to_bits() as i64))
+                    } else {
+                        x.to_bits().cmp(&y.to_bits())
+                    }
+                });
+            } else if matches!(cmp, Value::Undefined) {
                 vals.sort_by(|x, y| {
                     if x.is_nan() {
                         return if y.is_nan() {
@@ -1281,7 +1348,7 @@ fn ta_method_inner(
                             .call(
                                 &cmp,
                                 Value::Undefined,
-                                &[Value::Num(out[pos - 1]), Value::Num(x)],
+                                &[el_to_value(v.kind, out[pos - 1]), el_to_value(v.kind, x)],
                             )
                             .and_then(|r| vm.to_number(&r))
                         {
@@ -1327,7 +1394,7 @@ fn ta_method_inner(
         "with" => {
             let r = to_integer_or_infinity(vm, &arg(a, 0))?;
             let actual = if r >= 0.0 { r } else { lenf + r };
-            let n = vm.to_number(&arg(a, 1))?;
+            let n = to_el(vm, v.kind, &arg(a, 1))?;
             let Some(len2) = ta_length(vm, &v) else {
                 return Err(range_error(vm, "Invalid typed array index"));
             };
@@ -1596,7 +1663,7 @@ fn install_typed_arrays(vm: &mut Vm) {
         1,
     );
 
-    let ctors: [NativeFn; 10] = [
+    let ctors: [NativeFn; 12] = [
         |vm, t, a| typed_array_ctor(vm, t, a, TaKind::Int8),
         |vm, t, a| typed_array_ctor(vm, t, a, TaKind::Uint8),
         |vm, t, a| typed_array_ctor(vm, t, a, TaKind::Uint8C),
@@ -1607,6 +1674,8 @@ fn install_typed_arrays(vm: &mut Vm) {
         |vm, t, a| typed_array_ctor(vm, t, a, TaKind::Float16),
         |vm, t, a| typed_array_ctor(vm, t, a, TaKind::Float32),
         |vm, t, a| typed_array_ctor(vm, t, a, TaKind::Float64),
+        |vm, t, a| typed_array_ctor(vm, t, a, TaKind::BigInt64),
+        |vm, t, a| typed_array_ctor(vm, t, a, TaKind::BigUint64),
     ];
     let g = vm.global;
     for ((kind, name), f) in KINDS.iter().zip(ctors) {
@@ -1678,10 +1747,16 @@ fn dv_access(vm: &mut Vm, t: Value, a: &[Value], set: bool) -> Result<Value, Abr
         "Uint32" => TaKind::Uint32,
         "Float16" => TaKind::Float16,
         "Float32" => TaKind::Float32,
+        "BigInt64" => TaKind::BigInt64,
+        "BigUint64" => TaKind::BigUint64,
         _ => TaKind::Float64,
     };
     let idx = to_index(vm, &arg(a, 0))?;
-    let value = if set { vm.to_number(&arg(a, 1))? } else { 0.0 };
+    let value = if set {
+        to_el(vm, kind, &arg(a, 1))?
+    } else {
+        0.0
+    };
     let little = vm.truthy(&arg(a, if set { 2 } else { 1 }));
     let Some(view_len) = dv_len(vm, b, off, len) else {
         return Err(type_error(
@@ -1715,7 +1790,7 @@ fn dv_access(vm: &mut Vm, t: Value, a: &[Value], set: bool) -> Result<Value, Abr
         if !little {
             bytes[..sz].reverse();
         }
-        Ok(Value::Num(decode(kind, &bytes[..sz])))
+        Ok(el_to_value(kind, decode(kind, &bytes[..sz])))
     }
 }
 
@@ -1817,7 +1892,7 @@ fn install_data_view(vm: &mut Vm) {
             )),
         }
     });
-    const GETS: [&str; 9] = [
+    const GETS: [&str; 11] = [
         "getInt8",
         "getUint8",
         "getInt16",
@@ -1827,8 +1902,10 @@ fn install_data_view(vm: &mut Vm) {
         "getFloat16",
         "getFloat32",
         "getFloat64",
+        "getBigInt64",
+        "getBigUint64",
     ];
-    const SETS: [&str; 9] = [
+    const SETS: [&str; 11] = [
         "setInt8",
         "setUint8",
         "setInt16",
@@ -1838,6 +1915,8 @@ fn install_data_view(vm: &mut Vm) {
         "setFloat16",
         "setFloat32",
         "setFloat64",
+        "setBigInt64",
+        "setBigUint64",
     ];
     for (gn, sn) in GETS.iter().zip(SETS.iter()) {
         vm.define_native(p, gn, |vm, t, a| dv_access(vm, t, a, false), 1);

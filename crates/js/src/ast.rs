@@ -148,6 +148,7 @@ pub struct Function {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
     Num(f64),
+    Big(crate::bigint::BigInt),
     Str(JsStr),
     /// quasis.len() == exprs.len() + 1
     Template(Vec<JsStr>, Vec<Expr>),
@@ -269,6 +270,7 @@ fn num(n: f64) -> String {
 fn e(x: &Expr) -> String {
     match x {
         Expr::Num(n) => num(*n),
+        Expr::Big(b) => format!("{}n", b.to_string_radix(10)),
         Expr::Str(s) => str_lit(s),
         Expr::Template(q, xs) => {
             let mut parts = vec![];

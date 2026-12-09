@@ -163,7 +163,10 @@ pub fn install(vm: &mut Vm) {
             let n = Value::Num(if a.is_empty() {
                 0.0
             } else {
-                vm.to_number(&a[0])?
+                match vm.to_numeric(&a[0])? {
+                    Value::Big(b) => b.to_f64(),
+                    v => vm.to_number(&v)?,
+                }
             });
             Ok(if vm_constructing(vm) {
                 wrap_this(vm, t, n)

@@ -7,6 +7,8 @@ use crate::JsStr;
 pub enum Tok {
     Ident(String),
     Num(f64),
+    /// BigInt literal (12.9.3 NumericLiteral with BigIntLiteralSuffix).
+    Big(crate::bigint::BigInt),
     Str(JsStr),
     /// Template chunk: cooked value and whether it ends the template (`` ` ``) or opens `${`.
     Template(JsStr, bool),
@@ -157,7 +159,7 @@ impl Lexer {
         }
 
         if c.is_ascii_digit() || (c == '.' && self.peek(1).is_some_and(|d| d.is_ascii_digit())) {
-            return mk(Tok::Num(self.number()?));
+            return mk(self.number()?);
         }
         if c == '"' || c == '\'' {
             self.i += 1;
@@ -221,7 +223,7 @@ impl Lexer {
         Ok(())
     }
 
-    fn number(&mut self) -> Result<f64, ParseError> {
+    fn number(&mut self) -> Result<Tok, ParseError> {
         if self.peek(0) == Some('0') {
             let radix = match self.peek(1) {
                 Some('x' | 'X') => 16,
@@ -240,19 +242,27 @@ impl Lexer {
                     return Err(self.err("missing digits"));
                 }
                 if self.peek(0) == Some('n') {
-                    return Err(ParseError::Unsupported("BigInt"));
+                    self.i += 1;
+                    self.after_number(0.0)?;
+                    let b = crate::bigint::BigInt::parse_digits(&s, radix)
+                        .ok_or_else(|| self.err("BigInt literal too large"))?;
+                    return Ok(Tok::Big(b));
                 }
                 let mut v = 0f64;
                 for d in s.chars() {
                     v = v * radix as f64 + d.to_digit(radix).unwrap() as f64;
                 }
-                return self.after_number(v);
+                return Ok(Tok::Num(self.after_number(v)?));
             }
         }
         let mut s = String::new();
         self.digits(10, &mut s)?;
-        if self.peek(0) == Some('n') {
-            return Err(ParseError::Unsupported("BigInt"));
+        if self.peek(0) == Some('n') && !s.is_empty() {
+            self.i += 1;
+            self.after_number(0.0)?;
+            let b = crate::bigint::BigInt::parse_digits(&s, 10)
+                .ok_or_else(|| self.err("BigInt literal too large"))?;
+            return Ok(Tok::Big(b));
         }
         if self.peek(0) == Some('.') {
             s.push('.');
@@ -282,7 +292,7 @@ impl Lexer {
             s.parse()
         }
         .map_err(|_| self.err("invalid number"))?;
-        self.after_number(v)
+        Ok(Tok::Num(self.after_number(v)?))
     }
 
     fn after_number(&self, v: f64) -> Result<f64, ParseError> {

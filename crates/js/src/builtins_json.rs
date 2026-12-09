@@ -56,7 +56,7 @@ fn serialize_property(
     indent: &[u16],
 ) -> Result<Option<Vec<u16>>, Abrupt> {
     let mut value = vm.get(&Value::Obj(holder), &PKey::S(k.clone()))?;
-    if matches!(value, Value::Obj(_)) {
+    if matches!(value, Value::Obj(_) | Value::Big(_)) {
         let tj = vm.get(&value, &key("toJSON"))?;
         if vm.is_callable(&tj) {
             value = vm.call(&tj, value.clone(), &[Value::Str(k.clone())])?;
@@ -70,6 +70,7 @@ fn serialize_property(
             Kind::Primitive(Value::Num(_)) => value = Value::Num(vm.to_number(&value)?),
             Kind::Primitive(Value::Str(_)) => value = Value::Str(vm.to_string(&value)?),
             Kind::Primitive(Value::Bool(b)) => value = Value::Bool(*b),
+            Kind::Primitive(Value::Big(b)) => value = Value::Big(b.clone()),
             _ => {}
         }
     }
@@ -88,6 +89,9 @@ fn serialize_property(
             } else {
                 "null".encode_utf16().collect()
             }
+        }
+        Value::Big(_) => {
+            return Err(vm.error("TypeError", "Do not know how to serialize a BigInt".into()))
         }
         Value::Obj(o) if !vm.is_callable(&value) => {
             let o = *o;

@@ -94,6 +94,8 @@ pub enum Value {
     Str(Key),
     Sym(Sym),
     Obj(ObjRef),
+    /// BigInt primitive (6.1.6.2).
+    Big(Rc<crate::bigint::BigInt>),
     /// Internal: uninitialized binding (TDZ) or array hole. Never observable by scripts.
     Empty,
 }
@@ -112,6 +114,7 @@ pub fn strict_equals(a: &Value, b: &Value) -> bool {
         (Value::Str(x), Value::Str(y)) => x == y,
         (Value::Sym(x), Value::Sym(y)) => x == y,
         (Value::Obj(x), Value::Obj(y)) => x == y,
+        (Value::Big(x), Value::Big(y)) => x == y,
         _ => false,
     }
 }
@@ -556,6 +559,7 @@ pub struct Intrinsics {
     pub reference_error_proto: ObjRef,
     pub syntax_error_proto: ObjRef,
     pub symbol_proto: ObjRef,
+    pub bigint_proto: ObjRef,
 }
 
 struct Handler {
@@ -758,6 +762,7 @@ impl Vm {
         let number_proto = mk(Some(object_proto), Kind::Ordinary);
         let boolean_proto = mk(Some(object_proto), Kind::Ordinary);
         let symbol_proto = mk(Some(object_proto), Kind::Ordinary);
+        let bigint_proto = mk(Some(object_proto), Kind::Ordinary);
         let error_proto = mk(Some(object_proto), Kind::Ordinary);
         let type_error_proto = mk(Some(error_proto), Kind::Ordinary);
         let range_error_proto = mk(Some(error_proto), Kind::Ordinary);
@@ -796,6 +801,7 @@ impl Vm {
             number_proto,
             boolean_proto,
             symbol_proto,
+            bigint_proto,
             error_proto,
             type_error_proto,
             range_error_proto,
@@ -863,6 +869,7 @@ impl Vm {
         crate::builtins_function::install(&mut vm);
         crate::builtins_typed::install(&mut vm);
         crate::builtins_proxy::install(&mut vm);
+        crate::builtins_bigint::install(&mut vm);
         vm
     }
 
@@ -1008,6 +1015,7 @@ impl Vm {
             i.reference_error_proto,
             i.syntax_error_proto,
             i.symbol_proto,
+            i.bigint_proto,
             i.iterator_proto,
             i.generator_function_proto,
             i.generator_proto,
@@ -1308,6 +1316,7 @@ impl Vm {
             Value::Bool(b) => *b,
             Value::Num(n) => *n != 0.0 && !n.is_nan(),
             Value::Str(s) => !s.is_empty(),
+            Value::Big(b) => !b.is_zero(),
             Value::Sym(_) | Value::Obj(_) => true,
         }
     }
@@ -1367,6 +1376,7 @@ impl Vm {
             Value::Num(n) => *n,
             Value::Str(s) => string_to_number(s),
             Value::Sym(_) => throw!(self, TypeError, "Cannot convert a Symbol value to a number"),
+            Value::Big(_) => throw!(self, TypeError, "Cannot convert a BigInt value to a number"),
             Value::Obj(_) => {
                 let p = self.to_primitive_hint(v, Some(false))?;
                 self.to_number(&p)?
@@ -1382,6 +1392,7 @@ impl Vm {
             Value::Num(n) => jstr(&number_to_string(*n)),
             Value::Str(s) => s.clone(),
             Value::Sym(_) => throw!(self, TypeError, "Cannot convert a Symbol value to a string"),
+            Value::Big(b) => jstr(&b.to_string_radix(10)),
             Value::Obj(_) => {
                 let p = self.to_primitive(v, true)?;
                 self.to_string(&p)?
@@ -1402,6 +1413,7 @@ impl Vm {
             Value::Num(_) => self.intr.number_proto,
             Value::Bool(_) => self.intr.boolean_proto,
             Value::Sym(_) => self.intr.symbol_proto,
+            Value::Big(_) => self.intr.bigint_proto,
         };
         Ok(self.alloc(Some(proto), Kind::Primitive(v.clone())))
     }
@@ -1431,6 +1443,7 @@ impl Vm {
             Value::Num(_) => "number",
             Value::Str(_) => "string",
             Value::Sym(_) => "symbol",
+            Value::Big(_) => "bigint",
             Value::Obj(_) => {
                 if self.is_callable(v) {
                     "function"
@@ -1448,6 +1461,7 @@ impl Vm {
             Value::Num(_) => Some(self.intr.number_proto),
             Value::Bool(_) => Some(self.intr.boolean_proto),
             Value::Sym(_) => Some(self.intr.symbol_proto),
+            Value::Big(_) => Some(self.intr.bigint_proto),
             _ => None,
         }
     }
@@ -1458,7 +1472,8 @@ impl Vm {
         if let Kind::TypedArray(v) = &obj.kind {
             if let Some(n) = crate::builtins_typed::canonical_numeric(k) {
                 let i = crate::builtins_typed::valid_index(self, o, n)?;
-                return crate::builtins_typed::get_el(self, v, i).map(Value::Num);
+                return crate::builtins_typed::get_el(self, v, i)
+                    .map(|x| crate::builtins_typed::el_to_value(v.kind, x));
             }
         }
         if let PKey::S(s) = k {
@@ -1729,7 +1744,7 @@ impl Vm {
         if let Kind::TypedArray(v) = self.heap.get(o).kind {
             if let Some(n) = crate::builtins_typed::canonical_numeric(&k) {
                 // TypedArraySetElement: convert first, then store if the index is valid.
-                let num = self.to_number(&val)?;
+                let num = crate::builtins_typed::to_el(self, v.kind, &val)?;
                 if let Some(i) = crate::builtins_typed::valid_index(self, o, n) {
                     crate::builtins_typed::put_el(self, &v, i, num);
                 }
@@ -2008,15 +2023,23 @@ impl Vm {
     // ----- operators -----
     pub fn loose_equals(&mut self, a: &Value, b: &Value) -> Result<bool, Abrupt> {
         use Value::*;
+        // IsLooselyEqual (7.2.14), steps in specification order.
         Ok(match (a, b) {
-            (Undefined | Null, Undefined | Null) => true,
-            (Undefined | Null, _) | (_, Undefined | Null) => false,
-            (Num(_), Str(_)) | (Str(_), Num(_)) | (Bool(_), _) | (_, Bool(_))
-                if !matches!((a, b), (Obj(_), _) | (_, Obj(_))) =>
-            {
-                self.to_number(a)? == self.to_number(b)?
+            (Undefined | Null | Empty, Undefined | Null | Empty) => true,
+            (Num(_), Num(_))
+            | (Str(_), Str(_))
+            | (Bool(_), Bool(_))
+            | (Sym(_), Sym(_))
+            | (Obj(_), Obj(_))
+            | (Big(_), Big(_)) => strict_equals(a, b),
+            (Undefined | Null | Empty, _) | (_, Undefined | Null | Empty) => false,
+            (Num(x), Str(_)) => *x == self.to_number(b)?,
+            (Str(_), Num(y)) => self.to_number(a)? == *y,
+            (Big(_), Str(_)) | (Str(_), Big(_)) => {
+                crate::builtins_bigint::big_loose_eq(a, b).unwrap_or(false)
             }
-            (Obj(_), Obj(_)) => strict_equals(a, b),
+            (Bool(x), _) => self.loose_equals(&Num(*x as u8 as f64), b)?,
+            (_, Bool(y)) => self.loose_equals(a, &Num(*y as u8 as f64))?,
             (Obj(_), _) => {
                 let p = self.to_primitive(a, false)?;
                 self.loose_equals(&p, b)?
@@ -2025,16 +2048,22 @@ impl Vm {
                 let p = self.to_primitive(b, false)?;
                 self.loose_equals(a, &p)?
             }
-            _ => strict_equals(a, b),
+            (Big(_), Num(_)) | (Num(_), Big(_)) => {
+                crate::builtins_bigint::big_loose_eq(a, b).unwrap_or(false)
+            }
+            _ => false,
         })
     }
 
     fn compare(&mut self, a: &Value, b: &Value) -> Result<Option<bool>, Abrupt> {
         // IsLessThan(a, b): None means undefined (NaN involved).
-        let pa = self.to_primitive(a, false)?;
-        let pb = self.to_primitive(b, false)?;
+        let pa = self.to_primitive_hint(a, Some(false))?;
+        let pb = self.to_primitive_hint(b, Some(false))?;
         if let (Value::Str(x), Value::Str(y)) = (&pa, &pb) {
             return Ok(Some(x < y));
+        }
+        if let Some(r) = crate::builtins_bigint::big_less_than(self, &pa, &pb)? {
+            return Ok(r);
         }
         let (x, y) = (self.to_number(&pa)?, self.to_number(&pb)?);
         if x.is_nan() || y.is_nan() {
@@ -2056,36 +2085,19 @@ impl Vm {
                     s.extend_from_slice(&y);
                     return self.make_str(s);
                 }
-                Value::Num(self.to_number(&pa)? + self.to_number(&pb)?)
+                self.numeric_op(Bin::Add, &pa, &pb)?
             }
-            Bin::Sub => Value::Num(self.to_number(a)? - self.to_number(b)?),
-            Bin::Mul => Value::Num(self.to_number(a)? * self.to_number(b)?),
-            Bin::Div => Value::Num(self.to_number(a)? / self.to_number(b)?),
-            Bin::Mod => Value::Num(self.to_number(a)? % self.to_number(b)?),
-            Bin::Exp => {
-                let (x, y) = (self.to_number(a)?, self.to_number(b)?);
-                // ECMA-262: (+-1) ** +-Infinity is NaN, unlike powf.
-                if y.is_nan() || (x.abs() == 1.0 && y.is_infinite()) {
-                    Value::Num(f64::NAN)
-                } else {
-                    Value::Num(x.powf(y))
-                }
-            }
-            Bin::BitAnd => Value::Num((self.to_int32(a)? & self.to_int32(b)?) as f64),
-            Bin::BitOr => Value::Num((self.to_int32(a)? | self.to_int32(b)?) as f64),
-            Bin::BitXor => Value::Num((self.to_int32(a)? ^ self.to_int32(b)?) as f64),
-            Bin::Shl => {
-                let (x, y) = (self.to_int32(a)?, self.to_int32(b)?);
-                Value::Num(x.wrapping_shl(y as u32 & 31) as f64)
-            }
-            Bin::Shr => {
-                let (x, y) = (self.to_int32(a)?, self.to_int32(b)?);
-                Value::Num((x >> (y as u32 & 31)) as f64)
-            }
-            Bin::UShr => {
-                let (x, y) = (self.to_int32(a)? as u32, self.to_int32(b)?);
-                Value::Num((x >> (y as u32 & 31)) as f64)
-            }
+            Bin::Sub
+            | Bin::Mul
+            | Bin::Div
+            | Bin::Mod
+            | Bin::Exp
+            | Bin::BitAnd
+            | Bin::BitOr
+            | Bin::BitXor
+            | Bin::Shl
+            | Bin::Shr
+            | Bin::UShr => self.numeric_op(op, a, b)?,
             Bin::Eq => Value::Bool(self.loose_equals(a, b)?),
             Bin::Ne => Value::Bool(!self.loose_equals(a, b)?),
             Bin::StrictEq => Value::Bool(strict_equals(a, b)),
@@ -3155,13 +3167,27 @@ impl Vm {
                 }
                 Op::Neg => {
                     let v = self.pop();
-                    let n = self.to_number(&v)?;
-                    self.stack.push(Value::Num(-n));
+                    let r = self.numeric_neg(&v)?;
+                    self.stack.push(r);
                 }
-                Op::Plus | Op::ToNumeric => {
+                Op::Plus => {
                     let v = self.pop();
                     let n = self.to_number(&v)?;
                     self.stack.push(Value::Num(n));
+                }
+                Op::ToNumeric => {
+                    let v = self.pop();
+                    let r = self.to_numeric(&v)?;
+                    self.stack.push(r);
+                }
+                Op::Inc(up) => {
+                    let v = self.pop();
+                    let r = self.numeric_inc(&v, up)?;
+                    self.stack.push(r);
+                }
+                Op::BigConst(k) => {
+                    let b = frame!().code.code.bigs[k as usize].clone();
+                    self.stack.push(Value::Big(b));
                 }
                 Op::Not => {
                     let v = self.pop();
@@ -3170,8 +3196,8 @@ impl Vm {
                 }
                 Op::BitNot => {
                     let v = self.pop();
-                    let n = self.to_int32(&v)?;
-                    self.stack.push(Value::Num(!n as f64));
+                    let r = self.numeric_bitnot(&v)?;
+                    self.stack.push(r);
                 }
                 Op::Typeof => {
                     let v = self.pop();

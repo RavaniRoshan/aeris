@@ -660,3 +660,15 @@ fn proxy_traps_and_invariants() {
             .unwrap();
     assert_eq!(run(&src), expected.trim_end());
 }
+
+#[test]
+fn bigint_semantics_and_typed_arrays() {
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/bigint.js"))
+        .unwrap();
+    let expected = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/data/bigint.out"
+    ))
+    .unwrap();
+    assert_eq!(run(&src), expected.trim_end());
+}
