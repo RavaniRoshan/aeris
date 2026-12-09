@@ -104,6 +104,25 @@ impl CharSet {
     fn extend(&mut self, o: &CharSet) {
         self.0.extend_from_slice(&o.0);
     }
+    /// Intersection of two normalized sets.
+    fn intersect(&self, o: &CharSet) -> CharSet {
+        let (mut i, mut j) = (0, 0);
+        let mut out = vec![];
+        while i < self.0.len() && j < o.0.len() {
+            let (a1, b1) = self.0[i];
+            let (a2, b2) = o.0[j];
+            let (lo, hi) = (a1.max(a2), b1.min(b2));
+            if lo <= hi {
+                out.push((lo, hi));
+            }
+            if b1 < b2 {
+                i += 1;
+            } else {
+                j += 1;
+            }
+        }
+        CharSet(out)
+    }
     fn negate(&self, max: u32) -> CharSet {
         let mut out = vec![];
         let mut next = 0u32;
@@ -160,6 +179,13 @@ enum Node {
         node: Box<Node>,
     },
     BackRef(usize),
+    /// Pattern modifiers `(?ims-ims:...)`: Some(true) adds a flag, Some(false) removes it.
+    Mod {
+        node: Box<Node>,
+        ic: Option<bool>,
+        ml: Option<bool>,
+        dot: Option<bool>,
+    },
     /// Named back reference, resolved to all groups with that name.
     NamedRef(String),
     LineStart,
@@ -432,9 +458,7 @@ impl<'a> Parser<'a> {
                         self.peek().and_then(char::from_u32),
                         Some('i' | 'm' | 's' | '-')
                     ) {
-                        return Err(ReError::Unsupported(
-                            "RegExp pattern modifiers (?ims-ims:...)",
-                        ));
+                        return self.modifiers();
                     }
                     return self.err("Invalid group");
                 }
@@ -610,6 +634,64 @@ impl<'a> Parser<'a> {
         Ok(Node::Char(self.character_escape(false)?))
     }
 
+    /// `(?ims-ims:Disjunction)` (ES2025 RegExp pattern modifiers). Cursor after `(?`.
+    fn modifiers(&mut self) -> Result<Node, ReError> {
+        let flag = |p: &mut Self| -> Option<char> {
+            let c = p.peek().and_then(char::from_u32)?;
+            matches!(c, 'i' | 'm' | 's').then(|| {
+                p.i += 1;
+                c
+            })
+        };
+        let mut add = vec![];
+        while let Some(c) = flag(self) {
+            add.push(c);
+        }
+        let mut remove = vec![];
+        let dash = self.eat('-');
+        if dash {
+            while let Some(c) = flag(self) {
+                remove.push(c);
+            }
+        }
+        if !self.eat(':') {
+            return self.err("Invalid group");
+        }
+        let all: Vec<char> = add.iter().chain(remove.iter()).copied().collect();
+        let dup = all.iter().enumerate().any(|(i, c)| all[..i].contains(c));
+        if dup || (dash && all.is_empty()) {
+            return self.err("Invalid regular expression modifiers");
+        }
+        // The parser also needs the scoped `i` (e.g. for `\w` under /u).
+        let saved = self.flags;
+        if add.contains(&'i') {
+            self.flags.ignore_case = true;
+        } else if remove.contains(&'i') {
+            self.flags.ignore_case = false;
+        }
+        let n = self.disjunction();
+        self.flags = saved;
+        let n = n?;
+        if !self.eat(')') {
+            return self.err("Unterminated group");
+        }
+        let get = |c: char| {
+            if add.contains(&c) {
+                Some(true)
+            } else if remove.contains(&c) {
+                Some(false)
+            } else {
+                None
+            }
+        };
+        Ok(Node::Mod {
+            node: Box::new(n),
+            ic: get('i'),
+            ml: get('m'),
+            dot: get('s'),
+        })
+    }
+
     fn legacy_octal(&mut self) -> u32 {
         let d = |c: Option<u32>| c.and_then(char::from_u32).and_then(|c| c.to_digit(8));
         let a = d(self.peek()).unwrap();
@@ -677,7 +759,9 @@ impl<'a> Parser<'a> {
             return self.err("Invalid property name");
         }
         match aeris_unicode::ecma262_property(name, value) {
-            Some(r) => Ok((CharSet(r), negated)),
+            // \P is CharacterComplement of the set (before case canonicalization).
+            Some(r) if negated => Ok((CharSet(r).negate(0x10FFFF), false)),
+            Some(r) => Ok((CharSet(r), false)),
             None => self.err("Invalid property name"),
         }
     }
@@ -777,9 +861,32 @@ impl<'a> Parser<'a> {
 
     fn class(&mut self) -> Result<Node, ReError> {
         if self.flags.unicode_sets {
-            return Err(ReError::Unsupported(
-                "RegExp v flag (unicode sets) class syntax",
-            ));
+            let negated = self.peek() == Some('^' as u32);
+            let (set, strings) = self.class_v(0)?;
+            if strings.is_empty() {
+                // class_v already complemented a negated set.
+                let _ = negated;
+                return Ok(Node::Class(set, false));
+            }
+            // Strings match longest first, then single characters, then the empty string.
+            let mut strings = strings;
+            strings.sort_by_key(|s| std::cmp::Reverse(s.len()));
+            let mut alts: Vec<Node> = vec![];
+            let mut empty = false;
+            for s in strings {
+                if s.is_empty() {
+                    empty = true;
+                } else {
+                    alts.push(Node::Seq(s.into_iter().map(Node::Char).collect()));
+                }
+            }
+            if !set.0.is_empty() {
+                alts.push(Node::Class(set, false));
+            }
+            if empty {
+                alts.push(Node::Empty);
+            }
+            return Ok(Node::Group(Box::new(Node::Alt(alts)), None));
         }
         let negated = self.eat('^');
         let mut set = CharSet::default();
@@ -826,6 +933,220 @@ impl<'a> Parser<'a> {
         }
         set.normalize();
         Ok(Node::Class(set, negated))
+    }
+
+    // ---------- v flag: ClassSetExpression (ECMA-262 22.2.1, 22.2.2.9) ----------
+
+    /// Parses `[...]` contents in unicode-sets mode (cursor after `[`), consuming the
+    /// closing `]`. Returns the code point set and the strings (length != 1) it contains.
+    fn class_v(&mut self, depth: u32) -> Result<(CharSet, Vec<Vec<u32>>), ReError> {
+        if depth > 256 {
+            return self.err("Character class nesting too deep");
+        }
+        let negated = self.eat('^');
+        #[derive(PartialEq)]
+        enum Mode {
+            Union,
+            And,
+            Sub,
+        }
+        let mut mode: Option<Mode> = None;
+        let mut acc: Option<(CharSet, Vec<Vec<u32>>)> = None;
+        // Ranges are only valid in unions (ClassSetRange is not a ClassSetOperand).
+        let mut any_range = false;
+        loop {
+            match self.peek() {
+                None => return self.err("Unterminated character class"),
+                Some(c) if c == ']' as u32 => {
+                    self.i += 1;
+                    break;
+                }
+                _ => {}
+            }
+            // Operator between operands.
+            if acc.is_some() {
+                let two = (self.peek(), self.peek_at(1));
+                let is2 = |c: char| two == (Some(c as u32), Some(c as u32));
+                if (is2('&') || is2('-')) && any_range {
+                    return self.err("Invalid set operation in character class");
+                }
+                if is2('&') {
+                    if mode.as_ref().is_some_and(|m| *m != Mode::And) {
+                        return self.err("Invalid set operation in character class");
+                    }
+                    mode = Some(Mode::And);
+                    self.i += 2;
+                    if self.peek() == Some('&' as u32) {
+                        return self.err("Invalid set operation in character class");
+                    }
+                } else if is2('-') {
+                    if mode.as_ref().is_some_and(|m| *m != Mode::Sub) {
+                        return self.err("Invalid set operation in character class");
+                    }
+                    mode = Some(Mode::Sub);
+                    self.i += 2;
+                } else if matches!(mode, Some(Mode::And) | Some(Mode::Sub)) {
+                    return self.err("Invalid set operation in character class");
+                } else {
+                    mode = Some(Mode::Union);
+                }
+            }
+            if matches!(mode, Some(Mode::And) | Some(Mode::Sub)) && self.peek() == Some(']' as u32)
+            {
+                return self.err("Invalid set operation in character class");
+            }
+            let operand = self.class_v_operand(depth)?;
+            // ClassSetRange (union only): Char - Char.
+            let operand = match operand {
+                VOperand::Char(a)
+                    if self.peek() == Some('-' as u32) && self.peek_at(1) != Some('-' as u32) =>
+                {
+                    if matches!(mode, Some(Mode::And) | Some(Mode::Sub)) {
+                        return self.err("Invalid set operation in character class");
+                    }
+                    self.i += 1;
+                    let VOperand::Char(b) = self.class_v_operand(depth)? else {
+                        return self.err("Invalid character class range");
+                    };
+                    if a > b {
+                        return self.err("Range out of order in character class");
+                    }
+                    any_range = true;
+                    (CharSet(vec![(a, b)]), vec![])
+                }
+                VOperand::Char(a) => (CharSet(vec![(a, a)]), vec![]),
+                VOperand::Set(s, st) => (s, st),
+            };
+            acc = Some(match (acc, &mode) {
+                (None, _) => operand,
+                (Some((mut s, mut st)), Some(Mode::Union) | None) => {
+                    s.extend(&operand.0);
+                    s.normalize();
+                    for x in operand.1 {
+                        if !st.contains(&x) {
+                            st.push(x);
+                        }
+                    }
+                    (s, st)
+                }
+                (Some((s, st)), Some(Mode::And)) => (
+                    s.intersect(&operand.0),
+                    st.into_iter().filter(|x| operand.1.contains(x)).collect(),
+                ),
+                (Some((s, st)), Some(Mode::Sub)) => (
+                    s.intersect(&operand.0.negate(0x10FFFF)),
+                    st.into_iter().filter(|x| !operand.1.contains(x)).collect(),
+                ),
+            });
+            if mode.is_none() {
+                // Decide the mode from what follows the first operand.
+                let two = (self.peek(), self.peek_at(1));
+                if two != (Some('&' as u32), Some('&' as u32))
+                    && two != (Some('-' as u32), Some('-' as u32))
+                {
+                    mode = Some(Mode::Union);
+                }
+            }
+        }
+        let (mut set, strings) = acc.unwrap_or_default();
+        set.normalize();
+        if negated {
+            if !strings.is_empty() {
+                return self.err("Negated character class may contain strings");
+            }
+            set = set.negate(0x10FFFF);
+        }
+        Ok((set, strings))
+    }
+
+    fn class_v_operand(&mut self, depth: u32) -> Result<VOperand, ReError> {
+        let Some(c) = self.peek() else {
+            return self.err("Unterminated character class");
+        };
+        let ch = char::from_u32(c).unwrap_or('\0');
+        if ch == '[' {
+            self.i += 1;
+            let (s, st) = self.class_v(depth + 1)?;
+            return Ok(VOperand::Set(s, st));
+        }
+        if ch == '\\' {
+            self.i += 1;
+            let Some(e) = self.peek().and_then(char::from_u32) else {
+                return self.err("\\ at end of pattern");
+            };
+            if e == 'q' {
+                self.i += 1;
+                if !self.eat('{') {
+                    return self.err("Invalid escape");
+                }
+                let mut set = CharSet::default();
+                let mut strings = vec![];
+                let mut cur: Vec<u32> = vec![];
+                loop {
+                    match self.peek() {
+                        None => return self.err("Unterminated class string disjunction"),
+                        Some(x) if x == '}' as u32 || x == '|' as u32 => {
+                            self.i += 1;
+                            let s = std::mem::take(&mut cur);
+                            if s.len() == 1 {
+                                set.add(s[0], s[0]);
+                            } else if !strings.contains(&s) {
+                                strings.push(s);
+                            }
+                            if x == '}' as u32 {
+                                break;
+                            }
+                        }
+                        _ => cur.push(self.class_set_character()?),
+                    }
+                }
+                set.normalize();
+                return Ok(VOperand::Set(set, strings));
+            }
+            if let Some((s, neg)) = self.class_escape()? {
+                return Ok(VOperand::Set(
+                    if neg { s.negate(0x10FFFF) } else { s },
+                    vec![],
+                ));
+            }
+            self.i -= 1;
+        }
+        Ok(VOperand::Char(self.class_set_character()?))
+    }
+
+    /// ClassSetCharacter (cursor at the character or its `\`).
+    fn class_set_character(&mut self) -> Result<u32, ReError> {
+        let Some(c) = self.peek() else {
+            return self.err("Unterminated character class");
+        };
+        let ch = char::from_u32(c).unwrap_or('\0');
+        if ch == '\\' {
+            self.i += 1;
+            let Some(e) = self.peek().and_then(char::from_u32) else {
+                return self.err("\\ at end of pattern");
+            };
+            if "&-!#%,:;<=>@`~".contains(e) {
+                self.i += 1;
+                return Ok(e as u32);
+            }
+            if e == 'b' {
+                self.i += 1;
+                return Ok(8);
+            }
+            if e.is_ascii_digit() && e != '0' {
+                return self.err("Invalid class escape");
+            }
+            return self.character_escape(true);
+        }
+        if "()[]{}/-|".contains(ch) {
+            return self.err("Invalid character in character class");
+        }
+        let next = self.peek_at(1);
+        if next == Some(c) && "&!#$%*+,.:;<=>?@^`~".contains(ch) {
+            return self.err("Invalid set operation in character class");
+        }
+        self.i += 1;
+        Ok(c)
     }
 
     fn maxc(&self) -> u32 {
@@ -876,6 +1197,11 @@ impl<'a> Parser<'a> {
 enum ClassAtom {
     Char(u32),
     Set(CharSet, bool),
+}
+
+enum VOperand {
+    Char(u32),
+    Set(CharSet, Vec<Vec<u32>>),
 }
 
 fn set_node((s, neg): (CharSet, bool)) -> Node {
@@ -981,17 +1307,22 @@ fn canon_set(set: &CharSet, umode: bool) -> CharSet {
 
 #[derive(Debug, Clone)]
 enum Inst {
-    Char(u32, bool),
-    Set(usize, bool, bool),
+    /// (char, backward, ignore_case)
+    Char(u32, bool, bool),
+    /// (set, negated, backward, ignore_case)
+    Set(usize, bool, bool, bool),
     Any(bool),
     Split(usize, usize),
     Jmp(usize),
     Save(usize),
     ClearCaps(usize, usize),
-    LineStart,
-    LineEnd,
-    WordB(bool),
-    BackRef(Vec<usize>, bool),
+    /// Multiline flag.
+    LineStart(bool),
+    LineEnd(bool),
+    /// (want boundary, ignore_case)
+    WordB(bool, bool),
+    /// (groups, backward, ignore_case)
+    BackRef(Vec<usize>, bool, bool),
     Look {
         negate: bool,
         end: usize,
@@ -1056,7 +1387,9 @@ fn cap_range(n: &Node, lo: &mut usize, hi: &mut usize) {
             cap_range(b, lo, hi);
         }
         Node::Seq(v) | Node::Alt(v) => v.iter().for_each(|x| cap_range(x, lo, hi)),
-        Node::Look { node, .. } | Node::Repeat { node, .. } => cap_range(node, lo, hi),
+        Node::Look { node, .. } | Node::Repeat { node, .. } | Node::Mod { node, .. } => {
+            cap_range(node, lo, hi)
+        }
         _ => {}
     }
 }
@@ -1078,21 +1411,35 @@ impl<'a> Compiler<'a> {
     fn node(&mut self, n: &Node, back: bool) {
         match n {
             Node::Empty => {}
+            Node::Mod { node, ic, ml, dot } => {
+                let saved = self.flags;
+                if let Some(v) = ic {
+                    self.flags.ignore_case = *v;
+                }
+                if let Some(v) = ml {
+                    self.flags.multiline = *v;
+                }
+                if let Some(v) = dot {
+                    self.flags.dot_all = *v;
+                }
+                self.node(node, back);
+                self.flags = saved;
+            }
             Node::Char(c) => {
                 let c = canonicalize(*c, self.flags.umode(), self.flags.ignore_case);
-                self.emit(Inst::Char(c, back));
+                self.emit(Inst::Char(c, back, self.flags.ignore_case));
             }
             Node::Any => {
                 if self.flags.dot_all {
                     let i = self.set(CharSet(vec![(0, 0x10FFFF)]));
-                    self.emit(Inst::Set(i, false, back));
+                    self.emit(Inst::Set(i, false, back, self.flags.ignore_case));
                 } else {
                     self.emit(Inst::Any(back));
                 }
             }
             Node::Class(s, neg) => {
                 let i = self.set(s.clone());
-                self.emit(Inst::Set(i, *neg, back));
+                self.emit(Inst::Set(i, *neg, back, self.flags.ignore_case));
             }
             Node::Seq(v) => {
                 if back {
@@ -1151,7 +1498,7 @@ impl<'a> Compiler<'a> {
                 };
             }
             Node::BackRef(i) => {
-                self.emit(Inst::BackRef(vec![*i], back));
+                self.emit(Inst::BackRef(vec![*i], back, self.flags.ignore_case));
             }
             Node::NamedRef(name) => {
                 let idx: Vec<usize> = self
@@ -1160,16 +1507,16 @@ impl<'a> Compiler<'a> {
                     .filter(|(n, _)| n == name)
                     .map(|(_, i)| *i)
                     .collect();
-                self.emit(Inst::BackRef(idx, back));
+                self.emit(Inst::BackRef(idx, back, self.flags.ignore_case));
             }
             Node::LineStart => {
-                self.emit(Inst::LineStart);
+                self.emit(Inst::LineStart(self.flags.multiline));
             }
             Node::LineEnd => {
-                self.emit(Inst::LineEnd);
+                self.emit(Inst::LineEnd(self.flags.multiline));
             }
             Node::WordB(b) => {
-                self.emit(Inst::WordB(*b));
+                self.emit(Inst::WordB(*b, self.flags.ignore_case));
             }
             Node::Repeat {
                 node,
@@ -1334,7 +1681,9 @@ fn check_names(node: &Node, names: &[(String, usize)]) -> Result<(), ReError> {
                 groups_in(b, out);
             }
             Node::Seq(v) | Node::Alt(v) => v.iter().for_each(|x| groups_in(x, out)),
-            Node::Look { node, .. } | Node::Repeat { node, .. } => groups_in(node, out),
+            Node::Look { node, .. } | Node::Repeat { node, .. } | Node::Mod { node, .. } => {
+                groups_in(node, out)
+            }
             _ => {}
         }
     }
@@ -1364,7 +1713,10 @@ fn check_names(node: &Node, names: &[(String, usize)]) -> Result<(), ReError> {
                 }
                 true
             }
-            Node::Group(b2, _) | Node::Look { node: b2, .. } | Node::Repeat { node: b2, .. } => {
+            Node::Group(b2, _)
+            | Node::Look { node: b2, .. }
+            | Node::Repeat { node: b2, .. }
+            | Node::Mod { node: b2, .. } => {
                 let mut o = vec![];
                 groups_in(b2, &mut o);
                 if o.contains(&a) && o.contains(&b) {
@@ -1395,7 +1747,9 @@ fn check_named_refs(node: &Node, names: &[(String, usize)]) -> Result<(), ReErro
         ))),
         Node::Group(b, _) => check_named_refs(b, names),
         Node::Seq(v) | Node::Alt(v) => v.iter().try_for_each(|x| check_named_refs(x, names)),
-        Node::Look { node, .. } | Node::Repeat { node, .. } => check_named_refs(node, names),
+        Node::Look { node, .. } | Node::Repeat { node, .. } | Node::Mod { node, .. } => {
+            check_named_refs(node, names)
+        }
         _ => Ok(()),
     }
 }
@@ -1450,9 +1804,9 @@ fn is_line_term(c: u32) -> bool {
 }
 
 impl Program {
-    fn word_char(&self, c: u32) -> bool {
+    fn word_char(&self, c: u32, ic: bool) -> bool {
         let w = matches!(c, 0x30..=0x39 | 0x41..=0x5a | 0x5f | 0x61..=0x7a);
-        w || (self.flags.umode() && self.flags.ignore_case && (c == 0x17f || c == 0x212a))
+        w || (self.flags.umode() && ic && (c == 0x17f || c == 0x212a))
     }
 
     /// Character at `pos` going forward (or ending at `pos` going backward): (value, width).
@@ -1487,16 +1841,16 @@ impl Program {
     fn single(&self, m: &Inst, s: &[u16], pos: usize, back: bool) -> Option<usize> {
         let (x, w) = self.char_at(s, pos, back)?;
         let ok = match m {
-            Inst::Char(c, _) => self.canon(x) == *c,
+            Inst::Char(c, _, ic) => self.canon_ic(x, *ic) == *c,
             Inst::Any(_) => !is_line_term(x),
-            Inst::Set(i, neg, _) => self.sets[*i].contains(self.canon(x)) != *neg,
+            Inst::Set(i, neg, _, ic) => self.sets[*i].contains(self.canon_ic(x, *ic)) != *neg,
             _ => false,
         };
         ok.then(|| if back { pos - w } else { pos + w })
     }
 
-    fn canon(&self, c: u32) -> u32 {
-        canonicalize(c, self.flags.umode(), self.flags.ignore_case)
+    fn canon_ic(&self, c: u32, ic: bool) -> u32 {
+        canonicalize(c, self.flags.umode(), ic)
     }
 
     /// Try to match starting exactly at `start`. Err(BudgetExhausted) when the step budget is exhausted.
@@ -1635,8 +1989,8 @@ impl Program {
             match &self.insts[pc] {
                 Inst::Match => return Ok(Some(pos)),
                 Inst::LookEnd => return Ok(Some(pos)),
-                Inst::Char(c, back) => match self.char_at(s, pos, *back) {
-                    Some((x, w)) if self.canon(x) == *c => {
+                Inst::Char(c, back, ic) => match self.char_at(s, pos, *back) {
+                    Some((x, w)) if self.canon_ic(x, *ic) == *c => {
                         pos = if *back { pos - w } else { pos + w };
                         pc += 1;
                     }
@@ -1649,8 +2003,8 @@ impl Program {
                     }
                     _ => fail!(),
                 },
-                Inst::Set(i, neg, back) => match self.char_at(s, pos, *back) {
-                    Some((x, w)) if self.sets[*i].contains(self.canon(x)) != *neg => {
+                Inst::Set(i, neg, back, ic) => match self.char_at(s, pos, *back) {
+                    Some((x, w)) if self.sets[*i].contains(self.canon_ic(x, *ic)) != *neg => {
                         pos = if *back { pos - w } else { pos + w };
                         pc += 1;
                     }
@@ -1749,30 +2103,29 @@ impl Program {
                     }
                     pc += 1;
                 }
-                Inst::LineStart => {
-                    let ok = pos == 0 || (self.flags.multiline && is_line_term(s[pos - 1] as u32));
+                Inst::LineStart(ml) => {
+                    let ok = pos == 0 || (*ml && is_line_term(s[pos - 1] as u32));
                     if !ok {
                         fail!();
                     }
                     pc += 1;
                 }
-                Inst::LineEnd => {
-                    let ok =
-                        pos == s.len() || (self.flags.multiline && is_line_term(s[pos] as u32));
+                Inst::LineEnd(ml) => {
+                    let ok = pos == s.len() || (*ml && is_line_term(s[pos] as u32));
                     if !ok {
                         fail!();
                     }
                     pc += 1;
                 }
-                Inst::WordB(want) => {
-                    let a = pos > 0 && self.word_char(s[pos - 1] as u32);
-                    let b = pos < s.len() && self.word_char(s[pos] as u32);
+                Inst::WordB(want, ic) => {
+                    let a = pos > 0 && self.word_char(s[pos - 1] as u32, *ic);
+                    let b = pos < s.len() && self.word_char(s[pos] as u32, *ic);
                     if (a != b) != *want {
                         fail!();
                     }
                     pc += 1;
                 }
-                Inst::BackRef(groups, back) => {
+                Inst::BackRef(groups, back, ic) => {
                     // The first participating group with this name / index.
                     let mut span = None;
                     for g in groups {
@@ -1789,12 +2142,14 @@ impl Program {
                     let ok = if *back {
                         pos >= len
                             && (0..len).all(|k| {
-                                self.canon(s[a + k] as u32) == self.canon(s[pos - len + k] as u32)
+                                self.canon_ic(s[a + k] as u32, *ic)
+                                    == self.canon_ic(s[pos - len + k] as u32, *ic)
                             })
                     } else {
                         pos + len <= s.len()
                             && (0..len).all(|k| {
-                                self.canon(s[a + k] as u32) == self.canon(s[pos + k] as u32)
+                                self.canon_ic(s[a + k] as u32, *ic)
+                                    == self.canon_ic(s[pos + k] as u32, *ic)
                             })
                     };
                     if !ok {

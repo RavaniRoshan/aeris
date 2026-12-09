@@ -488,6 +488,15 @@ pub fn install(vm: &mut Vm) {
     let sp = vm.native("get [Symbol.species]", |_, t, _| Ok(t), 0, false);
     let k = PKey::Y(vm.wks.species.clone());
     vm.define_accessor(ctor, k, Value::Obj(sp), true, CONFIGURABLE);
+    vm.define_native(
+        ctor,
+        "escape",
+        |vm, _, a| match arg(a, 0) {
+            Value::Str(s) => vm.make_str(regexp_escape(&s)),
+            _ => Err(vm.error("TypeError", "RegExp.escape requires a string".into())),
+        },
+        1,
+    );
 
     vm.define_native(
         proto,
@@ -1320,4 +1329,62 @@ fn string_replace(vm: &mut Vm, t: Value, a: &[Value], all: bool) -> Result<Value
     }
     out.extend_from_slice(&s[end_last.min(s.len())..]);
     vm.make_str(out)
+}
+
+/// RegExp.escape (ECMA-262 22.2.5.1) over UTF-16 code units.
+fn regexp_escape(s: &[u16]) -> Vec<u16> {
+    fn push_str(out: &mut Vec<u16>, t: &str) {
+        out.extend(t.encode_utf16());
+    }
+    let mut out: Vec<u16> = vec![];
+    let mut i = 0;
+    while i < s.len() {
+        // Code point (lone surrogates stay single units).
+        let u = s[i];
+        let (c, n) = if (0xD800..0xDC00).contains(&u)
+            && s.get(i + 1).is_some_and(|l| (0xDC00..0xE000).contains(l))
+        {
+            (
+                0x10000 + ((u as u32 - 0xD800) << 10) + (s[i + 1] as u32 - 0xDC00),
+                2,
+            )
+        } else {
+            (u as u32, 1)
+        };
+        let ch = char::from_u32(c);
+        if out.is_empty() && ch.is_some_and(|x| x.is_ascii_alphanumeric()) {
+            push_str(&mut out, &format!("\\x{c:02x}"));
+        } else if ch.is_some_and(|x| "^$\\.*+?()[]{}|/".contains(x)) {
+            out.push('\\' as u16);
+            out.push(c as u16);
+        } else if let Some(e) = match c {
+            9 => Some('t'),
+            10 => Some('n'),
+            11 => Some('v'),
+            12 => Some('f'),
+            13 => Some('r'),
+            _ => None,
+        } {
+            out.push('\\' as u16);
+            out.push(e as u16);
+        } else {
+            let other = ch.is_some_and(|x| ",-=<>#&!%:;@~'`\"".contains(x));
+            let white = matches!(c, 0x9 | 0xB | 0xC | 0xFEFF | 0xA | 0xD | 0x2028 | 0x2029)
+                || ch.is_some_and(aeris_unicode::is_space_separator);
+            let surrogate = (0xD800..0xE000).contains(&c);
+            if other || white || surrogate {
+                if c <= 0xFF {
+                    push_str(&mut out, &format!("\\x{c:02x}"));
+                } else {
+                    for &cu in &s[i..i + n] {
+                        push_str(&mut out, &format!("\\u{cu:04x}"));
+                    }
+                }
+            } else {
+                out.extend_from_slice(&s[i..i + n]);
+            }
+        }
+        i += n;
+    }
+    out
 }

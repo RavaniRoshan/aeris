@@ -758,3 +758,31 @@ fn string_length_limit_checked_before_allocation() {
     );
     assert_eq!(out, "RangeError,RangeError,RangeError,RangeError");
 }
+
+#[test]
+fn regexp_v_flag_modifiers_and_escape() {
+    assert_eq!(
+        run(
+            r#"console.log(/[\p{L}--[a-z]]/v.test("a"), /[\p{L}--[a-z]]/v.test("A"), /[[a-z]&&[aeiou]]+/v.exec("xyzaeb")[0], /^[\q{abc|d}x]$/v.test("abc"), /[\q{ab|c}]/v.exec("abc")[0])"#
+        ),
+        "false true ae true ab"
+    );
+    assert_eq!(
+        run(
+            r#"var r = []; for (var p of ["[a&&&b]", "[a-z&&b]", "[^\\q{ab}]", "[(]", "[a--]"]) { try { new RegExp(p, "v"); r.push("ok"); } catch (e) { r.push(e.name); } } console.log(r.join())"#
+        ),
+        "SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError"
+    );
+    assert_eq!(
+        run(
+            r#"console.log(/a(?i:b)c/.test("aBc"), /a(?i:b)c/.test("aBC"), /(?-i:a)b/i.test("aB"), /(?-i:a)b/i.test("AB"), /(?m:^b)/.test("a\nb"), /(?s:.)/.test("\n"))"#
+        ),
+        "true false true false true true"
+    );
+    assert_eq!(
+        run(
+            r#"var r = []; for (var p of ["(?ii:a)", "(?-:a)", "(?i-i:a)", "(?i)a"]) { try { new RegExp(p); r.push("ok"); } catch (e) { r.push(e.name); } } console.log(r.join(), RegExp.escape("1.5 $x"), RegExp.escape("a-b"))"#
+        ),
+        "SyntaxError,SyntaxError,SyntaxError,SyntaxError \\x31\\.5\\x20\\$x \\x61\\x2db"
+    );
+}
