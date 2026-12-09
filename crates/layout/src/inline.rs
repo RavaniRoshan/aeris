@@ -117,7 +117,7 @@ impl<'a> Engine<'a> {
 
     fn space_width(&self, b: BoxId, text: &str) -> f32 {
         let s = self.style(b);
-        let (w, _) = self.word_width(s, text);
+        let (w, _) = self.word_width(&s, text);
         let n = text.chars().filter(|c| *c == ' ' || *c == '\u{a0}').count() as f32;
         w + n * s.word_spacing.resolve(Some(s.font_size)).unwrap_or(0.0)
     }
@@ -235,7 +235,7 @@ impl<'a> Engine<'a> {
 
     fn edge_w(&self, b: BoxId, cbw: f32, start: bool) -> f32 {
         let s = self.style(b);
-        let (e, _) = edges(s, cbw);
+        let (e, _) = edges(&s, cbw);
         let i = if start { 3 } else { 1 };
         e.m[i] + e.b[i] + e.p[i]
     }
@@ -294,7 +294,7 @@ impl<'a> Engine<'a> {
         for t in &toks {
             match t {
                 Tok::Word { b, text } => {
-                    let (w, _) = self.word_width(self.style(*b), text);
+                    let (w, _) = self.word_width(&self.style(*b), text);
                     line += pending_space + w;
                     pending_space = 0.0;
                     word += w;

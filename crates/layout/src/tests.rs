@@ -93,3 +93,19 @@ fn generated_content_and_list_markers() {
     assert!(d.iter().any(|x| x.starts_with("text \"a1\"")), "{d:?}");
     assert!(d.iter().any(|x| x.starts_with("text \"1. \"")), "{d:?}");
 }
+
+#[test]
+fn table_columns_rows_and_spans() {
+    let l = lay("<body style='margin:0'><table style='border-spacing:2px'><tr><td style='width:50px;height:20px'></td><td rowspan=2 style='width:30px'></td></tr><tr><td style='height:10px'></td></tr></table>");
+    let d = lines(&l);
+    // Columns 50+2 (td padding 1px each side) and 30+2 wide, spacing 2px: table 2+52+2+32+2 = 90.
+    assert!(
+        d.iter().any(|x| x.starts_with("block <table> 0,0 90x")),
+        "{d:?}"
+    );
+    // Second-row cell sits below the first row: 2 + 22 + 2 = 26.
+    assert!(
+        d.iter().any(|x| x.starts_with("block <td> 2,26 52x12")),
+        "{d:?}"
+    );
+}

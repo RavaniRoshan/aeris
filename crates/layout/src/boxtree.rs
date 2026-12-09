@@ -40,6 +40,8 @@ pub(crate) struct LBox {
     pub children: Vec<BoxId>,
     /// Element local name ("" for anonymous and generated boxes).
     pub name: String,
+    /// Table cells: (colspan, rowspan; 0 = to the end of the row group). Columns: span.
+    pub span: (u32, u32),
 }
 
 /// Decoded image (premultiplied RGBA8) supplied by the embedder.
@@ -207,12 +209,29 @@ impl Builder<'_> {
                 }
             }
         }
+        let mut span = (1, 1);
+        if let Some(n) = node {
+            let num = |k: &str| {
+                self.doc
+                    .attr(n, k)
+                    .and_then(|v| v.trim().parse::<u32>().ok())
+            };
+            if matches!(kind, BoxKind::TableCell) {
+                span = (
+                    num("colspan").unwrap_or(1).clamp(1, 1000),
+                    num("rowspan").unwrap_or(1).min(65534),
+                );
+            } else if matches!(kind, BoxKind::TableColumn | BoxKind::TableColumnGroup) {
+                span = (num("span").unwrap_or(1).clamp(1, 1000), 1);
+            }
+        }
         self.t.boxes.push(LBox {
             kind,
             style,
             node,
             children: vec![],
             name,
+            span,
         });
         self.t.boxes.len() - 1
     }
@@ -541,6 +560,16 @@ impl Builder<'_> {
             self.fixup(k);
         }
         let kind = self.t.boxes[b].kind.clone();
+        match kind {
+            BoxKind::Table => return self.fix_table(b),
+            BoxKind::TableRowGroup => return self.fix_group(b),
+            BoxKind::TableRow => return self.fix_row(b),
+            _ => {}
+        }
+        if !matches!(kind, BoxKind::Inline) {
+            self.wrap_orphans(b);
+        }
+        let kids = self.t.boxes[b].children.clone();
         if !matches!(
             kind,
             BoxKind::Block | BoxKind::TableCell | BoxKind::TableCaption | BoxKind::Flex
@@ -596,6 +625,169 @@ impl Builder<'_> {
             }
         }
         self.flush_run(b, &mut run, &mut out);
+        self.t.boxes[b].children = out;
+    }
+
+    fn is_table_part(&self, b: BoxId) -> bool {
+        matches!(
+            self.t.boxes[b].kind,
+            BoxKind::TableRowGroup
+                | BoxKind::TableRow
+                | BoxKind::TableCell
+                | BoxKind::TableCaption
+                | BoxKind::TableColumn
+                | BoxKind::TableColumnGroup
+        )
+    }
+
+    fn anon(&mut self, parent: BoxId, kind: BoxKind, display: Display, kids: Vec<BoxId>) -> BoxId {
+        let st = Rc::new(self.t.boxes[parent].style.anonymous_child(display));
+        let a = self.new_box(kind, st, None);
+        self.t.boxes[a].children = kids;
+        a
+    }
+
+    /// CSS 2.2 17.2.1 rule 3: orphan table-internal boxes get an anonymous table parent.
+    fn wrap_orphans(&mut self, b: BoxId) {
+        let kids = self.t.boxes[b].children.clone();
+        if !kids.iter().any(|k| self.is_table_part(*k)) {
+            return;
+        }
+        let mut out = vec![];
+        let mut run: Vec<BoxId> = vec![];
+        for k in kids {
+            if self.is_table_part(k) || (!run.is_empty() && self.is_collapsible_ws(k)) {
+                run.push(k);
+            } else {
+                if !run.is_empty() {
+                    let t = self.anon(b, BoxKind::Table, Display::Table, std::mem::take(&mut run));
+                    self.fix_table(t);
+                    out.push(t);
+                }
+                out.push(k);
+            }
+        }
+        if !run.is_empty() {
+            let t = self.anon(b, BoxKind::Table, Display::Table, run);
+            self.fix_table(t);
+            out.push(t);
+        }
+        self.t.boxes[b].children = out;
+    }
+
+    fn fix_table(&mut self, b: BoxId) {
+        let kids = self.t.boxes[b].children.clone();
+        let mut out = vec![];
+        let mut rows: Vec<BoxId> = vec![];
+        let mut cells: Vec<BoxId> = vec![];
+        let flush_cells = |this: &mut Self, cells: &mut Vec<BoxId>, rows: &mut Vec<BoxId>| {
+            if cells.is_empty() {
+                return;
+            }
+            if cells.iter().all(|c| this.is_collapsible_ws(*c)) {
+                cells.clear();
+                return;
+            }
+            let r = this.anon(
+                b,
+                BoxKind::TableRow,
+                Display::TableRow,
+                std::mem::take(cells),
+            );
+            this.fix_row(r);
+            rows.push(r);
+        };
+        let flush_rows = |this: &mut Self, rows: &mut Vec<BoxId>, out: &mut Vec<BoxId>| {
+            if rows.is_empty() {
+                return;
+            }
+            let g = this.anon(
+                b,
+                BoxKind::TableRowGroup,
+                Display::TableRowGroup,
+                std::mem::take(rows),
+            );
+            out.push(g);
+        };
+        for k in kids {
+            match self.t.boxes[k].kind {
+                BoxKind::TableCaption
+                | BoxKind::TableColumnGroup
+                | BoxKind::TableColumn
+                | BoxKind::TableRowGroup => {
+                    flush_cells(self, &mut cells, &mut rows);
+                    flush_rows(self, &mut rows, &mut out);
+                    out.push(k);
+                }
+                BoxKind::TableRow => {
+                    flush_cells(self, &mut cells, &mut rows);
+                    rows.push(k);
+                }
+                _ => cells.push(k),
+            }
+        }
+        flush_cells(self, &mut cells, &mut rows);
+        flush_rows(self, &mut rows, &mut out);
+        self.t.boxes[b].children = out;
+    }
+
+    fn fix_group(&mut self, b: BoxId) {
+        let kids = self.t.boxes[b].children.clone();
+        let mut out = vec![];
+        let mut cells = vec![];
+        for k in kids {
+            if self.t.boxes[k].kind == BoxKind::TableRow {
+                if !cells.is_empty() && !cells.iter().all(|c| self.is_collapsible_ws(*c)) {
+                    let r = self.anon(
+                        b,
+                        BoxKind::TableRow,
+                        Display::TableRow,
+                        std::mem::take(&mut cells),
+                    );
+                    self.fix_row(r);
+                    out.push(r);
+                }
+                cells.clear();
+                out.push(k);
+            } else {
+                cells.push(k);
+            }
+        }
+        if !cells.is_empty() && !cells.iter().all(|c| self.is_collapsible_ws(*c)) {
+            let r = self.anon(b, BoxKind::TableRow, Display::TableRow, cells);
+            self.fix_row(r);
+            out.push(r);
+        }
+        self.t.boxes[b].children = out;
+    }
+
+    fn fix_row(&mut self, b: BoxId) {
+        let kids = self.t.boxes[b].children.clone();
+        let mut out = vec![];
+        let mut run = vec![];
+        for k in kids {
+            if self.t.boxes[k].kind == BoxKind::TableCell {
+                if !run.is_empty() && !run.iter().all(|c| self.is_collapsible_ws(*c)) {
+                    let c = self.anon(
+                        b,
+                        BoxKind::TableCell,
+                        Display::TableCell,
+                        std::mem::take(&mut run),
+                    );
+                    self.fixup(c);
+                    out.push(c);
+                }
+                run.clear();
+                out.push(k);
+            } else {
+                run.push(k);
+            }
+        }
+        if !run.is_empty() && !run.iter().all(|c| self.is_collapsible_ws(*c)) {
+            let c = self.anon(b, BoxKind::TableCell, Display::TableCell, run);
+            self.fixup(c);
+            out.push(c);
+        }
         self.t.boxes[b].children = out;
     }
 

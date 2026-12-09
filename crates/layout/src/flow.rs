@@ -227,10 +227,14 @@ pub(crate) struct Engine<'a> {
     pub unsupported: Vec<String>,
     pub max_bottom: f32,
     intrinsic_cache: std::collections::HashMap<BoxId, (f32, f32)>,
-    #[allow(clippy::type_complexity)]
-    pub(crate) atomic_cache:
-        std::collections::HashMap<(BoxId, u32, Option<u32>), (Fragment, f32, f32, f32)>,
+    pub(crate) style_override: std::collections::HashMap<BoxId, Rc<ComputedStyle>>,
+    pub(crate) atomic_cache: std::collections::HashMap<AtomicKey, AtomicOut>,
 }
+
+/// (box, containing-block width bits, containing-block height bits)
+pub(crate) type AtomicKey = (BoxId, u32, Option<u32>);
+/// (fragment, outer width, outer height, baseline offset)
+pub(crate) type AtomicOut = (Fragment, f32, f32, f32);
 
 /// Placeholder fragment for an out-of-flow positioned box at its static position.
 pub(crate) const ABS_PLACEHOLDER: &str = "%abspos";
@@ -245,6 +249,7 @@ impl<'a> Engine<'a> {
             max_bottom: 0.0,
             intrinsic_cache: Default::default(),
             atomic_cache: Default::default(),
+            style_override: Default::default(),
         }
     }
     pub fn note(&mut self, s: impl Into<String>) {
@@ -253,8 +258,12 @@ impl<'a> Engine<'a> {
             self.unsupported.push(s);
         }
     }
-    pub fn style(&self, b: BoxId) -> &'a Rc<ComputedStyle> {
-        &self.t.boxes[b].style
+    /// Style used for layout (table cells in the collapsing border model get overrides).
+    pub fn style(&self, b: BoxId) -> Rc<ComputedStyle> {
+        if let Some(s) = self.style_override.get(&b) {
+            return s.clone();
+        }
+        self.t.boxes[b].style.clone()
     }
 
     /// The box establishes a new block formatting context for its contents.
