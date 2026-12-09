@@ -9,7 +9,7 @@ use aeris_layout::{DisplayList, Glyph, Item, Rgba};
 use aeris_text::{FaceInfo, FontCatalog};
 use std::io::{Read, Write};
 
-pub const PROTOCOL_VERSION: u32 = 10;
+pub const PROTOCOL_VERSION: u32 = 11;
 pub const MAX_MESSAGE: usize = 64 << 20;
 pub const MAX_ITEMS: usize = 2_000_000;
 pub const MAX_GLYPHS: usize = 8_000_000;
@@ -120,6 +120,11 @@ pub enum InputEvent {
     /// Pointer moved to (x, y) in document coordinates (drives `:hover` and mouse
     /// over/out/enter/leave/move events).
     MouseMove {
+        x: f32,
+        y: f32,
+    },
+    /// The user scrolled the viewport to (x, y) CSS px (fires `scroll` in the page).
+    Scroll {
         x: f32,
         y: f32,
     },
@@ -235,6 +240,9 @@ pub enum ToBrowser {
         /// The user has edited form controls (unsaved state: protects the tab from
         /// hibernation).
         edited_forms: bool,
+        /// Viewport scroll position requested by script (`scrollTo`, `scrollIntoView`, ...),
+        /// clamped by the renderer; finite, non-negative CSS px.
+        scroll_to: Option<(f32, f32)>,
     },
     LoadError {
         doc: DocId,
@@ -693,6 +701,11 @@ impl ToRenderer {
                         e.f32(*x);
                         e.f32(*y);
                     }
+                    InputEvent::Scroll { x, y } => {
+                        e.u8(4);
+                        e.f32(*x);
+                        e.f32(*y);
+                    }
                     InputEvent::Key { down, key, code } => {
                         e.u8(2);
                         e.bool(*down);
@@ -824,6 +837,13 @@ impl ToRenderer {
                         }
                         InputEvent::MouseMove { x, y }
                     }
+                    4 => {
+                        let (x, y) = (d.f32()?, d.f32()?);
+                        if !(x.is_finite() && y.is_finite() && x >= 0.0 && y >= 0.0) {
+                            return Err(IpcError::Malformed("scroll position"));
+                        }
+                        InputEvent::Scroll { x, y }
+                    }
                     _ => return Err(IpcError::Malformed("input event tag")),
                 };
                 ToRenderer::Input { doc, epoch, event }
@@ -871,6 +891,7 @@ impl ToBrowser {
                 title,
                 navigate,
                 edited_forms,
+                scroll_to,
             } => {
                 e.u8(4);
                 e.u64(doc.0);
@@ -886,6 +907,10 @@ impl ToBrowser {
                 e.bool(navigate.is_some());
                 e.str(navigate.as_deref().unwrap_or(""));
                 e.bool(*edited_forms);
+                e.bool(scroll_to.is_some());
+                let (sx, sy) = scroll_to.unwrap_or((0.0, 0.0));
+                e.f32(sx);
+                e.f32(sy);
             }
             ToBrowser::LoadError {
                 doc,
@@ -974,6 +999,12 @@ impl ToBrowser {
                 }
                 let navigate = has_nav.then_some(nav);
                 let edited_forms = d.bool()?;
+                let has_scroll = d.bool()?;
+                let (sx, sy) = (d.f32()?, d.f32()?);
+                if !(sx.is_finite() && sy.is_finite() && sx >= 0.0 && sy >= 0.0) {
+                    return Err(IpcError::Malformed("scroll position"));
+                }
+                let scroll_to = has_scroll.then_some((sx, sy));
                 ToBrowser::Frame {
                     doc,
                     epoch,
@@ -983,6 +1014,7 @@ impl ToBrowser {
                     title,
                     navigate,
                     edited_forms,
+                    scroll_to,
                 }
             }
             5 => ToBrowser::LoadError {
@@ -1275,6 +1307,11 @@ mod tests {
             ToRenderer::Input {
                 doc: DocId(7),
                 epoch: 3,
+                event: InputEvent::Scroll { x: 0.0, y: 300.0 },
+            },
+            ToRenderer::Input {
+                doc: DocId(7),
+                epoch: 3,
                 event: InputEvent::Key {
                     down: true,
                     key: "Enter".into(),
@@ -1306,6 +1343,7 @@ mod tests {
                 title: "T".into(),
                 navigate: Some("http://127.0.0.1/".into()),
                 edited_forms: true,
+                scroll_to: Some((0.0, 120.5)),
             },
             ToBrowser::LoadError {
                 doc: DocId(1),
@@ -1389,6 +1427,7 @@ mod tests {
             title: String::new(),
             navigate: None,
             edited_forms: false,
+            scroll_to: None,
         }
         .encode();
         for n in 0..full.len() {

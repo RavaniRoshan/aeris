@@ -366,3 +366,66 @@ fn fetch_text_json_headers_and_errors() {
         ]
     );
 }
+
+/// FakeLayout with a 2000 px tall document.
+struct TallLayout;
+impl LayoutQueries for TallLayout {
+    fn boxes(&mut self, doc: &Document, node: NodeId) -> Vec<BoxGeom> {
+        FakeLayout.boxes(doc, node)
+    }
+    fn computed_style(&mut self, doc: &Document, node: NodeId) -> Option<Vec<(String, String)>> {
+        FakeLayout.computed_style(doc, node)
+    }
+    fn element_at(&mut self, doc: &Document, x: f32, y: f32) -> Option<NodeId> {
+        FakeLayout.element_at(doc, x, y)
+    }
+    fn viewport(&self) -> (f32, f32) {
+        (800.0, 600.0)
+    }
+    fn content_size(&mut self, _: &Document) -> (f32, f32) {
+        (800.0, 2000.0)
+    }
+}
+
+#[test]
+fn window_scroll_position_requests_and_events() {
+    let html = "<body><div id=b30></div><script>
+        var de = document.documentElement;
+        console.log(scrollY, de.scrollTop, document.scrollingElement === de, de.scrollHeight);
+        addEventListener('scroll', function () { console.log('scroll', scrollX, scrollY); });
+        scrollTo(0, 100);
+        console.log(scrollY, pageYOffset, de.scrollTop, document.getElementById('b30').getBoundingClientRect().y);
+        scrollBy({top: 5000});
+        console.log(scrollY);
+        window.scroll(0, -5);
+        de.scrollTop = 40;
+        console.log(scrollY);
+        document.getElementById('b30').scrollIntoView();
+        console.log(scrollY);
+        </script>";
+    let doc = aeris_dom::parse(html, aeris_html::Limits::default()).unwrap();
+    let (mut page, run) = Page::load(
+        doc,
+        aeris_js::Limits::default(),
+        Box::new(TallLayout),
+        Box::new(NoScripts),
+        "about:blank",
+    );
+    assert_eq!(run.errors, Vec::<String>::new());
+    assert_eq!(
+        run.console,
+        vec!["0 0 true 2000", "100 100 100 -40", "1400", "40", "60"]
+    );
+    // The browser applies the final position; one scroll event fires for the batch.
+    assert_eq!(page.take_scroll_request(), Some((0.0, 60.0)));
+    assert_eq!(page.take_scroll_request(), None);
+    let r = page.fire_scroll_event();
+    assert_eq!(r.console, vec!["scroll 0 60"]);
+    assert!(page.fire_scroll_event().console.is_empty());
+    // User scrolling (from the browser) updates the position without a request.
+    let r = page.set_scroll(0.0, 250.0);
+    assert_eq!(r.console, vec!["scroll 0 250"]);
+    assert_eq!(page.take_scroll_request(), None);
+    let r = page.set_scroll(0.0, 250.0);
+    assert!(r.console.is_empty());
+}

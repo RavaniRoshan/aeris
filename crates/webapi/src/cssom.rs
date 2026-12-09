@@ -4,8 +4,11 @@
 //!
 //! Layout lives outside this crate: the embedder supplies a [`LayoutQueries`] implementation
 //! that styles and lays out the current document on demand (cached by `Document::epoch`).
-//! Deviations: coordinates are document coordinates (pages do not scroll in the renderer,
-//! so `scrollX/Y` are 0); getComputedStyle returns a snapshot, not a live object.
+//! Viewport scrolling: the scroll position lives in the realm (`scrollX/Y`, `scrollTo/By`,
+//! `Element.scrollIntoView`, root `scrollTop/Left`); the embedder takes script requests and
+//! reports user scrolling. Rects and MouseEvent client coordinates are viewport-relative.
+//! Deviations: no scroll containers inside the page (`overflow: scroll/auto` elements report
+//! 0 and cannot be scrolled), no smooth scrolling; getComputedStyle returns a snapshot.
 use super::*;
 
 /// One CSS box fragment of an element, in CSS px document coordinates.
@@ -29,6 +32,71 @@ pub trait LayoutQueries {
     fn element_at(&mut self, doc: &Document, x: f32, y: f32) -> Option<NodeId>;
     /// Viewport size in CSS px.
     fn viewport(&self) -> (f32, f32);
+    /// Size of the document's scrollable overflow (at least the viewport).
+    fn content_size(&mut self, _doc: &Document) -> (f32, f32) {
+        self.viewport()
+    }
+}
+
+/// Set the viewport scroll position, clamped to [0, content - viewport].
+pub(crate) fn clamp_scroll(
+    sc: &mut ScrollState,
+    layout: &mut dyn LayoutQueries,
+    doc: &Document,
+    x: f32,
+    y: f32,
+) {
+    let (vw, vh) = layout.viewport();
+    let (cw, ch) = layout.content_size(doc);
+    let fix = |v: f32, max: f32| {
+        if v.is_finite() {
+            v.clamp(0.0, max.max(0.0))
+        } else {
+            0.0
+        }
+    };
+    sc.pos = (fix(x, cw - vw), fix(y, ch - vh));
+}
+
+fn request_scroll(h: &mut DomHost, x: f32, y: f32) {
+    clamp_scroll(&mut h.sc, &mut *h.layout, &h.doc, x, y);
+    h.sc.request = Some(h.sc.pos);
+}
+
+/// Arguments of scrollTo/scroll/scrollBy: `(x, y)` or a ScrollToOptions dictionary
+/// (`left`/`top`; missing members are None). `behavior` is ignored (instant scrolling).
+fn scroll_args(vm: &mut Vm, a: &[Value]) -> Result<(Option<f32>, Option<f32>), Abrupt> {
+    let num = |vm: &mut Vm, v: &Value| -> Result<f32, Abrupt> {
+        let n = vm.to_number(v)?;
+        Ok(if n.is_finite() { n as f32 } else { 0.0 })
+    };
+    match a {
+        [o @ Value::Obj(_)] => {
+            let l = vm.get(o, &key("left"))?;
+            let t = vm.get(o, &key("top"))?;
+            let l = if l == Value::Undefined {
+                None
+            } else {
+                Some(num(vm, &l)?)
+            };
+            let t = if t == Value::Undefined {
+                None
+            } else {
+                Some(num(vm, &t)?)
+            };
+            Ok((l, t))
+        }
+        [] | [Value::Undefined] => Ok((None, None)),
+        _ => {
+            let x = num(vm, &arg(a, 0))?;
+            let y = num(vm, &arg(a, 1))?;
+            Ok((Some(x), Some(y)))
+        }
+    }
+}
+
+fn is_root(h: &DomHost, id: NodeId) -> bool {
+    h.doc.node(id).and_then(|n| n.parent) == Some(h.doc.root) && h.doc.name(id).is_some()
 }
 
 /// No layout available: geometry is empty and getComputedStyle is unsupported.
@@ -56,7 +124,7 @@ fn geom(vm: &mut Vm, t: &Value) -> Result<(NodeId, Vec<BoxGeom>), Abrupt> {
     })
 }
 
-fn union(g: &[BoxGeom]) -> [f32; 4] {
+pub(crate) fn union(g: &[BoxGeom]) -> [f32; 4] {
     let Some(first) = g.first() else {
         return [0.0; 4];
     };
@@ -187,7 +255,13 @@ pub(crate) fn install_element_cssom(vm: &mut Vm, element: ObjRef) {
         |vm, t, _| {
             let (_, g) = geom(vm, &t)?;
             let p = rect_proto(vm)?;
-            Ok(rect_object(vm, p, union(&g)))
+            let (sx, sy) = with_host(vm, |_, h| Ok(h.sc.pos))?;
+            let mut r = union(&g);
+            if !g.is_empty() {
+                r[0] -= sx;
+                r[1] -= sy;
+            }
+            Ok(rect_object(vm, p, r))
         },
         0,
     );
@@ -197,7 +271,14 @@ pub(crate) fn install_element_cssom(vm: &mut Vm, element: ObjRef) {
         |vm, t, _| {
             let (_, g) = geom(vm, &t)?;
             let p = rect_proto(vm)?;
-            let items: Vec<Value> = g.iter().map(|b| rect_object(vm, p, b.border)).collect();
+            let (sx, sy) = with_host(vm, |_, h| Ok(h.sc.pos))?;
+            let items: Vec<Value> = g
+                .iter()
+                .map(|b| {
+                    let r = b.border;
+                    rect_object(vm, p, [r[0] - sx, r[1] - sy, r[2], r[3]])
+                })
+                .collect();
             Ok(array_of(vm, items))
         },
         0,
@@ -226,6 +307,120 @@ pub(crate) fn install_element_cssom(vm: &mut Vm, element: ObjRef) {
     getter(vm, element, "clientLeft", |vm, t, _| {
         metric(vm, &t, "clientLeft")
     });
+    // Only the root element scrolls (the viewport); other elements are never scroll
+    // containers here, so they report 0 and ignore assignments (CSSOM View 7).
+    accessor(
+        vm,
+        element,
+        "scrollTop",
+        |vm, t, _| {
+            with_host(vm, |vm, h| {
+                let id = this_node(vm, h, &t)?;
+                Ok(Value::Num(if is_root(h, id) {
+                    h.sc.pos.1 as f64
+                } else {
+                    0.0
+                }))
+            })
+        },
+        |vm, t, a| {
+            let v = vm.to_number(&arg(a, 0))? as f32;
+            with_host(vm, |vm, h| {
+                let id = this_node(vm, h, &t)?;
+                if is_root(h, id) {
+                    let x = h.sc.pos.0;
+                    request_scroll(h, x, v);
+                } else if !h
+                    .unsupported
+                    .iter()
+                    .any(|u| u == "element scroll containers")
+                {
+                    h.unsupported.push("element scroll containers".into());
+                }
+                Ok(Value::Undefined)
+            })
+        },
+    );
+    accessor(
+        vm,
+        element,
+        "scrollLeft",
+        |vm, t, _| {
+            with_host(vm, |vm, h| {
+                let id = this_node(vm, h, &t)?;
+                Ok(Value::Num(if is_root(h, id) {
+                    h.sc.pos.0 as f64
+                } else {
+                    0.0
+                }))
+            })
+        },
+        |vm, t, a| {
+            let v = vm.to_number(&arg(a, 0))? as f32;
+            with_host(vm, |vm, h| {
+                let id = this_node(vm, h, &t)?;
+                if is_root(h, id) {
+                    let y = h.sc.pos.1;
+                    request_scroll(h, v, y);
+                } else if !h
+                    .unsupported
+                    .iter()
+                    .any(|u| u == "element scroll containers")
+                {
+                    h.unsupported.push("element scroll containers".into());
+                }
+                Ok(Value::Undefined)
+            })
+        },
+    );
+    getter(vm, element, "scrollHeight", |vm, t, _| {
+        with_host(vm, |vm, h| {
+            let id = this_node(vm, h, &t)?;
+            if is_root(h, id) {
+                return Ok(Value::Num(h.layout.content_size(&h.doc).1 as f64));
+            }
+            Ok(Value::Num(union(&h.layout.boxes(&h.doc, id))[3] as f64))
+        })
+    });
+    getter(vm, element, "scrollWidth", |vm, t, _| {
+        with_host(vm, |vm, h| {
+            let id = this_node(vm, h, &t)?;
+            if is_root(h, id) {
+                return Ok(Value::Num(h.layout.content_size(&h.doc).0 as f64));
+            }
+            Ok(Value::Num(union(&h.layout.boxes(&h.doc, id))[2] as f64))
+        })
+    });
+    vm.define_native(
+        element,
+        "scrollIntoView",
+        |vm, t, a| {
+            // block "start" (default, or `true`) or "end" (`false`, {block: 'end'});
+            // "center"/"nearest" are treated as "start"; inline axis unchanged.
+            let end = match arg(a, 0) {
+                Value::Bool(b) => !b,
+                o @ Value::Obj(_) => {
+                    let b = vm.get(&o, &key("block"))?;
+                    matches!(&b, Value::Str(s) if rust_string(s) == "end")
+                }
+                _ => false,
+            };
+            with_host(vm, |vm, h| {
+                let id = this_node(vm, h, &t)?;
+                let g = h.layout.boxes(&h.doc, id);
+                if g.is_empty() {
+                    return Ok(Value::Undefined);
+                }
+                let r = union(&g);
+                let vh = h.layout.viewport().1;
+                let y = if end { r[1] + r[3] - vh } else { r[1] };
+                let x = h.sc.pos.0;
+                request_scroll(h, x, y);
+                Ok(Value::Undefined)
+            })
+        },
+        0,
+    );
     getter(vm, element, "offsetParent", |vm, t, _| {
         with_host(vm, |vm, h| {
             let id = this_node(vm, h, &t)?;
@@ -347,15 +542,56 @@ pub(crate) fn install_window_cssom(vm: &mut Vm, computed_proto: ObjRef) {
             Ok(Value::Num(h.layout.viewport().1.round() as f64))
         })
     });
-    for name in ["scrollX", "scrollY", "pageXOffset", "pageYOffset"] {
-        vm.heap
-            .get_mut(g)
-            .props
-            .set(key(name), Value::Num(0.0), DEFAULT_FLAGS);
+    getter(vm, g, "scrollX", |vm, _, _| {
+        with_host(vm, |_, h| Ok(Value::Num(h.sc.pos.0 as f64)))
+    });
+    getter(vm, g, "pageXOffset", |vm, _, _| {
+        with_host(vm, |_, h| Ok(Value::Num(h.sc.pos.0 as f64)))
+    });
+    getter(vm, g, "scrollY", |vm, _, _| {
+        with_host(vm, |_, h| Ok(Value::Num(h.sc.pos.1 as f64)))
+    });
+    getter(vm, g, "pageYOffset", |vm, _, _| {
+        with_host(vm, |_, h| Ok(Value::Num(h.sc.pos.1 as f64)))
+    });
+    fn scroll_to(vm: &mut Vm, _: Value, a: &[Value]) -> Result<Value, Abrupt> {
+        let (x, y) = scroll_args(vm, a)?;
+        with_host(vm, |_, h| {
+            let (cx, cy) = h.sc.pos;
+            request_scroll(h, x.unwrap_or(cx), y.unwrap_or(cy));
+            Ok(Value::Undefined)
+        })
     }
+    vm.define_native(g, "scrollTo", scroll_to, 2);
+    vm.define_native(g, "scroll", scroll_to, 2);
+    vm.define_native(
+        g,
+        "scrollBy",
+        |vm, _, a| {
+            let (x, y) = scroll_args(vm, a)?;
+            with_host(vm, |_, h| {
+                let (cx, cy) = h.sc.pos;
+                request_scroll(h, cx + x.unwrap_or(0.0), cy + y.unwrap_or(0.0));
+                Ok(Value::Undefined)
+            })
+        },
+        2,
+    );
 }
 
 pub(crate) fn install_document_cssom(vm: &mut Vm, document: ObjRef) {
+    getter(vm, document, "scrollingElement", |vm, _, _| {
+        with_host(vm, |vm, h| {
+            let root = h.doc.root;
+            let de = h.doc.node(root).and_then(|n| {
+                n.children
+                    .iter()
+                    .copied()
+                    .find(|c| h.doc.name(*c).is_some())
+            });
+            Ok(wrap_opt(vm, h, de))
+        })
+    });
     vm.define_native(
         document,
         "elementFromPoint",
@@ -367,7 +603,8 @@ pub(crate) fn install_document_cssom(vm: &mut Vm, document: ObjRef) {
                 if !(x >= 0.0 && y >= 0.0 && x < w as f64 && y < hh as f64) {
                     return Ok(Value::Null);
                 }
-                let n = h.layout.element_at(&h.doc, x as f32, y as f32);
+                let (sx, sy) = h.sc.pos;
+                let n = h.layout.element_at(&h.doc, x as f32 + sx, y as f32 + sy);
                 Ok(wrap_opt(vm, h, n))
             })
         },
@@ -463,20 +700,22 @@ pub(crate) fn new_mouse_event(
     vm: &mut Vm,
     proto: ObjRef,
     ty: &str,
-    x: f32,
-    y: f32,
+    (x, y): (f32, f32),
     button: i16,
     buttons: u16,
+    scroll: (f32, f32),
 ) -> ObjRef {
     // UI Events 3.4: mouseenter/mouseleave neither bubble nor cancel; the others do both.
     let boundary = matches!(ty, "mouseenter" | "mouseleave");
     let e = new_event(vm, proto, ty, !boundary, !boundary);
+    // (x, y) are document coordinates; client coordinates are relative to the viewport.
+    let (cx, cy) = ((x - scroll.0) as f64, (y - scroll.1) as f64);
     let (x, y) = (x as f64, y as f64);
     for (k, v) in [
-        ("screenX", x),
-        ("screenY", y),
-        ("clientX", x),
-        ("clientY", y),
+        ("screenX", cx),
+        ("screenY", cy),
+        ("clientX", cx),
+        ("clientY", cy),
         ("pageX", x),
         ("pageY", y),
         ("offsetX", 0.0),

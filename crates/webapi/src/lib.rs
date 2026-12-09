@@ -82,6 +82,15 @@ struct Timer {
     interval: Option<f64>,
 }
 
+/// Viewport scroll position (CSS px), the position the last `scroll` event reported, and a
+/// script-requested position not yet taken by the embedder.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct ScrollState {
+    pub(crate) pos: (f32, f32),
+    pub(crate) fired: (f32, f32),
+    pub(crate) request: Option<(f32, f32)>,
+}
+
 struct DomHost {
     doc: Document,
     wrappers: HashMap<NodeId, ObjRef>,
@@ -101,6 +110,8 @@ struct DomHost {
     url: String,
     /// Navigation requested by script (absolute URL), taken by the embedder.
     navigation: Option<String>,
+    /// Viewport scroll state.
+    sc: ScrollState,
     /// Embedder network access (external scripts, fetch()).
     loader: Box<dyn PageLoader>,
     /// localStorage (loaded on first use) and sessionStorage contents.
@@ -1373,7 +1384,11 @@ fn install_document(vm: &mut Vm, p: ObjRef) {
 fn listener_target(vm: &mut Vm, t: &Value) -> Result<ObjRef, Abrupt> {
     match host_tag(vm, t) {
         Some((TAG_NODE | TAG_WINDOW, _, o)) => Ok(o),
-        _ if matches!(t, Value::Obj(o) if *o == vm.global) => {
+        // WebIDL 3.7.6: an undefined/null `this` on an operation of the global object's
+        // interface means the global (e.g. a bare `addEventListener(...)` call).
+        _ if matches!(t, Value::Undefined | Value::Null)
+            || matches!(t, Value::Obj(o) if *o == vm.global) =>
+        {
             with_host(vm, |_, h| Ok(h.window_target))
         }
         _ => Err(type_error(vm, "Illegal invocation: not an EventTarget")),
@@ -1633,7 +1648,11 @@ fn dispatch(
             Some((TAG_NODE, d, o)) => {
                 path.push((o, Value::Obj(o)));
                 let mut cur = h.doc.node(unpack(d)).and_then(|n| n.parent);
-                let mut reached_doc = false;
+                // The document itself is "in the document" too (its events reach the window).
+                let mut reached_doc = h
+                    .doc
+                    .node(unpack(d))
+                    .is_some_and(|n| matches!(n.data, NodeData::Document));
                 while let Some(p) = cur {
                     if matches!(h.doc.node(p).unwrap().data, NodeData::Document) {
                         reached_doc = true;
@@ -2051,6 +2070,7 @@ fn install(
         layout,
         url: url.to_string(),
         navigation: None,
+        sc: ScrollState::default(),
         loader,
         local: None,
         session: vec![],
@@ -2149,6 +2169,10 @@ pub struct Page {
     /// None when the document has no scripts (no realm is created).
     vm: Option<Vm>,
     doc: Option<Document>,
+    /// Layout and scroll state of a page without a realm (with a realm they live in the
+    /// realm's host).
+    layout: Option<Box<dyn LayoutQueries>>,
+    sc: ScrollState,
 }
 
 fn note(run: &mut ScriptRun, s: &str) {
@@ -2176,6 +2200,8 @@ impl Page {
                 Page {
                     vm: None,
                     doc: Some(doc),
+                    layout: Some(layout),
+                    sc: ScrollState::default(),
                 },
                 run,
             );
@@ -2321,15 +2347,25 @@ impl Page {
         let mut page = Page {
             vm: Some(vm),
             doc: None,
+            layout: None,
+            sc: ScrollState::default(),
         };
         page.take_unsupported(&mut run);
         if terminated {
-            // A terminated realm (step/time budget) must not run again: keep only the DOM.
-            let doc = page.into_document();
+            // A terminated realm (step/time budget) must not run again: keep only the DOM
+            // (and the layout and scroll state).
+            let mut vm = page.vm.take().expect("realm");
+            let host = vm.host.take().expect("DOM host present after scripts");
+            let Ok(host) = host.downcast::<DomHost>() else {
+                unreachable!("DOM host type is fixed by install()")
+            };
+            let host = *host;
             return (
                 Page {
                     vm: None,
-                    doc: Some(doc),
+                    doc: Some(host.doc),
+                    layout: Some(host.layout),
+                    sc: host.sc,
                 },
                 run,
             );
@@ -2431,6 +2467,104 @@ impl Page {
         (run, allowed)
     }
 
+    /// Scroll state, layout and document, wherever they live (realm host or page).
+    fn scroll_ctx(&mut self) -> Option<(&mut ScrollState, &mut dyn LayoutQueries, &Document)> {
+        let Page {
+            vm,
+            doc,
+            layout,
+            sc,
+        } = self;
+        match vm {
+            Some(vm) => {
+                let h = vm.host.as_mut()?.downcast_mut::<DomHost>()?;
+                Some((&mut h.sc, &mut *h.layout, &h.doc))
+            }
+            None => Some((sc, &mut **layout.as_mut()?, doc.as_ref()?)),
+        }
+    }
+
+    /// A viewport scroll position requested by script or a fragment since the last call
+    /// (already clamped to the scrollable range); the embedder applies it.
+    pub fn take_scroll_request(&mut self) -> Option<(f32, f32)> {
+        self.scroll_ctx()?.0.request.take()
+    }
+
+    /// The user scrolled the viewport (CSS px): update the position (clamped) and fire
+    /// `scroll` if it changed.
+    pub fn set_scroll(&mut self, x: f32, y: f32) -> ScriptRun {
+        if let Some((sc, layout, doc)) = self.scroll_ctx() {
+            cssom::clamp_scroll(sc, layout, doc, x, y);
+        }
+        self.fire_scroll_event()
+    }
+
+    /// Fire `scroll` at the document (bubbling to the window) if the viewport position
+    /// changed since the last `scroll` event (CSSOM View 8 "run the scroll steps").
+    pub fn fire_scroll_event(&mut self) -> ScriptRun {
+        let changed = self.scroll_ctx().is_some_and(|(sc, _, _)| {
+            let c = sc.pos != sc.fired;
+            sc.fired = sc.pos;
+            c
+        });
+        match (changed, self.vm.is_some()) {
+            (true, true) => {
+                let root = self.document().root;
+                self.fire_event("scroll", root, true, false).0
+            }
+            _ => ScriptRun::default(),
+        }
+    }
+
+    /// Scroll to the fragment (HTML 7.4.6.3 "scroll to the fragment", simplified: block
+    /// start, inline axis unchanged): the element whose id is the fragment, else the first
+    /// `a` whose name is, retried percent-decoded; "" or "top" scroll to the top. Returns false
+    /// if no element is indicated (the position is unchanged).
+    pub fn scroll_to_fragment(&mut self, fragment: &str) -> bool {
+        let Some((sc, layout, doc)) = self.scroll_ctx() else {
+            return false;
+        };
+        let find = |f: &str| {
+            let all = doc.descendants(doc.root);
+            all.iter()
+                .copied()
+                .find(|n| doc.name(*n).is_some() && doc.attr(*n, "id") == Some(f))
+                .or_else(|| {
+                    all.iter()
+                        .copied()
+                        .find(|n| doc.name(*n) == Some("a") && doc.attr(*n, "name") == Some(f))
+                })
+        };
+        let decoded = percent_decode(fragment);
+        let target = find(fragment).or_else(|| decoded.as_deref().and_then(find));
+        let y = match target {
+            Some(t) => {
+                let g = layout.boxes(doc, t);
+                if g.is_empty() {
+                    return false;
+                }
+                cssom::union(&g)[1]
+            }
+            None if fragment.is_empty()
+                || decoded
+                    .as_deref()
+                    .is_some_and(|d| d.eq_ignore_ascii_case("top")) =>
+            {
+                0.0
+            }
+            None => return false,
+        };
+        let x = sc.pos.0;
+        cssom::clamp_scroll(sc, layout, doc, x, y);
+        sc.request = Some(sc.pos);
+        true
+    }
+
+    /// Current viewport scroll position (CSS px).
+    pub fn scroll(&mut self) -> (f32, f32) {
+        self.scroll_ctx().map(|c| c.0.pos).unwrap_or((0.0, 0.0))
+    }
+
     /// A navigation requested by script since the last call (absolute URL).
     pub fn take_navigation(&mut self) -> Option<String> {
         let vm = self.vm.as_mut()?;
@@ -2469,10 +2603,10 @@ impl Page {
                     vm,
                     h.protos.mouse_event,
                     kind,
-                    *x,
-                    *y,
+                    (*x, *y),
                     *button,
                     *buttons,
+                    h.sc.pos,
                 ),
                 UiEvent::Key { kind, key: k, code } => {
                     cssom::new_key_event(vm, h.protos.keyboard_event, kind, k, code)
@@ -2523,3 +2657,23 @@ pub enum UiEvent {
 
 #[cfg(test)]
 mod tests;
+
+/// Percent-decode a URL component as UTF-8 (None if the result is not valid UTF-8).
+fn percent_decode(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8(out).ok()
+}

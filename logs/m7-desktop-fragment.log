@@ -1,0 +1,4 @@
+smoke-click: 422400 pixels changed after click at (50, 50)
+smoke-click: PASS
+smoke-click: 0 pixels changed after click at (500, 50)
+smoke-click: FAIL

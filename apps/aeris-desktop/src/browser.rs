@@ -73,6 +73,8 @@ pub struct Tab {
     pub title: String,
     pub surface: Surface,
     pub scroll: u32,
+    /// The scroll position the renderer knows (it scrolls only through `sync_scroll`).
+    page_scroll: u32,
     /// The frame comes from the renderer (input can be forwarded).
     pub live: bool,
     pub error: bool,
@@ -201,6 +203,7 @@ impl Tab {
             title: "New tab".into(),
             surface: Surface::default(),
             scroll: 0,
+            page_scroll: 0,
             live: false,
             error: false,
             host: None,
@@ -310,6 +313,7 @@ impl Tab {
         self.doc_url = Some(final_url.clone());
         let fetcher = net.fetcher(&self.policy, &final_url);
         let host = self.host.as_mut().unwrap();
+        self.page_scroll = 0; // a new document starts at the top
         let r = host.load_with(
             &fonts.source,
             &fetcher,
@@ -351,6 +355,13 @@ impl Tab {
                 }
                 if !same {
                     self.surface = raster(&frame.list, fonts, None)?;
+                }
+                if let Some((_, y)) = frame.scroll_to {
+                    // Script or fragment scroll; the renderer already clamped it to the
+                    // document, the shell clamps it to the raster.
+                    let max = self.surface.h.saturating_sub(h);
+                    self.scroll = (y.round() as u32).min(max);
+                    self.page_scroll = self.scroll;
                 }
                 self.title = if frame.title.is_empty() {
                     self.doc_url
@@ -448,6 +459,24 @@ impl Tab {
         })
     }
 
+    /// Tell the page about a user scroll (fires `scroll` there); true if a new frame was shown.
+    pub fn sync_scroll(
+        &mut self,
+        fonts: &aeris_text::SystemFonts,
+        net: &Net,
+        h: u32,
+    ) -> Result<bool, String> {
+        if self.scroll == self.page_scroll || !self.live {
+            return Ok(false);
+        }
+        self.page_scroll = self.scroll;
+        let ev = aeris_ipc::InputEvent::Scroll {
+            x: 0.0,
+            y: self.scroll as f32,
+        };
+        self.input(fonts, net, ev, h)
+    }
+
     /// Forward input to the page; true if a new frame was shown.
     pub fn input(
         &mut self,
@@ -468,12 +497,13 @@ impl Tab {
         let r = host.input_with(&fonts.source, &fetcher, DocId(1), self.epoch, w, ev);
         let title = self.title.clone();
         let before = self.list.clone();
+        let scroll_before = self.scroll;
         self.accept(fonts, r, w, h)?;
         net.save_cookies();
         if self.title.is_empty() {
             self.title = title;
         }
-        Ok(before != self.list || self.pending.is_some())
+        Ok(before != self.list || self.scroll != scroll_before || self.pending.is_some())
     }
 }
 

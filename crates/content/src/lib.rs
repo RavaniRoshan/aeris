@@ -336,6 +336,7 @@ struct Rendered {
     title: String,
     navigate: Option<String>,
     edited_forms: bool,
+    scroll_to: Option<(f32, f32)>,
 }
 
 /// The document title (HTML "document.title" getter: first <title>, whitespace collapsed),
@@ -515,6 +516,12 @@ impl aeris_webapi::LayoutQueries for SharedLayout {
         let mut st = self.0.borrow_mut();
         aeris_layout::hit_test(&st.ensure(doc).layout, x, y)
     }
+    fn content_size(&mut self, doc: &aeris_dom::Document) -> (f32, f32) {
+        let mut st = self.0.borrow_mut();
+        let (w, h) = (st.w as f32, st.h as f32);
+        let l = &st.ensure(doc).layout;
+        (l.width.max(w), l.height.max(h))
+    }
     fn viewport(&self) -> (f32, f32) {
         let st = self.0.borrow();
         (st.w as f32, st.h as f32)
@@ -567,6 +574,7 @@ fn frame_of(p: &LivePage, extra_unsupported: Vec<String>, console: Vec<String>) 
         title: document_title(p.page.document()),
         navigate: None,
         edited_forms: p.edited,
+        scroll_to: None,
     }
 }
 
@@ -623,19 +631,35 @@ fn load_page(
         focus_value: None,
         edited: false,
     };
-    let mut r = frame_of(&live, run.unsupported, clip_console(&lines));
+    let mut lines = lines;
+    let mut unsupported = run.unsupported;
+    // Initial navigation to a URL with a fragment: scroll to the indicated element.
+    if let Some(f) = live
+        .url
+        .as_ref()
+        .and_then(|u| u.fragment())
+        .map(str::to_string)
+    {
+        live.page.scroll_to_fragment(&f);
+    }
+    let sr = live.page.fire_scroll_event();
+    lines.extend(sr.console.into_iter().chain(sr.errors));
+    unsupported.extend(sr.unsupported);
+    let mut r = frame_of(&live, unsupported, clip_console(&lines));
     r.navigate = live.page.take_navigation();
+    r.scroll_to = live.page.take_scroll_request();
     Ok((live, r))
 }
 
 /// Activation behavior of a click (HTML 4.6.1 follow the hyperlink, subset): the nearest
 /// `a`/`area` ancestor with an `href`, resolved against the document URL. Same-document
-/// fragment links do not navigate (scrolling to fragments is not implemented); `javascript:`
-/// URLs are reported unsupported.
+/// fragment links do not navigate: they scroll to the fragment (`scroll_to_fragment`);
+/// `javascript:` URLs are reported unsupported.
 fn link_target(
     p: &LivePage,
     target: Option<aeris_dom::NodeId>,
     unsupported: &mut Vec<String>,
+    fragment: &mut Option<String>,
 ) -> Option<String> {
     let doc = p.page.document();
     let mut n = target;
@@ -653,7 +677,7 @@ fn link_target(
                 let mut b = base.clone();
                 b.set_fragment(None);
                 if a == b && u.fragment().is_some() {
-                    unsupported.push("fragment navigation (scroll to anchor)".into());
+                    *fragment = u.fragment().map(str::to_string);
                     return None;
                 }
                 return Some(u.to_string());
@@ -662,6 +686,18 @@ fn link_target(
         n = doc.node(id).and_then(|x| x.parent);
     }
     None
+}
+
+/// Follow the hyperlink at or above `target`: a cross-document URL becomes a navigation
+/// request; a same-document fragment scrolls (no history entry or `hashchange` yet).
+fn follow_link(p: &mut LivePage, target: Option<aeris_dom::NodeId>, fx: &mut Effects) {
+    let mut u = vec![];
+    let mut frag = None;
+    fx.navigate = link_target(p, target, &mut u, &mut frag).or(fx.navigate.take());
+    fx.unsupported.extend(u);
+    if let Some(f) = frag {
+        p.page.scroll_to_fragment(&f);
+    }
 }
 
 /// Collects script output and requests from the events a default action fires.
@@ -919,9 +955,7 @@ fn key_default(p: &mut LivePage, key: &str, fx: &mut Effects) {
             buttons: 0,
         };
         if fx.ui(p, &click, Some(f)) && !activate(p, f, fx, 0) {
-            let mut u = vec![];
-            fx.navigate = link_target(p, Some(f), &mut u).or(fx.navigate.take());
-            fx.unsupported.extend(u);
+            follow_link(p, Some(f), fx);
         }
     }
 }
@@ -970,9 +1004,7 @@ fn handle_input(p: &mut LivePage, ev: &aeris_ipc::InputEvent) -> Rendered {
                     let kind = if *button == 0 { "click" } else { "auxclick" };
                     let allowed = fx.ui(p, &mk(kind), t);
                     if allowed && *button == 0 && !activate(p, t.unwrap(), &mut fx, 0) {
-                        let mut u = vec![];
-                        fx.navigate = link_target(p, t, &mut u).or(fx.navigate.take());
-                        fx.unsupported.extend(u);
+                        follow_link(p, t, &mut fx);
                     }
                 }
             }
@@ -1027,6 +1059,10 @@ fn handle_input(p: &mut LivePage, ev: &aeris_ipc::InputEvent) -> Rendered {
                 fx.ui(p, &mk("mousemove"), t);
             }
         }
+        InputEvent::Scroll { x, y } => {
+            let run = p.page.set_scroll(*x, *y);
+            fx.absorb(run);
+        }
         InputEvent::Key { down, key, code } => {
             let e = UiEvent::Key {
                 kind: if *down { "keydown" } else { "keyup" }.into(),
@@ -1039,9 +1075,13 @@ fn handle_input(p: &mut LivePage, ev: &aeris_ipc::InputEvent) -> Rendered {
             }
         }
     }
+    // Scroll steps for positions changed by script during this input.
+    let run = p.page.fire_scroll_event();
+    fx.absorb(run);
     let mut r = frame_of(p, fx.unsupported, clip_console(&fx.lines));
     // Script-requested navigation (location, form.submit()) takes precedence.
     r.navigate = p.page.take_navigation().or(fx.navigate);
+    r.scroll_to = p.page.take_scroll_request();
     r
 }
 
@@ -1095,6 +1135,7 @@ pub fn renderer_main() -> ! {
                 title: r.title,
                 navigate: r.navigate,
                 edited_forms: r.edited_forms,
+                scroll_to: r.scroll_to,
             },
         ),
         Err(message) => send(
@@ -1181,6 +1222,8 @@ pub struct Frame {
     pub navigate: Option<String>,
     /// The user edited form controls on this page.
     pub edited_forms: bool,
+    /// Viewport scroll position requested by script (validated: finite, non-negative).
+    pub scroll_to: Option<(f32, f32)>,
 }
 
 /// Fetches subresources for a renderer, applying the browser's network policy.
@@ -1568,6 +1611,7 @@ impl RendererHost {
                     title,
                     navigate,
                     edited_forms,
+                    scroll_to,
                 } => {
                     if d != doc || e != epoch {
                         self.kill();
@@ -1586,6 +1630,7 @@ impl RendererHost {
                         title,
                         navigate,
                         edited_forms,
+                        scroll_to,
                     });
                 }
                 ToBrowser::LoadError {

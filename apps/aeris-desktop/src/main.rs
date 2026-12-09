@@ -417,6 +417,19 @@ fn main() -> ExitCode {
             t.scroll = t.scroll.min(t.surface.h.saturating_sub(ph));
             redraw = true;
         }
+        // Report user scrolling (keys, wheel, restore) to the page: fires `scroll` there.
+        {
+            let fonts = &b.fonts;
+            let net = b.net.clone();
+            let t = &mut b.tabs[b.active];
+            match t.sync_scroll(fonts, &net, page_h) {
+                Ok(shown) => redraw |= shown,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(3);
+                }
+            }
+        }
         if redraw {
             let img = match b.compose() {
                 Ok(i) => i,

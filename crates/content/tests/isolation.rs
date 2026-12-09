@@ -413,9 +413,11 @@ fn link_activation_and_location_request_navigation() {
         None,
         "preventDefault cancels link activation"
     );
+    // Same-document fragment: no navigation (it scrolls; see
+    // viewport_scrolling_fragments_and_scroll_events).
     let f = click(&mut h, 90.0);
     assert_eq!(f.navigate, None);
-    assert!(f.unsupported.iter().any(|u| u.contains("fragment")));
+    assert!(!f.unsupported.iter().any(|u| u.contains("fragment")));
     let f = h
         .input(
             &fonts,
@@ -865,4 +867,82 @@ fn pointer_motion_drives_hover_style_and_mouse_events() {
     let f = mv(&mut h, 300.0, 200.0);
     assert_eq!(f.console, vec!["out box", "leave"]);
     assert!(has(&f, (0, 0, 255)));
+}
+
+#[test]
+fn viewport_scrolling_fragments_and_scroll_events() {
+    use aeris_content::NoFetch;
+    use aeris_ipc::InputEvent;
+    let fonts = LocalFonts::load().unwrap();
+    let mut h = RendererHost::spawn(exe(), &[], fonts.catalog()).unwrap();
+    let html = "<body style='margin:0'><a id=top href='#t' style='display:block;height:20px'>go</a>\
+        <div style='height:1000px'></div><div id=t style='height:50px'>target</div><div style='height:1000px'></div>\
+        <script>addEventListener('scroll', () => console.log('scroll', scrollY));\
+        document.getElementById('t').addEventListener('click', e => console.log('t', e.clientY, e.pageY));</script>";
+    // Initial fragment: the indicated element is scrolled into view.
+    let f = h
+        .load_with(
+            &fonts,
+            &NoFetch,
+            DocId(11),
+            1,
+            "http://127.0.0.1/p.html#t",
+            html,
+            400,
+            300,
+        )
+        .unwrap();
+    assert_eq!(f.scroll_to, Some((0.0, 1020.0)));
+    assert_eq!(f.console, vec!["scroll 1020"]);
+    // User scroll back to the top, then a same-document fragment link click scrolls.
+    let f = h
+        .input(
+            &fonts,
+            DocId(11),
+            1,
+            400,
+            InputEvent::Scroll { x: 0.0, y: 0.0 },
+        )
+        .unwrap();
+    assert_eq!(f.console, vec!["scroll 0"]);
+    assert_eq!(f.scroll_to, None);
+    for (down, ev) in [(true, 0), (false, 0)] {
+        let e = if down {
+            InputEvent::MouseDown {
+                x: 5.0,
+                y: 5.0,
+                button: ev,
+            }
+        } else {
+            InputEvent::MouseUp {
+                x: 5.0,
+                y: 5.0,
+                button: ev,
+            }
+        };
+        let f = h.input(&fonts, DocId(11), 1, 400, e).unwrap();
+        if !down {
+            assert_eq!(f.navigate, None, "same-document fragment: no navigation");
+            assert_eq!(f.scroll_to, Some((0.0, 1020.0)));
+            assert_eq!(f.console, vec!["scroll 1020"]);
+            assert!(
+                !f.unsupported.iter().any(|u| u.contains("fragment")),
+                "{:?}",
+                f.unsupported
+            );
+        }
+    }
+    // Input coordinates are document coordinates; clientY is viewport-relative.
+    for down in [true, false] {
+        let (x, y) = (5.0, 1030.0);
+        let e = if down {
+            InputEvent::MouseDown { x, y, button: 0 }
+        } else {
+            InputEvent::MouseUp { x, y, button: 0 }
+        };
+        let f = h.input(&fonts, DocId(11), 1, 400, e).unwrap();
+        if !down {
+            assert_eq!(f.console, vec!["t 10 1030"]);
+        }
+    }
 }
