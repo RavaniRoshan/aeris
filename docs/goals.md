@@ -10,13 +10,13 @@ Status values: DONE (evidence in logs), IN-PROGRESS, TODO, BLOCKED(reason). "Lau
 | G-M1a | Tokenizer subset | M1 | DONE (subset) |
 | G-M1b | Arena DOM + tree builder subset + snapshot | M1 | DONE (subset) |
 | G-M1c | Spec tokenizer + tree builder, upstream suites | M1 | DONE: html5lib tokenizer 7042/7042, WPT tree construction 1967/1973 (6 need scripts) |
-| G-M1d | Encoding sniffing, streaming parse, parse errors | M1 | TODO |
+| G-M1d | Encoding sniffing, streaming parse, parse errors | M1 | IN-PROGRESS: sniffing + UTF-8/windows-1252/UTF-16 done; CJK/other single-byte encodings, streaming parse, parse-error reporting TODO |
 | G-M2a | CSS syntax + selectors | M2 | DONE (subset) |
 | G-M2b | Cascade + computed style | M2 | DONE (subset) |
 | G-M2c | Block/inline layout + display list | M2 | DONE (subset) |
 | G-M2d | System fonts, shaping, CPU raster, PNG CLI | M2 | DONE (Linux) |
 | G-M2e | Native desktop window showing a fixture | M0/M2 | DONE (Linux X11 only, ADR 0004) |
-| G-M2f | WPT reftests with denominator | M2 | IN-PROGRESS: runner; css/CSS2 4568/6268, css/css-flexbox 583/1029 (pinned 36adfd3) |
+| G-M2f | WPT reftests with denominator | M2 | IN-PROGRESS: runner; css/CSS2 4586/6268, css/css-flexbox 583/1029 (pinned 36adfd3) |
 | G-M3a | JS lexer + parser (declared subset) | M3 | DONE (subset) |
 | G-M3b | Bytecode compiler, interpreter, precise GC | M3 | DONE (subset) |
 | G-M3c | Builtins subset + standalone shell | M3 | DONE (subset) |

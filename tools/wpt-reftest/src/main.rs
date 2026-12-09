@@ -60,8 +60,52 @@ fn is_xml(p: &Path) -> bool {
     )
 }
 
+/// Charset from a WPT `<file>.headers` Content-Type line (the transport-layer charset).
+fn header_charset(p: &Path) -> Option<String> {
+    let mut h = p.as_os_str().to_owned();
+    h.push(".headers");
+    let text = std::fs::read_to_string(h).ok()?;
+    text.lines().find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        if !k.trim().eq_ignore_ascii_case("content-type") {
+            return None;
+        }
+        let lv = v.to_ascii_lowercase();
+        let i = lv.find("charset=")?;
+        Some(v[i + 8..].trim().trim_matches(['"', '\'', ';']).to_string())
+    })
+}
+
+fn decode_document(p: &Path, bytes: &[u8]) -> Result<String, String> {
+    use aeris_encoding::{Encoding, Label};
+    let transport = header_charset(p);
+    let enc = if is_xml(p) {
+        match (
+            aeris_encoding::bom(bytes),
+            transport.as_deref().map(aeris_encoding::lookup),
+            aeris_encoding::xml_declared(bytes),
+        ) {
+            (Some((e, _)), _, _) => e,
+            (None, Some(Label::Supported(e)), _) => e,
+            (None, Some(Label::Unsupported(n)), _) => {
+                return Err(format!("unsupported encoding {n}"))
+            }
+            (None, _, Some(Label::Supported(e))) => e,
+            (None, _, Some(Label::Unsupported(n))) => {
+                return Err(format!("unsupported encoding {n}"))
+            }
+            _ => Encoding::Utf8,
+        }
+    } else {
+        aeris_encoding::sniff_html(bytes, transport.as_deref())
+            .map_err(|n| format!("unsupported encoding {n}"))?
+    };
+    Ok(aeris_encoding::decode(bytes, enc))
+}
+
 fn parse(p: &Path) -> Result<Document, String> {
-    let src = std::fs::read_to_string(p).map_err(|e| format!("read: {e}"))?;
+    let bytes = std::fs::read(p).map_err(|e| format!("read: {e}"))?;
+    let src = decode_document(p, &bytes)?;
     let r = if is_xml(p) {
         aeris_dom::parse_xml(&src, aeris_html::Limits::default())
     } else {
@@ -155,7 +199,7 @@ impl Local<'_> {
 impl aeris_style::StyleLoader for Local<'_> {
     fn load(&self, base: Option<&str>, href: &str) -> Option<(String, String)> {
         let p = self.resolve_path(base, href)?;
-        let text = std::fs::read_to_string(&p).ok()?;
+        let text = aeris_encoding::decode_css(&std::fs::read(&p).ok()?, None);
         Some((text, p.to_string_lossy().to_string()))
     }
     fn resolve(&self, base: Option<&str>, href: &str) -> String {

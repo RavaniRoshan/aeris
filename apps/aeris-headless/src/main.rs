@@ -29,10 +29,13 @@ fn read_local(path: &str) -> Result<String, ExitCode> {
         eprintln!("error: cannot read file: {}", e.kind());
         ExitCode::from(1)
     })?;
-    String::from_utf8(bytes).map_err(|_| {
-        eprintln!("unsupported: non-UTF-8 input (encoding sniffing not implemented)");
-        ExitCode::from(3)
-    })
+    match aeris_encoding::sniff_html(&bytes, None) {
+        Ok(enc) => Ok(aeris_encoding::decode(&bytes, enc)),
+        Err(name) => {
+            eprintln!("unsupported: text encoding {name}");
+            Err(ExitCode::from(3))
+        }
+    }
 }
 
 fn main() -> ExitCode {

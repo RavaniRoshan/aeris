@@ -1,4 +1,4 @@
-# PASS 4568, FAIL 1683, ERROR 17, CRASH 0
+# PASS 4586, FAIL 1665, ERROR 6, CRASH 0
 PASS css/CSS2/abspos/abspos-containing-block-initial-004e.xht
 PASS css/CSS2/abspos/abspos-containing-block-initial-004f.xht
 PASS css/CSS2/abspos/abspos-containing-block-initial-005a.xht
@@ -3793,6 +3793,14 @@ PASS css/CSS2/selectors/universal-selector-004.xht
 PASS css/CSS2/selectors/universal-selector-005.xht
 PASS css/CSS2/stacking-context/composite-change-after-scroll-preserves-stacking-order.html
 PASS css/CSS2/stacking-context/root-element-creates-stacking-context.html
+PASS css/CSS2/syntax/at-charset-001.xht
+PASS css/CSS2/syntax/at-charset-014.xht
+PASS css/CSS2/syntax/at-charset-015.xht
+PASS css/CSS2/syntax/at-charset-016.xht
+PASS css/CSS2/syntax/at-charset-019.xht
+PASS css/CSS2/syntax/at-charset-020.xht
+PASS css/CSS2/syntax/at-charset-021.xht
+PASS css/CSS2/syntax/at-charset-024.xht
 PASS css/CSS2/syntax/at-charset-028.xht
 PASS css/CSS2/syntax/at-charset-029.xht
 PASS css/CSS2/syntax/at-charset-030.xht
@@ -3805,7 +3813,10 @@ PASS css/CSS2/syntax/at-charset-038.xht
 PASS css/CSS2/syntax/at-charset-039.xht
 PASS css/CSS2/syntax/at-charset-040.xht
 PASS css/CSS2/syntax/at-charset-041.xht
+PASS css/CSS2/syntax/at-charset-042.xht
+PASS css/CSS2/syntax/at-charset-043.xht
 PASS css/CSS2/syntax/at-charset-044.xht
+PASS css/CSS2/syntax/at-charset-045.xht
 PASS css/CSS2/syntax/at-charset-046.xht
 PASS css/CSS2/syntax/at-charset-047.xht
 PASS css/CSS2/syntax/at-charset-048.xht
@@ -3819,12 +3830,18 @@ PASS css/CSS2/syntax/at-charset-056.xht
 PASS css/CSS2/syntax/at-charset-057.xht
 PASS css/CSS2/syntax/at-charset-058.xht
 PASS css/CSS2/syntax/at-charset-059.xht
+PASS css/CSS2/syntax/at-charset-060.xht
 PASS css/CSS2/syntax/at-charset-061.xht
+PASS css/CSS2/syntax/at-charset-071.xht
 PASS css/CSS2/syntax/at-charset-quotes-001.xht
 PASS css/CSS2/syntax/at-charset-space-001.xht
 PASS css/CSS2/syntax/at-charset-space-002.xht
 PASS css/CSS2/syntax/at-charset-utf16-be-001.xht
+PASS css/CSS2/syntax/at-charset-utf16-be-002.xht
+PASS css/CSS2/syntax/at-charset-utf16-be-003.xht
 PASS css/CSS2/syntax/at-charset-utf16-le-001.xht
+PASS css/CSS2/syntax/at-charset-utf16-le-002.xht
+PASS css/CSS2/syntax/at-charset-utf16-le-003.xht
 PASS css/CSS2/syntax/at-keywords-000.xht
 PASS css/CSS2/syntax/at-keywords-001.xht
 PASS css/CSS2/syntax/at-keywords-002.xht
@@ -3857,6 +3874,7 @@ PASS css/CSS2/syntax/case-sensitive-001.xht
 PASS css/CSS2/syntax/case-sensitive-004.xht
 PASS css/CSS2/syntax/case-sensitive-005.xht
 PASS css/CSS2/syntax/case-sensitive-006.html
+PASS css/CSS2/syntax/character-encoding-041.xht
 PASS css/CSS2/syntax/characters-0080-009F-001.xht
 PASS css/CSS2/syntax/colors-001.xht
 PASS css/CSS2/syntax/colors-002.xht

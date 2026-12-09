@@ -17,6 +17,7 @@ aeris-js = { path = "../js" }
 aeris-image = { path = "../image" }
 url = "2.5"
 aeris-net = { path = "../net" }
+aeris-encoding = { path = "../encoding" }
 
 [[bin]]
 name = "aeris-renderer"

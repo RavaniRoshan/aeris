@@ -13,6 +13,7 @@ name = "aeris-content"
 version = "0.0.1"
 dependencies = [
  "aeris-dom",
+ "aeris-encoding",
  "aeris-html",
  "aeris-image",
  "aeris-ipc",
@@ -37,6 +38,7 @@ version = "0.0.1"
 dependencies = [
  "aeris-content",
  "aeris-dom",
+ "aeris-encoding",
  "aeris-html",
  "aeris-ipc",
  "aeris-layout",
@@ -55,11 +57,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "aeris-encoding"
+version = "0.0.1"
+
+[[package]]
 name = "aeris-headless"
 version = "0.0.1"
 dependencies = [
  "aeris-content",
  "aeris-dom",
+ "aeris-encoding",
  "aeris-html",
  "aeris-ipc",
  "aeris-layout",
@@ -195,6 +202,7 @@ name = "aeris-wpt-reftest"
 version = "0.0.1"
 dependencies = [
  "aeris-dom",
+ "aeris-encoding",
  "aeris-html",
  "aeris-image",
  "aeris-layout",

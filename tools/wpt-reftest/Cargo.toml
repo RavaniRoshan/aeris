@@ -9,6 +9,7 @@ name = "aeris-wpt-reftest"
 path = "src/main.rs"
 
 [dependencies]
+aeris-encoding = { path = "../../crates/encoding" }
 aeris-html = { path = "../../crates/html" }
 aeris-dom = { path = "../../crates/dom" }
 aeris-style = { path = "../../crates/style" }

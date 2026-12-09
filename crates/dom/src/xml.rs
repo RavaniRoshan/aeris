@@ -6,7 +6,7 @@
 //! normalization, namespaces (default and prefixed), character and entity references
 //! (predefined, internal entities, and HTML named references for the XHTML/MathML public
 //! identifiers listed by HTML 13.4), CDATA sections. Not supported: external entities and
-//! DTD validation (never fetched), non-UTF-8 encodings.
+//! DTD validation (never fetched). Input is decoded text: callers apply the declared encoding (aeris_encoding::xml_declared).
 use crate::{Document, NodeData, NodeId, Ns, ParseError, QuirksMode};
 use aeris_html::Limits;
 use std::collections::HashMap;
@@ -536,19 +536,9 @@ pub fn parse_xml(input: &str, limits: Limits) -> Result<Document, ParseError> {
             .is_some_and(|b| b.is_ascii_whitespace() || *b == b'?')
     {
         p.expect("<?xml")?;
-        let decl = p.until("?>", "XML declaration")?;
-        if let Some(k) = decl.find("encoding") {
-            let rest = &decl[k + 8..];
-            let enc: String = rest
-                .chars()
-                .skip_while(|c| *c != '"' && *c != '\'')
-                .skip(1)
-                .take_while(|c| *c != '"' && *c != '\'')
-                .collect();
-            if !enc.eq_ignore_ascii_case("utf-8") && !enc.eq_ignore_ascii_case("us-ascii") {
-                return Err(ParseError::Unsupported("XML encodings other than UTF-8"));
-            }
-        }
+        // The input is already decoded text: the caller applied the declared encoding
+        // (aeris_encoding::xml_declared), so the declaration's encoding is not rechecked.
+        let _decl = p.until("?>", "XML declaration")?;
     }
     let root = p.doc.root;
     let mut seen_root = false;

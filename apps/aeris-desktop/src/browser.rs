@@ -105,15 +105,10 @@ pub fn fetch_document(
     if !matches!(mime.as_str(), "text/html" | "" | "application/octet-stream") {
         return Err(format!("Content of type {mime} cannot be displayed yet."));
     }
-    if let Some(c) = charset.filter(|c| c != "utf-8" && c != "us-ascii") {
-        return Err(format!(
-            "Text encoding {c} is not supported yet (UTF-8 only)."
-        ));
-    }
-    let html = String::from_utf8(r.body).map_err(|_| {
-        "The document is not valid UTF-8 (other encodings are not supported yet).".to_string()
-    })?;
-    Ok((r.url, html))
+    // HTML encoding sniffing: BOM, HTTP charset, <meta> prescan, then UTF-8/windows-1252.
+    let enc = aeris_encoding::sniff_html(&r.body, charset.as_deref())
+        .map_err(|n| format!("Text encoding {n} is not supported yet."))?;
+    Ok((r.url, aeris_encoding::decode(&r.body, enc)))
 }
 
 impl Tab {

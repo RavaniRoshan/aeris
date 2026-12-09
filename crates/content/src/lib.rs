@@ -175,7 +175,11 @@ impl aeris_webapi::ScriptSource for BrokerScripts {
         {
             return Err(format!("refused to execute script with MIME type {mime}"));
         }
-        String::from_utf8(bytes.to_vec()).map_err(|_| "script is not UTF-8".to_string())
+        // Classic scripts: BOM, else UTF-8 with replacement (charset attribute not honored).
+        Ok(aeris_encoding::decode(
+            &bytes,
+            aeris_encoding::Encoding::Utf8,
+        ))
     }
 }
 
@@ -220,7 +224,7 @@ impl aeris_style::StyleLoader for PageStyleLoader<'_> {
         if !(mime == "text/css" || mime.is_empty() || mime == "application/octet-stream") {
             return None;
         }
-        Some((String::from_utf8_lossy(&bytes).into_owned(), final_url))
+        Some((aeris_encoding::decode_css(&bytes, None), final_url))
     }
     fn resolve(&self, base: Option<&str>, href: &str) -> String {
         self.1
