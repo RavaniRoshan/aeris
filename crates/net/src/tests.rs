@@ -305,3 +305,108 @@ fn cookies_round_trip_over_http() {
     };
     assert_eq!(fetch_with(&url, &p, &no_creds).unwrap().body, b"got:-");
 }
+
+/// Echo server: answers each request with "METHOD path ct=<content-type> origin=<origin>
+/// body=<body>"; `/r30N` paths redirect to /echo with status 30N.
+fn serve_echo(conns: usize) -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in l.incoming().take(conns) {
+            let mut s = s.unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut first = String::new();
+            r.read_line(&mut first).unwrap();
+            let mut headers = vec![];
+            loop {
+                let mut l = String::new();
+                if r.read_line(&mut l).unwrap() == 0 || l == "\r\n" {
+                    break;
+                }
+                let (k, v) = l.trim_end().split_once(": ").unwrap();
+                headers.push((k.to_ascii_lowercase(), v.to_string()));
+            }
+            let h = |n: &str| headers.iter().find(|(k, _)| k == n).map(|(_, v)| v.clone());
+            let n: usize = h("content-length").map(|v| v.parse().unwrap()).unwrap_or(0);
+            let mut body = vec![0u8; n];
+            std::io::Read::read_exact(&mut r, &mut body).unwrap();
+            let mut parts = first.split(' ');
+            let (m, path) = (
+                parts.next().unwrap().to_string(),
+                parts.next().unwrap().to_string(),
+            );
+            let resp = if let Some(code) = path.strip_prefix("/r") {
+                format!("HTTP/1.1 {code} R\r\nLocation: /echo\r\nContent-Length: 0\r\n\r\n")
+            } else {
+                let b = format!(
+                    "{m} {path} ct={} origin={} body={}",
+                    h("content-type").unwrap_or("-".into()),
+                    h("origin").unwrap_or("-".into()),
+                    String::from_utf8_lossy(&body)
+                );
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{b}", b.len())
+            };
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    port
+}
+
+#[test]
+fn request_bodies_methods_and_redirect_rewrites() {
+    let port = serve_echo(12);
+    let p = Policy::default();
+    let url = |path: &str| parse_url(&format!("http://127.0.0.1:{port}{path}"), None).unwrap();
+    let init = url("/page");
+    let body = |path: &str, method: &str| {
+        let ctx = RequestContext {
+            initiator: Some(&init),
+            method,
+            body: Some(("application/x-www-form-urlencoded", b"a=1&b=%20")),
+            ..Default::default()
+        };
+        String::from_utf8(fetch_with(&url(path), &p, &ctx).unwrap().body).unwrap()
+    };
+    let origin = format!("http://127.0.0.1:{port}");
+    assert_eq!(
+        body("/echo", "POST"),
+        format!("POST /echo ct=application/x-www-form-urlencoded origin={origin} body=a=1&b=%20")
+    );
+    assert_eq!(
+        body("/echo", "PUT"),
+        format!("PUT /echo ct=application/x-www-form-urlencoded origin={origin} body=a=1&b=%20")
+    );
+    // Fetch 4.4 HTTP-redirect fetch: 301/302 POST and 303 non-HEAD become GET without a body;
+    // 307/308 keep the method and body.
+    for (code, rewritten) in [
+        (301, true),
+        (302, true),
+        (303, true),
+        (307, false),
+        (308, false),
+    ] {
+        let got = body(&format!("/r{code}"), "POST");
+        let want = if rewritten {
+            "GET /echo ct=- origin=- body=".to_string()
+        } else {
+            format!(
+                "POST /echo ct=application/x-www-form-urlencoded origin={origin} body=a=1&b=%20"
+            )
+        };
+        assert_eq!(got, want, "redirect {code}");
+    }
+    // Invalid and forbidden methods are rejected before connecting.
+    for m in ["CONNECT", "TRACE", "TRACK", "GE T", "G\r\nX"] {
+        let ctx = RequestContext {
+            method: m,
+            ..Default::default()
+        };
+        assert!(
+            matches!(
+                fetch_with(&url("/echo"), &p, &ctx),
+                Err(NetError::Blocked(_))
+            ),
+            "{m:?}"
+        );
+    }
+}

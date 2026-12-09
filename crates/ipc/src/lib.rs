@@ -9,7 +9,7 @@ use aeris_layout::{DisplayList, Glyph, Item, Rgba};
 use aeris_text::{FaceInfo, FontCatalog};
 use std::io::{Read, Write};
 
-pub const PROTOCOL_VERSION: u32 = 11;
+pub const PROTOCOL_VERSION: u32 = 12;
 pub const MAX_MESSAGE: usize = 64 << 20;
 pub const MAX_ITEMS: usize = 2_000_000;
 pub const MAX_GLYPHS: usize = 8_000_000;
@@ -137,6 +137,8 @@ pub enum InputEvent {
 }
 
 pub const MAX_KEY_LEN: usize = 64;
+/// Request bodies (fetch() and form POST) crossing the channel.
+pub const MAX_REQUEST_BODY: usize = 4 << 20;
 pub const MAX_URL_LEN: usize = 8192;
 pub const MAX_TITLE_LEN: usize = 1024;
 
@@ -210,12 +212,14 @@ pub enum ToBrowser {
     StorageClear {
         req: u32,
     },
-    /// `fetch()` from page script (absolute URL; GET or HEAD). The browser applies its
-    /// network policy, same-origin/CORS checks and response header filtering.
+    /// `fetch()` from page script (absolute URL; a token method, optional body with its
+    /// Content-Type). The browser applies its network policy, method validation,
+    /// same-origin/CORS checks and response header filtering.
     Fetch {
         req: u32,
         url: String,
         method: String,
+        body: Option<(String, Vec<u8>)>,
     },
     /// Subresource request from the renderer (absolute URL; the browser applies its network
     /// policy). `kind`: see [`ResourceKind`].
@@ -237,6 +241,8 @@ pub enum ToBrowser {
         /// Navigation requested by the page (link activation, `location` assignment): an
         /// absolute URL the browser must validate against its policy before following.
         navigate: Option<String>,
+        /// For a form POST navigation: Content-Type and body (at most MAX_REQUEST_BODY).
+        navigate_body: Option<(String, Vec<u8>)>,
         /// The user has edited form controls (unsaved state: protects the tab from
         /// hibernation).
         edited_forms: bool,
@@ -890,6 +896,7 @@ impl ToBrowser {
                 console,
                 title,
                 navigate,
+                navigate_body,
                 edited_forms,
                 scroll_to,
             } => {
@@ -906,6 +913,11 @@ impl ToBrowser {
                 e.str(title);
                 e.bool(navigate.is_some());
                 e.str(navigate.as_deref().unwrap_or(""));
+                e.bool(navigate_body.is_some());
+                if let Some((ct, b)) = navigate_body {
+                    e.str(ct);
+                    e.bytes(b);
+                }
                 e.bool(*edited_forms);
                 e.bool(scroll_to.is_some());
                 let (sx, sy) = scroll_to.unwrap_or((0.0, 0.0));
@@ -950,11 +962,21 @@ impl ToBrowser {
                 e.u8(11);
                 e.u32(*req);
             }
-            ToBrowser::Fetch { req, url, method } => {
+            ToBrowser::Fetch {
+                req,
+                url,
+                method,
+                body,
+            } => {
                 e.u8(8);
                 e.u32(*req);
                 e.str(url);
                 e.str(method);
+                e.bool(body.is_some());
+                if let Some((ct, b)) = body {
+                    e.str(ct);
+                    e.bytes(b);
+                }
             }
             ToBrowser::NeedResource { req, kind, url } => {
                 e.u8(7);
@@ -998,6 +1020,19 @@ impl ToBrowser {
                     return Err(IpcError::Malformed("navigation URL length"));
                 }
                 let navigate = has_nav.then_some(nav);
+                let navigate_body = if d.bool()? {
+                    let (ct, b) = (d.str()?, d.bytes()?);
+                    if navigate.is_none()
+                        || ct.len() > 1024
+                        || ct.contains(['\r', '\n'])
+                        || b.len() > MAX_REQUEST_BODY
+                    {
+                        return Err(IpcError::Malformed("navigation body"));
+                    }
+                    Some((ct, b))
+                } else {
+                    None
+                };
                 let edited_forms = d.bool()?;
                 let has_scroll = d.bool()?;
                 let (sx, sy) = (d.f32()?, d.f32()?);
@@ -1013,6 +1048,7 @@ impl ToBrowser {
                     console,
                     title,
                     navigate,
+                    navigate_body,
                     edited_forms,
                     scroll_to,
                 }
@@ -1051,10 +1087,28 @@ impl ToBrowser {
                 let req = d.u32()?;
                 let url = d.str()?;
                 let method = d.str()?;
-                if url.len() > MAX_URL_LEN || !matches!(method.as_str(), "GET" | "HEAD") {
+                let body = if d.bool()? {
+                    Some((d.str()?, d.bytes()?))
+                } else {
+                    None
+                };
+                let tchar = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c);
+                if url.len() > MAX_URL_LEN
+                    || method.is_empty()
+                    || method.len() > 32
+                    || !method.chars().all(tchar)
+                    || body.as_ref().is_some_and(|(ct, b)| {
+                        ct.len() > 1024 || ct.contains(['\r', '\n']) || b.len() > MAX_REQUEST_BODY
+                    })
+                {
                     return Err(IpcError::Malformed("fetch request"));
                 }
-                ToBrowser::Fetch { req, url, method }
+                ToBrowser::Fetch {
+                    req,
+                    url,
+                    method,
+                    body,
+                }
             }
             7 => {
                 let req = d.u32()?;
@@ -1342,6 +1396,7 @@ mod tests {
                 console: vec!["c".into()],
                 title: "T".into(),
                 navigate: Some("http://127.0.0.1/".into()),
+                navigate_body: Some(("text/plain".into(), b"a=1\r\n".to_vec())),
                 edited_forms: true,
                 scroll_to: Some((0.0, 120.5)),
             },
@@ -1362,6 +1417,13 @@ mod tests {
                 req: 10,
                 url: "http://127.0.0.1/api".into(),
                 method: "GET".into(),
+                body: None,
+            },
+            ToBrowser::Fetch {
+                req: 11,
+                url: "http://127.0.0.1/api".into(),
+                method: "POST".into(),
+                body: Some(("text/plain".into(), b"a=1".to_vec())),
             },
             ToBrowser::StorageLoad { req: 1 },
             ToBrowser::StorageSet {
@@ -1426,6 +1488,7 @@ mod tests {
             console: vec![],
             title: String::new(),
             navigate: None,
+            navigate_body: None,
             edited_forms: false,
             scroll_to: None,
         }

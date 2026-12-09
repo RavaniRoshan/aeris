@@ -85,8 +85,11 @@ pub struct Tab {
     pub status: String,
     /// Navigation requested by the page in the last frame (untrusted, not yet validated).
     pending: Option<String>,
-    /// The document that initiated the next navigation (SameSite context).
+    pending_body: Option<(String, Vec<u8>)>,
+    /// The document that initiated the next navigation (SameSite context), and the POST
+    /// body of the next load (form submission; used once, not kept in history).
     initiator: Option<aeris_net::Url>,
+    post_body: Option<(String, Vec<u8>)>,
 }
 
 /// Profile-backed state shared by all tabs: localStorage and the cookie jar.
@@ -158,18 +161,22 @@ pub fn policy_for(url: &aeris_net::Url) -> aeris_net::Policy {
 }
 
 /// Fetch the top-level document: (final URL, HTML text). `initiator`: the document that
-/// navigated (links, forms, location), None for user-typed navigation.
+/// navigated (links, forms, location), None for user-typed navigation. `post`: form POST
+/// body (Content-Type, bytes).
 pub fn fetch_document(
     url: &aeris_net::Url,
     policy: &aeris_net::Policy,
     net: &Net,
     initiator: Option<&aeris_net::Url>,
+    post: Option<(&str, &[u8])>,
 ) -> Result<(aeris_net::Url, String), String> {
     let ctx = aeris_net::RequestContext {
         jar: Some(&net.cookies),
         initiator,
         navigation: true,
         credentials: true,
+        method: if post.is_some() { "POST" } else { "GET" },
+        body: post,
     };
     let r = aeris_net::fetch_with(url, policy, &ctx).map_err(|e| e.to_string())?;
     if !r.ok() {
@@ -212,6 +219,8 @@ impl Tab {
             policy: aeris_net::Policy::default(),
             status: String::new(),
             pending: None,
+            pending_body: None,
+            post_body: None,
             initiator: None,
         }
     }
@@ -297,7 +306,14 @@ impl Tab {
         self.policy = policy_for(&url);
         // Navigation: the browser process fetches the document (renderers have no network).
         let initiator = self.initiator.take();
-        let r = fetch_document(&url, &self.policy, net, initiator.as_ref());
+        let post = self.post_body.take();
+        let r = fetch_document(
+            &url,
+            &self.policy,
+            net,
+            initiator.as_ref(),
+            post.as_ref().map(|(ct, b)| (ct.as_str(), b.as_slice())),
+        );
         net.save_cookies();
         let (final_url, html) = match r {
             Ok(x) => x,
@@ -339,6 +355,7 @@ impl Tab {
         match r {
             Ok(frame) => {
                 self.pending = frame.navigate.clone();
+                self.pending_body = frame.navigate_body.clone();
                 self.edited = frame.edited_forms;
                 // Unchanged display list (e.g. pointer motion without hover styles): keep the
                 // raster.
@@ -442,8 +459,13 @@ impl Tab {
     /// Validate and take the page's navigation request.
     pub fn take_pending(&mut self) -> Option<Result<aeris_net::Url, String>> {
         let raw = self.pending.take()?;
+        let body = self.pending_body.take();
         let from = self.doc_url.as_ref().map(|u| u.scheme().to_string());
         Some(match aeris_net::parse_url(&raw, None) {
+            Ok(u) if body.is_some() && !matches!(u.scheme(), "http" | "https") => Err(format!(
+                "Form submission to {} URLs is not supported.",
+                u.scheme()
+            )),
             Ok(u) if !matches!(u.scheme(), "http" | "https" | "file" | "data") => Err(format!(
                 "Navigation to {} URLs is not supported.",
                 u.scheme()
@@ -453,6 +475,7 @@ impl Tab {
             }
             Ok(u) => {
                 self.initiator = self.doc_url.clone();
+                self.post_body = body;
                 Ok(u)
             }
             Err(e) => Err(e.to_string()),

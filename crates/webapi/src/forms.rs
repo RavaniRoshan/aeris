@@ -1,9 +1,10 @@
-//! Forms and focus (HTML 4.10 and 6.6 subsets): focusability, form owner, GET form
-//! submission (application/x-www-form-urlencoded), reset, and the IDL attributes `value`,
-//! `checked`, `type`, `name`, `form`, plus `focus()`, `blur()`, `document.activeElement`,
-//! `form.submit()` and `form.reset()`.
-//! Not implemented: POST submission (no request bodies yet; explicit error), constraint
-//! validation, `formaction`/`formmethod` overrides, `<input type=file>`, selection APIs.
+//! Forms and focus (HTML 4.10 and 6.6 subsets): focusability, form owner, form submission
+//! (GET; POST with application/x-www-form-urlencoded, multipart/form-data or text/plain;
+//! submitter `formaction`/`formmethod`/`formenctype` overrides; UTF-8 only), reset, and the
+//! IDL attributes `value`, `checked`, `type`, `name`, `form`, plus `focus()`, `blur()`,
+//! `document.activeElement`, `form.submit()` and `form.reset()`.
+//! Not implemented: `method=dialog`, `accept-charset`, `target`, constraint validation,
+//! `<input type=file>` (submitted as an empty value), selection APIs.
 use super::*;
 
 pub fn input_type(doc: &Document, id: NodeId) -> String {
@@ -185,25 +186,43 @@ pub fn entry_list(
     out
 }
 
-/// Form submission (HTML 4.10.21.3, GET only): the navigation URL.
-pub fn submission_url(
+/// The result of submitting a form: the navigation URL and, for POST, the request body
+/// with its Content-Type.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Submission {
+    pub url: String,
+    pub body: Option<(String, Vec<u8>)>,
+}
+
+/// HTML "converting newlines": every CR, LF and CRLF becomes CRLF.
+fn crlf(s: &str) -> String {
+    s.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\n', "\r\n")
+}
+
+/// Form submission (HTML 4.10.21.3 subset).
+pub fn submission(
     doc: &Document,
     form: NodeId,
     submitter: Option<NodeId>,
     doc_url: &str,
-) -> Result<String, String> {
-    let method = doc
-        .attr(form, "method")
+) -> Result<Submission, String> {
+    // The submitter's formaction/formmethod/formenctype override the form's attributes.
+    let attr = |name: &str, over: &str| {
+        submitter
+            .and_then(|s| doc.attr(s, over))
+            .or_else(|| doc.attr(form, name))
+    };
+    let method = attr("method", "formmethod")
         .map(|m| m.trim().to_ascii_lowercase())
+        .filter(|m| matches!(m.as_str(), "get" | "post" | "dialog"))
         .unwrap_or_else(|| "get".into());
-    if method == "post" {
-        return Err("POST form submission (request bodies are not supported yet)".into());
-    }
     if method == "dialog" {
         return Err("method=dialog form submission".into());
     }
     let base = url::Url::parse(doc_url).map_err(|e| e.to_string())?;
-    let action = doc.attr(form, "action").map(|a| a.trim()).unwrap_or("");
+    let action = attr("action", "formaction").map(|a| a.trim()).unwrap_or("");
     let mut target = if action.is_empty() {
         base.clone()
     } else {
@@ -212,17 +231,81 @@ pub fn submission_url(
     if target.scheme() == "javascript" {
         return Err("javascript: form actions".into());
     }
-    let mut q = String::new();
-    for (i, (k, v)) in entry_list(doc, form, submitter).iter().enumerate() {
-        if i > 0 {
-            q.push('&');
+    let entries = entry_list(doc, form, submitter);
+    let urlencoded = || {
+        let mut q = String::new();
+        for (i, (k, v)) in entries.iter().enumerate() {
+            if i > 0 {
+                q.push('&');
+            }
+            urlencode(k, &mut q);
+            q.push('=');
+            urlencode(v, &mut q);
         }
-        urlencode(k, &mut q);
-        q.push('=');
-        urlencode(v, &mut q);
+        q
+    };
+    if method == "get" {
+        target.set_query(Some(&urlencoded()));
+        return Ok(Submission {
+            url: target.to_string(),
+            body: None,
+        });
     }
-    target.set_query(Some(&q));
-    Ok(target.to_string())
+    let enctype = attr("enctype", "formenctype")
+        .map(|e| e.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let body = match enctype.as_str() {
+        "multipart/form-data" => {
+            // HTML 4.10.21.8: names are escaped (LF, CR, '"'); values are CRLF-normalized.
+            // The boundary must not occur in the content.
+            let escape = |n: &str| {
+                crlf(n)
+                    .replace('\n', "%0A")
+                    .replace('\r', "%0D")
+                    .replace('"', "%22")
+            };
+            let content: String = entries.iter().map(|(k, v)| format!("{k}{v}")).collect();
+            let mut boundary = String::from("----AerisFormBoundary");
+            let mut n = content.len() as u64 ^ 0x9e37_79b9_7f4a_7c15;
+            while boundary.len() < 40 || content.contains(&boundary) {
+                n = n
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                boundary.push_str(&format!("{:x}", n >> 40));
+            }
+            let mut b = String::new();
+            for (k, v) in &entries {
+                b.push_str(&format!(
+                    "--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"\r\n\r\n{}\r\n",
+                    escape(k),
+                    crlf(v)
+                ));
+            }
+            b.push_str(&format!("--{boundary}--\r\n"));
+            (
+                format!("multipart/form-data; boundary={boundary}"),
+                b.into_bytes(),
+            )
+        }
+        "text/plain" => {
+            let mut b = String::new();
+            for (k, v) in &entries {
+                b.push_str(&format!("{}={}\r\n", crlf(k), crlf(v)));
+            }
+            ("text/plain".to_string(), b.into_bytes())
+        }
+        _ => (
+            "application/x-www-form-urlencoded".to_string(),
+            urlencoded().into_bytes(),
+        ),
+    };
+    if body.1.len() > crate::fetch::MAX_REQUEST_BODY {
+        return Err("form submission body too large".into());
+    }
+    Ok(Submission {
+        url: target.to_string(),
+        body: Some(body),
+    })
 }
 
 /// Reset a form's controls to their defaults (HTML 4.10.22).
@@ -406,8 +489,11 @@ pub(crate) fn install_forms(vm: &mut Vm, element: ObjRef, document: ObjRef) {
                 if h.doc.name(id) != Some("form") {
                     return Ok(Value::Undefined);
                 }
-                match submission_url(&h.doc, id, None, &h.url) {
-                    Ok(u) => h.navigation = Some(u),
+                match submission(&h.doc, id, None, &h.url) {
+                    Ok(sub) => {
+                        h.navigation = Some(sub.url);
+                        h.navigation_body = sub.body;
+                    }
                     Err(e) => {
                         if !h.unsupported.contains(&e) {
                             h.unsupported.push(e);

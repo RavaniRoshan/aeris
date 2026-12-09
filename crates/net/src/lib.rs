@@ -36,6 +36,37 @@ pub struct RequestContext<'a> {
     pub navigation: bool,
     /// Include cookies (fetch() credentials "same-origin" sets this only for same-origin).
     pub credentials: bool,
+    /// HTTP method ("" means GET). Must be a token; CONNECT/TRACE/TRACK are forbidden.
+    pub method: &'a str,
+    /// Request body and its Content-Type ("" omits the header); only sent with methods other
+    /// than GET/HEAD.
+    pub body: Option<(&'a str, &'a [u8])>,
+}
+
+/// Fetch 2.2.1: a method is a token; CONNECT, TRACE and TRACK are forbidden methods.
+fn check_method(m: &str) -> Result<String, NetError> {
+    let tchar = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c);
+    if m.is_empty() {
+        return Ok("GET".into());
+    }
+    if !m.chars().all(tchar) || m.len() > 32 {
+        return Err(NetError::Blocked(format!("invalid HTTP method {m:?}")));
+    }
+    // Normalize the standard methods (Fetch "normalize a method").
+    let up = m.to_ascii_uppercase();
+    if matches!(up.as_str(), "CONNECT" | "TRACE" | "TRACK") {
+        return Err(NetError::Blocked(format!("forbidden HTTP method {up}")));
+    }
+    Ok(
+        if matches!(
+            up.as_str(),
+            "DELETE" | "GET" | "HEAD" | "OPTIONS" | "POST" | "PUT"
+        ) {
+            up
+        } else {
+            m.to_string()
+        },
+    )
 }
 
 /// Which hosts may be contacted.
@@ -164,6 +195,15 @@ pub fn fetch_with(url: &Url, policy: &Policy, ctx: &RequestContext) -> Result<Re
     let deadline = Instant::now() + policy.timeout;
     let mut url = url.clone();
     let mut redirected = false;
+    let mut method = check_method(ctx.method)?;
+    let mut body = ctx
+        .body
+        .filter(|_| !matches!(method.as_str(), "GET" | "HEAD"));
+    if let Some((ct, _)) = body {
+        if ct.contains(['\r', '\n']) || ct.len() > 1024 {
+            return Err(NetError::Blocked("invalid Content-Type".into()));
+        }
+    }
     for _ in 0..=policy.max_redirects {
         let r = match url.scheme() {
             "http" | "https" => {
@@ -179,11 +219,23 @@ pub fn fetch_with(url: &Url, policy: &Policy, ctx: &RequestContext) -> Result<Re
                     }
                     _ => None,
                 };
-                let r = http_get(
+                // Fetch 3.1 `Origin` header: sent for requests other than GET/HEAD (CSRF
+                // defense); "null" when there is no initiator or it is opaque.
+                let origin = (!matches!(method.as_str(), "GET" | "HEAD")).then(|| {
+                    ctx.initiator
+                        .map(|i| i.origin().ascii_serialization())
+                        .unwrap_or_else(|| "null".into())
+                });
+                let r = http_request(
                     &url,
                     policy,
                     deadline,
                     cookie.filter(|c| !c.is_empty()).as_deref(),
+                    &Req {
+                        method: &method,
+                        body,
+                        origin: origin.as_deref(),
+                    },
                 )?;
                 if let (Some(j), true) = (ctx.jar, ctx.credentials) {
                     for (k, v) in &r.headers {
@@ -206,6 +258,14 @@ pub fn fetch_with(url: &Url, policy: &Policy, ctx: &RequestContext) -> Result<Re
                         "redirect to {} URL",
                         next.scheme()
                     )));
+                }
+                // Fetch 4.4 step 12: 301/302 with POST, and 303 except HEAD, become GET
+                // without a body.
+                if (matches!(r.status, 301 | 302) && method == "POST")
+                    || (r.status == 303 && method != "HEAD")
+                {
+                    method = "GET".into();
+                    body = None;
                 }
                 url = next;
                 redirected = true;
@@ -300,11 +360,19 @@ fn tls_config(policy: &Policy) -> Result<Arc<rustls::ClientConfig>, NetError> {
     Ok(Arc::new(cfg))
 }
 
-fn http_get(
+/// Method, body and Origin of one HTTP request (already validated).
+struct Req<'a> {
+    method: &'a str,
+    body: Option<(&'a str, &'a [u8])>,
+    origin: Option<&'a str>,
+}
+
+fn http_request(
     url: &Url,
     policy: &Policy,
     deadline: Instant,
     cookie: Option<&str>,
+    rq: &Req,
 ) -> Result<Response, NetError> {
     let addr = resolve_checked(url, policy)?;
     let tcp = TcpStream::connect_timeout(&addr, remaining(deadline)?)
@@ -336,17 +404,36 @@ fn http_get(
         (Some(h), None) => h.to_string(),
         _ => String::new(),
     };
-    let req = format!(
-        "GET {target} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Aeris/{} (offline prototype)\r\n\
-                  Accept: text/html,*/*;q=0.8\r\nAccept-Encoding: gzip, deflate\r\nConnection: close\r\n{}\r\n",
-        env!("CARGO_PKG_VERSION"),
-        match cookie {
-            // Cookie values cannot contain CR/LF (rejected when stored).
-            Some(c) => format!("Cookie: {c}\r\n"),
-            None => String::new(),
+    let mut extra = String::new();
+    if let Some(c) = cookie {
+        // Cookie values cannot contain CR/LF (rejected when stored).
+        extra.push_str(&format!("Cookie: {c}\r\n"));
+    }
+    if let Some(o) = rq.origin {
+        extra.push_str(&format!("Origin: {o}\r\n"));
+    }
+    match rq.body {
+        Some((ct, b)) => {
+            if !ct.is_empty() {
+                extra.push_str(&format!("Content-Type: {ct}\r\n"));
+            }
+            extra.push_str(&format!("Content-Length: {}\r\n", b.len()));
         }
-    );
-    conn.write_all(req.as_bytes()).map_err(|e| match e.kind() {
+        // A method that normally carries a body still states its length.
+        None if !matches!(rq.method, "GET" | "HEAD") => extra.push_str("Content-Length: 0\r\n"),
+        None => {}
+    }
+    let mut req = format!(
+        "{} {target} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Aeris/{} (offline prototype)\r\n\
+                  Accept: text/html,*/*;q=0.8\r\nAccept-Encoding: gzip, deflate\r\nConnection: close\r\n{extra}\r\n",
+        rq.method,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .into_bytes();
+    if let Some((_, b)) = rq.body {
+        req.extend_from_slice(b);
+    }
+    conn.write_all(&req).map_err(|e| match e.kind() {
         std::io::ErrorKind::InvalidData => NetError::Tls(e.to_string()),
         _ => map_io(e),
     })?;
@@ -368,7 +455,7 @@ fn http_get(
                 .find(|(k, _)| k == n)
                 .map(|(_, v)| v.to_ascii_lowercase())
         };
-        let body = if status == 204 || status == 304 {
+        let body = if status == 204 || status == 304 || rq.method == "HEAD" {
             vec![]
         } else if hv("transfer-encoding").is_some_and(|t| t.contains("chunked")) {
             read_chunked(&mut rd, policy.max_body_bytes)?

@@ -595,7 +595,7 @@ fn forms_focus_typing_toggles_and_get_submission() {
         f.navigate.as_deref(),
         Some("http://127.0.0.1:9/search?q=xa+&c=on&r=b&go=1")
     );
-    // Focus the POST form field (Tab, then click it); Enter reports POST as unsupported.
+    // Focus the POST form field (Tab, then click it); Enter submits it with a body.
     h.input(
         &fonts,
         DocId(4),
@@ -610,12 +610,15 @@ fn forms_focus_typing_toggles_and_get_submission() {
     .unwrap();
     let f = click(&mut h, 110.0);
     assert_eq!(f.navigate, None);
+    key(&mut h, "é");
     let f = key(&mut h, "Enter");
-    assert_eq!(f.navigate, None);
-    assert!(
-        f.unsupported.iter().any(|u| u.contains("POST")),
-        "{:?}",
-        f.unsupported
+    assert_eq!(f.navigate.as_deref(), Some("http://127.0.0.1:9/page.html"));
+    assert_eq!(
+        f.navigate_body,
+        Some((
+            "application/x-www-form-urlencoded".to_string(),
+            b"z=%C3%A9".to_vec()
+        ))
     );
 }
 
@@ -668,6 +671,9 @@ fn fetch_same_origin_and_cors() {
          fetch('/data.json').then(r => {{ console.log('same', r.type, r.headers.get('x-secret'), r.headers.get('set-cookie')); return r.json(); }}).then(j => console.log('v', j.v));\
          fetch('http://127.0.0.1:{b}/open').then(r => {{ console.log('cors', r.type, r.headers.get('content-type'), r.headers.get('x-hidden')); return r.text(); }}).then(t => console.log('text', t));\
          fetch('http://127.0.0.1:{b}/closed').then(r => r.text()).then(t => console.log('LEAK', t), e => console.log('blocked', e.name));\
+         fetch('http://127.0.0.1:1/put', {{method: 'PUT', body: 'x'}}).catch(e => console.log('put', e.message.includes('preflight')));\
+         fetch('http://127.0.0.1:1/json', {{method: 'POST', body: '{{}}', headers: {{'content-type': 'application/json'}}}}).catch(e => console.log('json', e.message.includes('preflight')));\
+         fetch('http://127.0.0.1:1/plain', {{method: 'POST', body: 'x'}}).catch(e => console.log('plain', e.message.includes('preflight')));\
          </script>"
     );
     let f = h
@@ -680,6 +686,11 @@ fn fetch_same_origin_and_cors() {
         vec![
             "blocked TypeError",
             "cors cors text/plain null",
+            // Not CORS-safelisted: refused before connecting. A text/plain POST is
+            // safelisted and is sent (port 1 refuses the connection).
+            "json true",
+            "plain false",
+            "put true",
             "same basic 1 null",
             "text open",
             "v 42",

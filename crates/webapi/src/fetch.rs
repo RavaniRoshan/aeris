@@ -1,11 +1,15 @@
 //! `fetch()` (Fetch Standard subset), `Response` and `Headers`.
 //! The request is performed synchronously by the embedder ([`PageLoader::fetch`], which
 //! applies the network policy, same-origin/CORS checks and header filtering); the returned
-//! promise settles asynchronously (promise jobs). Supported: GET and HEAD, string/URL input,
-//! `Response.status/ok/statusText/url/redirected/type/headers/bodyUsed`, `text()`, `json()`,
-//! `Headers.get/has/forEach`. Not supported (explicit rejections): other methods, request
-//! bodies, `Request` objects as input, credentials/cookies, `arrayBuffer()`/`blob()`/
-//! `formData()`, streaming bodies, AbortSignal.
+//! promise settles asynchronously (promise jobs). Supported: any non-forbidden method
+//! (standard names normalized), string request bodies (default Content-Type
+//! `text/plain;charset=UTF-8`), a `Content-Type` request header (plain-object or array
+//! `headers`), string/URL input, `Response.status/ok/statusText/url/redirected/type/headers/
+//! bodyUsed`, `text()`, `json()`, `Headers.get/has/forEach`. Not supported (explicit
+//! rejections): other request headers, non-string bodies (Blob, FormData, URLSearchParams,
+//! buffers), `Request` objects as input, `arrayBuffer()`/`blob()`/`formData()`, streaming
+//! bodies, AbortSignal. Cross-origin requests that need a CORS preflight are rejected by the
+//! browser.
 use super::*;
 use aeris_js::builtins_promise::{fulfill_promise, new_promise, reject_promise};
 
@@ -58,22 +62,79 @@ fn do_fetch(vm: &mut Vm, _t: Value, a: &[Value]) -> Result<Value, Abrupt> {
     let url = rust_string(&url);
     let init = arg(a, 1);
     let mut method = "GET".to_string();
+    let mut body: Option<Vec<u8>> = None;
+    let mut content_type: Option<String> = None;
     if let Value::Obj(_) = init {
         let m = vm.get(&init, &key("method"))?;
         if !matches!(m, Value::Undefined) {
             let m = vm.to_string(&m)?;
-            method = rust_string(&m).to_ascii_uppercase();
+            method = rust_string(&m);
         }
-        let body = vm.get(&init, &key("body"))?;
-        if !matches!(body, Value::Undefined | Value::Null) {
-            let e = type_err_value(vm, "fetch: request bodies are not supported");
-            return Ok(rejected(vm, e));
+        let b = vm.get(&init, &key("body"))?;
+        match b {
+            Value::Undefined | Value::Null => {}
+            Value::Str(s) => body = Some(rust_string(&s).into_bytes()),
+            _ => {
+                let e = type_err_value(
+                    vm,
+                    "fetch: body of this type is not supported (strings only)",
+                );
+                return Ok(rejected(vm, e));
+            }
+        }
+        let hs = vm.get(&init, &key("headers"))?;
+        if let Value::Obj(o) = hs {
+            for (name, value) in header_pairs(vm, o)? {
+                if name == "content-type" {
+                    content_type = Some(value);
+                } else {
+                    let e = type_err_value(
+                        vm,
+                        &format!("fetch: request header {name} is not supported"),
+                    );
+                    return Ok(rejected(vm, e));
+                }
+            }
         }
     }
-    if !matches!(method.as_str(), "GET" | "HEAD") {
-        let e = type_err_value(vm, &format!("fetch: method {method} is not supported"));
+    // Fetch "Request constructor": method must be a token and not forbidden; standard
+    // methods are normalized to upper case; GET/HEAD cannot have a body.
+    let tchar = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c);
+    if method.is_empty() || !method.chars().all(tchar) {
+        let e = type_err_value(vm, &format!("fetch: invalid method {method:?}"));
         return Ok(rejected(vm, e));
     }
+    let up = method.to_ascii_uppercase();
+    if matches!(up.as_str(), "CONNECT" | "TRACE" | "TRACK") {
+        let e = type_err_value(vm, &format!("fetch: forbidden method {up}"));
+        return Ok(rejected(vm, e));
+    }
+    if matches!(
+        up.as_str(),
+        "DELETE" | "GET" | "HEAD" | "OPTIONS" | "POST" | "PUT"
+    ) {
+        method = up;
+    }
+    if body.is_some() && matches!(method.as_str(), "GET" | "HEAD") {
+        let e = type_err_value(vm, "fetch: a GET or HEAD request cannot have a body");
+        return Ok(rejected(vm, e));
+    }
+    if body.as_ref().is_some_and(|b| b.len() > MAX_REQUEST_BODY) {
+        let e = type_err_value(vm, "fetch: request body too large");
+        return Ok(rejected(vm, e));
+    }
+    if content_type
+        .as_ref()
+        .is_some_and(|c| c.contains(['\r', '\n']))
+    {
+        let e = type_err_value(vm, "fetch: invalid Content-Type");
+        return Ok(rejected(vm, e));
+    }
+    let ct = match (&body, content_type) {
+        (Some(_), None) => "text/plain;charset=UTF-8".to_string(),
+        (_, Some(c)) => c,
+        (None, None) => String::new(),
+    };
     let r = with_host(vm, |_, h| {
         let base = url::Url::parse(&h.url).ok();
         let abs = match &base {
@@ -81,9 +142,11 @@ fn do_fetch(vm: &mut Vm, _t: Value, a: &[Value]) -> Result<Value, Abrupt> {
             None => url::Url::parse(url.trim()),
         };
         Ok(match abs {
-            Ok(u) if matches!(u.scheme(), "http" | "https" | "data") => {
-                h.loader.fetch(u.as_str(), &method)
-            }
+            Ok(u) if matches!(u.scheme(), "http" | "https" | "data") => h.loader.fetch(
+                u.as_str(),
+                &method,
+                body.as_deref().map(|b| (ct.as_str(), b)),
+            ),
             Ok(u) => Err(format!("URL scheme {} is not supported", u.scheme())),
             Err(e) => Err(format!("invalid URL: {e}")),
         })
@@ -98,6 +161,43 @@ fn do_fetch(vm: &mut Vm, _t: Value, a: &[Value]) -> Result<Value, Abrupt> {
             Ok(rejected(vm, e))
         }
     }
+}
+
+/// Upper bound for request bodies (they cross the renderer IPC channel).
+pub const MAX_REQUEST_BODY: usize = 4 << 20;
+
+/// Name/value pairs of a `HeadersInit` (record or sequence of pairs); names lower-cased.
+fn header_pairs(vm: &mut Vm, o: ObjRef) -> Result<Vec<(String, String)>, Abrupt> {
+    let mut out = vec![];
+    let ov = Value::Obj(o);
+    if matches!(vm.heap.get(o).kind, Kind::Array(_)) {
+        let n = vm.get(&ov, &key("length"))?;
+        let n = vm.to_number(&n)? as usize;
+        for i in 0..n.min(256) {
+            let pair = vm.get(&ov, &key(&i.to_string()))?;
+            let k = vm.get(&pair, &key("0"))?;
+            let v = vm.get(&pair, &key("1"))?;
+            let (k, v) = (vm.to_string(&k)?, vm.to_string(&v)?);
+            out.push((rust_string(&k).to_ascii_lowercase(), rust_string(&v)));
+        }
+        return Ok(out);
+    }
+    // Own enumerable string keys (record<ByteString, ByteString>).
+    let names: Vec<String> = vm
+        .heap
+        .get(o)
+        .props
+        .keys()
+        .filter(|(_, f)| f & aeris_js::vm::ENUMERABLE != 0)
+        .filter_map(|(k, _)| k.as_str().map(String::from_utf16_lossy))
+        .take(256)
+        .collect();
+    for name in names {
+        let v = vm.get(&ov, &key(&name))?;
+        let v = vm.to_string(&v)?;
+        out.push((name.to_ascii_lowercase(), rust_string(&v)));
+    }
+    Ok(out)
 }
 
 fn response_object(vm: &mut Vm, r: FetchResponse, head: bool) -> Value {

@@ -276,7 +276,12 @@ impl aeris_webapi::PageLoader for BrokerScripts {
         send(&self.0.chan, &ToBrowser::StorageClear { req });
         self.ack(req);
     }
-    fn fetch(&mut self, url: &str, method: &str) -> Result<aeris_webapi::FetchResponse, String> {
+    fn fetch(
+        &mut self,
+        url: &str,
+        method: &str,
+        body: Option<(&str, &[u8])>,
+    ) -> Result<aeris_webapi::FetchResponse, String> {
         if self.1 >= MAX_FETCHES {
             return Err("too many fetch() requests".into());
         }
@@ -290,6 +295,7 @@ impl aeris_webapi::PageLoader for BrokerScripts {
                 req,
                 url: url.to_string(),
                 method: method.to_string(),
+                body: body.map(|(ct, b)| (ct.to_string(), b.to_vec())),
             },
         );
         let page_origin = b.base.as_ref().map(|u| u.origin());
@@ -335,6 +341,8 @@ struct Rendered {
     console: Vec<String>,
     title: String,
     navigate: Option<String>,
+    /// POST body (Content-Type, bytes) of the navigation (form submission).
+    navigate_body: Option<(String, Vec<u8>)>,
     edited_forms: bool,
     scroll_to: Option<(f32, f32)>,
 }
@@ -573,6 +581,7 @@ fn frame_of(p: &LivePage, extra_unsupported: Vec<String>, console: Vec<String>) 
         console,
         title: document_title(p.page.document()),
         navigate: None,
+        navigate_body: None,
         edited_forms: p.edited,
         scroll_to: None,
     }
@@ -646,7 +655,10 @@ fn load_page(
     lines.extend(sr.console.into_iter().chain(sr.errors));
     unsupported.extend(sr.unsupported);
     let mut r = frame_of(&live, unsupported, clip_console(&lines));
-    r.navigate = live.page.take_navigation();
+    if let Some(n) = live.page.take_navigation() {
+        r.navigate = Some(n.url);
+        r.navigate_body = n.body;
+    }
     r.scroll_to = live.page.take_scroll_request();
     Ok((live, r))
 }
@@ -693,7 +705,10 @@ fn link_target(
 fn follow_link(p: &mut LivePage, target: Option<aeris_dom::NodeId>, fx: &mut Effects) {
     let mut u = vec![];
     let mut frag = None;
-    fx.navigate = link_target(p, target, &mut u, &mut frag).or(fx.navigate.take());
+    if let Some(n) = link_target(p, target, &mut u, &mut frag) {
+        fx.navigate = Some(n);
+        fx.navigate_body = None;
+    }
     fx.unsupported.extend(u);
     if let Some(f) = frag {
         p.page.scroll_to_fragment(&f);
@@ -706,6 +721,7 @@ struct Effects {
     lines: Vec<String>,
     unsupported: Vec<String>,
     navigate: Option<String>,
+    navigate_body: Option<(String, Vec<u8>)>,
 }
 
 impl Effects {
@@ -776,8 +792,11 @@ fn submit_form(
         return;
     }
     let url = p.url.as_ref().map(|u| u.to_string()).unwrap_or_default();
-    match aeris_webapi::forms::submission_url(p.page.document(), form, submitter, &url) {
-        Ok(u) => fx.navigate = Some(u),
+    match aeris_webapi::forms::submission(p.page.document(), form, submitter, &url) {
+        Ok(sub) => {
+            fx.navigate = Some(sub.url);
+            fx.navigate_body = sub.body;
+        }
         Err(e) => fx.unsupported.push(e),
     }
 }
@@ -1080,7 +1099,16 @@ fn handle_input(p: &mut LivePage, ev: &aeris_ipc::InputEvent) -> Rendered {
     fx.absorb(run);
     let mut r = frame_of(p, fx.unsupported, clip_console(&fx.lines));
     // Script-requested navigation (location, form.submit()) takes precedence.
-    r.navigate = p.page.take_navigation().or(fx.navigate);
+    match p.page.take_navigation() {
+        Some(n) => {
+            r.navigate = Some(n.url);
+            r.navigate_body = n.body;
+        }
+        None => {
+            r.navigate = fx.navigate;
+            r.navigate_body = fx.navigate_body;
+        }
+    }
     r.scroll_to = p.page.take_scroll_request();
     r
 }
@@ -1134,6 +1162,7 @@ pub fn renderer_main() -> ! {
                 console: r.console,
                 title: r.title,
                 navigate: r.navigate,
+                navigate_body: r.navigate_body,
                 edited_forms: r.edited_forms,
                 scroll_to: r.scroll_to,
             },
@@ -1220,6 +1249,8 @@ pub struct Frame {
     pub title: String,
     /// Navigation requested by the page (absolute URL; untrusted: apply policy first).
     pub navigate: Option<String>,
+    /// POST body (Content-Type, bytes) for `navigate` (form submission; untrusted).
+    pub navigate_body: Option<(String, Vec<u8>)>,
     /// The user edited form controls on this page.
     pub edited_forms: bool,
     /// Viewport scroll position requested by script (validated: finite, non-negative).
@@ -1235,8 +1266,13 @@ pub trait ResourceFetcher {
         url: &str,
     ) -> Result<(String, String, Vec<u8>), String>;
     /// `fetch()` from page script: policy, same-origin/CORS and header filtering applied.
-    fn fetch_api(&self, url: &str, method: &str) -> Result<aeris_ipc::FetchResponse, String> {
-        let _ = (url, method);
+    fn fetch_api(
+        &self,
+        url: &str,
+        method: &str,
+        body: Option<(&str, &[u8])>,
+    ) -> Result<aeris_ipc::FetchResponse, String> {
+        let _ = (url, method, body);
         Err("network access is not available".into())
     }
     /// localStorage of the document's origin (None: unavailable).
@@ -1582,8 +1618,14 @@ impl RendererHost {
                     let ok = fetcher.storage_clear();
                     self.send(&ToRenderer::StorageAck { req, ok })?;
                 }
-                ToBrowser::Fetch { req, url, method } => {
-                    let result = match fetcher.fetch_api(&url, &method) {
+                ToBrowser::Fetch {
+                    req,
+                    url,
+                    method,
+                    body,
+                } => {
+                    let body = body.as_ref().map(|(ct, b)| (ct.as_str(), b.as_slice()));
+                    let result = match fetcher.fetch_api(&url, &method, body) {
                         Ok(r) if r.body.len() + 4096 < aeris_ipc::MAX_MESSAGE => Ok(r),
                         Ok(_) => Err("response too large".to_string()),
                         Err(e) => Err(e),
@@ -1610,6 +1652,7 @@ impl RendererHost {
                     console,
                     title,
                     navigate,
+                    navigate_body,
                     edited_forms,
                     scroll_to,
                 } => {
@@ -1629,6 +1672,7 @@ impl RendererHost {
                         console,
                         title,
                         navigate,
+                        navigate_body,
                         edited_forms,
                         scroll_to,
                     });
@@ -1693,8 +1737,22 @@ impl NetFetcher {
             initiator: Some(&self.document),
             navigation: false,
             credentials,
+            ..Default::default()
         }
     }
+}
+
+/// Fetch 2.2.2/2.2.3: CORS-safelisted method (GET, HEAD, POST) and Content-Type (essence
+/// application/x-www-form-urlencoded, multipart/form-data or text/plain).
+fn cors_safelisted(method: &str, body: Option<(&str, &[u8])>) -> bool {
+    let ct_ok = body.is_none_or(|(ct, _)| {
+        ct.is_empty()
+            || matches!(
+                aeris_net::parse_mime(ct).0.as_str(),
+                "application/x-www-form-urlencoded" | "multipart/form-data" | "text/plain"
+            )
+    });
+    matches!(method, "GET" | "HEAD" | "POST") && ct_ok
 }
 
 /// CORS-safelisted response header names (Fetch Standard).
@@ -1742,7 +1800,12 @@ impl ResourceFetcher for NetFetcher {
             s.profile.save(&s.origin, a).is_ok()
         })
     }
-    fn fetch_api(&self, url: &str, method: &str) -> Result<aeris_ipc::FetchResponse, String> {
+    fn fetch_api(
+        &self,
+        url: &str,
+        method: &str,
+        body: Option<(&str, &[u8])>,
+    ) -> Result<aeris_ipc::FetchResponse, String> {
         let u = aeris_net::parse_url(url, None).map_err(|e| e.to_string())?;
         if !matches!(u.scheme(), "http" | "https" | "data") {
             return Err(format!("fetch() of {} URLs is not allowed", u.scheme()));
@@ -1752,8 +1815,15 @@ impl ResourceFetcher for NetFetcher {
         }
         // credentials "same-origin": cookies only for same-origin requests.
         let same_origin = u.origin() == self.document.origin();
-        let r = aeris_net::fetch_with(&u, &self.policy, &self.ctx(same_origin))
-            .map_err(|e| e.to_string())?;
+        // Fetch 4.1 step 12: a cross-origin request that is not CORS-safelisted needs a
+        // preflight, which is not implemented: refuse before sending anything.
+        if !same_origin && u.scheme() != "data" && !cors_safelisted(method, body) {
+            return Err("cross-origin request needs a CORS preflight (not supported)".into());
+        }
+        let mut ctx = self.ctx(same_origin);
+        ctx.method = method;
+        ctx.body = body;
+        let r = aeris_net::fetch_with(&u, &self.policy, &ctx).map_err(|e| e.to_string())?;
         let doc_origin = self.document.origin();
         let same = r.url.scheme() == "data" || r.url.origin() == doc_origin;
         let mut headers: Vec<(String, String)> = r

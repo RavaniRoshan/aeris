@@ -108,8 +108,10 @@ struct DomHost {
     layout: Box<dyn LayoutQueries>,
     /// Document URL.
     url: String,
-    /// Navigation requested by script (absolute URL), taken by the embedder.
+    /// Navigation requested by script (absolute URL), taken by the embedder, and the POST
+    /// body (Content-Type, bytes) of a script form submission.
     navigation: Option<String>,
+    navigation_body: Option<(String, Vec<u8>)>,
     /// Viewport scroll state.
     sc: ScrollState,
     /// Embedder network access (external scripts, fetch()).
@@ -2070,6 +2072,7 @@ fn install(
         layout,
         url: url.to_string(),
         navigation: None,
+        navigation_body: None,
         sc: ScrollState::default(),
         loader,
         local: None,
@@ -2123,9 +2126,15 @@ pub trait PageLoader {
     /// Classic external scripts (`<script src>`); `src` is the attribute value. An empty
     /// error means "no network available" (reported as unsupported).
     fn fetch_script(&mut self, src: &str) -> Result<String, String>;
-    /// `fetch()`: absolute URL, method GET or HEAD.
-    fn fetch(&mut self, url: &str, method: &str) -> Result<FetchResponse, String> {
-        let _ = (url, method);
+    /// `fetch()`: absolute URL, a validated method, and an optional body with its
+    /// Content-Type (never for GET/HEAD).
+    fn fetch(
+        &mut self,
+        url: &str,
+        method: &str,
+        body: Option<(&str, &[u8])>,
+    ) -> Result<FetchResponse, String> {
+        let _ = (url, method, body);
         Err("network access is not available".into())
     }
     /// The origin's localStorage contents; None if storage is unavailable (SecurityError).
@@ -2565,11 +2574,15 @@ impl Page {
         self.scroll_ctx().map(|c| c.0.pos).unwrap_or((0.0, 0.0))
     }
 
-    /// A navigation requested by script since the last call (absolute URL).
-    pub fn take_navigation(&mut self) -> Option<String> {
+    /// A navigation requested by script since the last call: absolute URL and, for a POST
+    /// form submission, the body.
+    pub fn take_navigation(&mut self) -> Option<forms::Submission> {
         let vm = self.vm.as_mut()?;
         let h = vm.host.as_mut()?.downcast_mut::<DomHost>()?;
-        h.navigation.take()
+        let body = h.navigation_body.take();
+        h.navigation
+            .take()
+            .map(|url| forms::Submission { url, body })
     }
 
     /// True if the page has a live script realm (input events can run listeners).

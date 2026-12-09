@@ -302,7 +302,7 @@ fn location_reports_url_and_records_navigation() {
     assert_eq!(run.errors, Vec::<String>::new());
     assert_eq!(run.console, vec!["http://127.0.0.1:8000/dir/page.html?q=1#frag http: 127.0.0.1:8000 /dir/page.html ?q=1 #frag http://127.0.0.1:8000 true true"]);
     assert_eq!(
-        page.take_navigation().as_deref(),
+        page.take_navigation().map(|n| n.url).as_deref(),
         Some("http://127.0.0.1:8000/other.html")
     );
     assert_eq!(page.take_navigation(), None);
@@ -313,7 +313,12 @@ impl PageLoader for FakeNet {
     fn fetch_script(&mut self, _: &str) -> Result<String, String> {
         Err(String::new())
     }
-    fn fetch(&mut self, url: &str, method: &str) -> Result<FetchResponse, String> {
+    fn fetch(
+        &mut self,
+        url: &str,
+        method: &str,
+        body: Option<(&str, &[u8])>,
+    ) -> Result<FetchResponse, String> {
         if url.ends_with("/down") {
             return Err("connection refused".into());
         }
@@ -326,7 +331,12 @@ impl PageLoader for FakeNet {
                 ("x-a".into(), "1".into()),
                 ("x-a".into(), "2".into()),
             ],
-            body: format!("{{\"m\":\"{method}\",\"n\":[1,2]}}").into_bytes(),
+            body: format!(
+                "{{\"m\":\"{method}\",\"n\":[1,2],\"b\":{:?}}}",
+                body.map(|(ct, b)| format!("{ct}|{}", String::from_utf8_lossy(b)))
+                    .unwrap_or_default()
+            )
+            .into_bytes(),
             redirected: false,
             kind: "basic",
         })
@@ -340,7 +350,13 @@ fn fetch_text_json_headers_and_errors() {
           .then(j => console.log('json', j.m, j.n.length));
         fetch('/missing', {method: 'head'}).then(r => r.text()).then(t => console.log('head', JSON.stringify(t)));
         fetch('/down').catch(e => console.log(e.name, e.message));
-        fetch('/x', {method: 'POST'}).catch(e => console.log(e.name, e.message));
+        fetch('/x', {method: 'post', body: 'hi'}).then(r => r.json()).then(j => console.log('post', j.m, j.b));
+        fetch('/x', {method: 'PUT', body: '{}', headers: {'Content-Type': 'application/json'}}).then(r => r.json()).then(j => console.log('put', j.m, j.b));
+        fetch('/x', {method: 'DELETE'}).then(r => r.json()).then(j => console.log('delete', j.m, JSON.stringify(j.b)));
+        fetch('/x', {body: 'x'}).catch(e => console.log('getbody', e.name));
+        fetch('/x', {method: 'TRACE'}).catch(e => console.log('trace', e.name));
+        fetch('/x', {method: 'POST', body: 'x', headers: {'X-Custom': '1'}}).catch(e => console.log(e.name, e.message));
+        fetch('/x', {method: 'POST', body: {}}).catch(e => console.log(e.name, e.message));
         fetch('api').then(r => { r.text(); return r.text(); }).catch(e => console.log('reuse', e.name));
         </script>";
     let doc = aeris_dom::parse(html, aeris_html::Limits::default()).unwrap();
@@ -359,10 +375,16 @@ fn fetch_text_json_headers_and_errors() {
         vec![
             "200 true http://127.0.0.1:8000/app/api basic application/json 1, 2 false false",
             "TypeError Failed to fetch: connection refused",
-            "TypeError fetch: method POST is not supported",
+            "TypeError fetch: body of this type is not supported (strings only)",
+            "TypeError fetch: request header x-custom is not supported",
+            "delete DELETE \"\"",
+            "getbody TypeError",
             "head \"\"",
             "json GET 2",
+            "post POST text/plain;charset=UTF-8|hi",
+            "put PUT application/json|{}",
             "reuse TypeError",
+            "trace TypeError",
         ]
     );
 }
@@ -428,4 +450,69 @@ fn window_scroll_position_requests_and_events() {
     assert_eq!(page.take_scroll_request(), None);
     let r = page.set_scroll(0.0, 250.0);
     assert!(r.console.is_empty());
+}
+
+#[test]
+fn form_submission_methods_and_encodings() {
+    use crate::forms::{submission, Submission};
+    let html = "<form id=a action='/x?old=1'><input name='k' value='a b&c'><input name=n value=\"l1\nl2\"></form>\
+        <form id=b method=POST action=/p><input name='q' value='a b'><input name=e value='é'></form>\
+        <form id=c method=post enctype=text/plain action=/t><input name=a value='1 2'><input name=b value=x></form>\
+        <form id=d method=post enctype=multipart/form-data action=/m><input name='f\"n' value='v'><textarea name=t>a\nb</textarea></form>\
+        <form id=e method=dialog></form>\
+        <form id=f action=/get><button id=s formmethod=post formaction=/over formenctype=text/plain name=s value=1>go</button></form>";
+    let doc = aeris_dom::parse(html, aeris_html::Limits::default()).unwrap();
+    let id = |i: &str| {
+        doc.descendants(doc.root)
+            .into_iter()
+            .find(|n| doc.attr(*n, "id") == Some(i))
+            .unwrap()
+    };
+    let base = "http://127.0.0.1:9/dir/page.html";
+    let sub = |f: &str, s: Option<NodeId>| submission(&doc, id(f), s, base);
+    // GET replaces the action's query.
+    assert_eq!(
+        sub("a", None).unwrap(),
+        Submission {
+            url: "http://127.0.0.1:9/x?k=a+b%26c&n=l1%0D%0Al2".into(),
+            body: None
+        }
+    );
+    assert_eq!(
+        sub("b", None).unwrap(),
+        Submission {
+            url: "http://127.0.0.1:9/p".into(),
+            body: Some((
+                "application/x-www-form-urlencoded".into(),
+                b"q=a+b&e=%C3%A9".to_vec()
+            ))
+        }
+    );
+    assert_eq!(
+        sub("c", None).unwrap().body,
+        Some(("text/plain".into(), b"a=1 2\r\nb=x\r\n".to_vec()))
+    );
+    let m = sub("d", None).unwrap();
+    let (ct, body) = m.body.unwrap();
+    let boundary = ct
+        .strip_prefix("multipart/form-data; boundary=")
+        .unwrap()
+        .to_string();
+    let body = String::from_utf8(body).unwrap();
+    assert_eq!(
+        body,
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"f%22n\"\r\n\r\nv\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"t\"\r\n\r\na\r\nb\r\n--{boundary}--\r\n"
+        )
+    );
+    assert!(sub("e", None).unwrap_err().contains("dialog"));
+    // Submitter overrides (formmethod, formaction, formenctype).
+    assert_eq!(
+        sub("f", Some(id("s"))).unwrap(),
+        Submission {
+            url: "http://127.0.0.1:9/over".into(),
+            body: Some(("text/plain".into(), b"s=1\r\n".to_vec()))
+        }
+    );
 }

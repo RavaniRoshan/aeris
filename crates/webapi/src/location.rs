@@ -68,6 +68,7 @@ fn request(vm: &mut Vm, target: &Value) -> Result<Value, Abrupt> {
             return Ok(Value::Undefined);
         }
         h.navigation = Some(u.to_string());
+        h.navigation_body = None;
         Ok(Value::Undefined)
     })
 }
@@ -101,6 +102,7 @@ pub(crate) fn install_location(vm: &mut Vm, document_proto: ObjRef) {
         |vm, _, _| {
             with_host(vm, |_, h| {
                 h.navigation = Some(h.url.clone());
+                h.navigation_body = None;
                 Ok(Value::Undefined)
             })
         },

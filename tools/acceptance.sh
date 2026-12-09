@@ -39,6 +39,7 @@ if [ -n "${DISPLAY:-}" ]; then
     run desktop-click timeout 60 cargo run --offline -q -p aeris-desktop -- --smoke-click tests/fixtures/m5b-click.html 50 50
     run desktop-hover timeout 60 cargo run --offline -q -p aeris-desktop -- --smoke-hover tests/fixtures/m5b-hover.html 50 50
     run desktop-fragment timeout 60 cargo run --offline -q -p aeris-desktop -- --smoke-click tests/fixtures/m7-fragment.html 50 50
+    run desktop-post sh -c 'python3 tools/test-post-server.py 18766 & pid=$!; sleep 1; timeout 60 cargo run --offline -q -p aeris-desktop -- --smoke-click http://127.0.0.1:18766/m6-post.html 50 50; r=$?; kill $pid; exit $r'
 else
   echo "NOT RUN desktop-smoke (no DISPLAY)"
 fi
