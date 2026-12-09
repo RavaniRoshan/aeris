@@ -209,8 +209,18 @@ impl PropMap {
     pub fn get(&self, k: &PKey) -> Option<&Value> {
         self.find(k).map(|i| &self.entries[i].1)
     }
-    pub fn flags(&self, k: &PKey) -> Option<u8> {
+        pub fn flags(&self, k: &PKey) -> Option<u8> {
         self.find(k).map(|i| self.entries[i].2)
+    }
+    /// Index of a property (for in-place access after one lookup).
+    pub fn find_index(&self, k: &PKey) -> Option<usize> {
+        self.find(k)
+    }
+    pub fn entry(&self, i: usize) -> (&Value, u8) {
+        (&self.entries[i].1, self.entries[i].2)
+    }
+    pub fn set_value_at(&mut self, i: usize, v: Value) {
+        self.entries[i].1 = v;
     }
     /// Define or replace a property including its flags.
     pub fn define(&mut self, k: PKey, v: Value, flags: u8) {
@@ -2809,8 +2819,18 @@ impl Vm {
                         self.stack.push(v);
                         continue;
                     }
-                    let name = PKey::S(kk);
+                                        let name = PKey::S(kk);
                     let g = self.global;
+                    // Fast path: own data property of the (ordinary) global object.
+                    let gp = &self.heap.get(g).props;
+                    if let Some(i) = gp.find_index(&name) {
+                        let (v, f) = gp.entry(i);
+                        if f & ACCESSOR == 0 {
+                            let v = v.clone();
+                            self.stack.push(v);
+                            continue;
+                        }
+                    }
                     if !self.x_has_property(g, &name)? {
                         throw!(self, ReferenceError, "{} is not defined", name.display());
                     }
@@ -2862,7 +2882,16 @@ impl Vm {
                         *cur = v;
                         continue;
                     }
-                    let name = PKey::S(kk);
+                                        let name = PKey::S(kk);
+                    // Fast path: writable own data property of the global object.
+                    let gref = self.global;
+                    if let Some(i) = self.heap.get(gref).props.find_index(&name) {
+                        let (_, f) = self.heap.get(gref).props.entry(i);
+                        if f & ACCESSOR == 0 && f & WRITABLE != 0 {
+                            self.heap.get_mut(gref).props.set_value_at(i, v);
+                            continue;
+                        }
+                    }
                     if frame!().code.strict && !self.x_has(&Value::Obj(self.global), &name)? {
                         throw!(self, ReferenceError, "{} is not defined", name.display());
                     }
