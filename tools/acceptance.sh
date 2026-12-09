@@ -32,6 +32,7 @@ run render cargo run --offline -q -p aeris-headless -- render tests/fixtures/m2-
 if [ -n "${DISPLAY:-}" ]; then
     run desktop-smoke timeout 60 cargo run --offline -q -p aeris-desktop -- --smoke tests/fixtures/m2-render.html
     run desktop-http sh -c '(cd tests/fixtures && exec python3 -m http.server 18765 --bind 127.0.0.1 >/dev/null 2>&1) & pid=$!; sleep 1; timeout 60 cargo run --offline -q -p aeris-desktop -- --smoke http://127.0.0.1:18765/m6-subresources.html; r=$?; kill $pid; exit $r'
+    run desktop-link timeout 60 cargo run --offline -q -p aeris-desktop -- --smoke-click tests/fixtures/m7-link.html 50 50
   run desktop-click timeout 60 cargo run --offline -q -p aeris-desktop -- --smoke-click tests/fixtures/m5b-click.html 50 50
 else
   echo "NOT RUN desktop-smoke (no DISPLAY)"

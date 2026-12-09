@@ -245,6 +245,7 @@ fn layout_queries_and_input_events() {
         aeris_js::Limits::default(),
         Box::new(FakeLayout),
         &mut NoScripts,
+        "about:blank",
     );
     assert_eq!(run.errors, Vec::<String>::new());
     assert_eq!(
@@ -284,4 +285,25 @@ fn layout_queries_and_input_events() {
     // Without layout, getComputedStyle reports NotSupportedError.
     let (_, run) = page_stress("<div></div><script>try { getComputedStyle(document.querySelector('div')); } catch (e) { console.log(e.name); }</script>");
     assert_eq!(run.console, vec!["NotSupportedError"]);
+}
+
+#[test]
+fn location_reports_url_and_records_navigation() {
+    let html = "<script>console.log(location.href, location.protocol, location.host, location.pathname, location.search, location.hash, location.origin, document.URL === location.href, document.location === location);
+        location.href = '../other.html';</script>";
+    let doc = aeris_dom::parse(html, aeris_html::Limits::default()).unwrap();
+    let (mut page, run) = Page::load(
+        doc,
+        aeris_js::Limits::default(),
+        Box::new(NoLayout),
+        &mut NoScripts,
+        "http://127.0.0.1:8000/dir/page.html?q=1#frag",
+    );
+    assert_eq!(run.errors, Vec::<String>::new());
+    assert_eq!(run.console, vec!["http://127.0.0.1:8000/dir/page.html?q=1#frag http: 127.0.0.1:8000 /dir/page.html ?q=1 #frag http://127.0.0.1:8000 true true"]);
+    assert_eq!(
+        page.take_navigation().as_deref(),
+        Some("http://127.0.0.1:8000/other.html")
+    );
+    assert_eq!(page.take_navigation(), None);
 }

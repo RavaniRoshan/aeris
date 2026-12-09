@@ -187,6 +187,7 @@ dependencies = [
  "aeris-html",
  "aeris-js",
  "aeris-style",
+ "url",
 ]
 
 [[package]]

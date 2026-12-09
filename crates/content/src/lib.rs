@@ -184,6 +184,7 @@ struct Rendered {
     unsupported: Vec<String>,
     console: Vec<String>,
     title: String,
+    navigate: Option<String>,
 }
 
 /// The document title (HTML "document.title" getter: first <title>, whitespace collapsed),
@@ -371,6 +372,7 @@ impl aeris_webapi::LayoutQueries for SharedLayout {
 
 struct LivePage {
     epoch: u32,
+    url: Option<url::Url>,
     page: aeris_webapi::Page,
     layout: SharedLayout,
     /// Pending mousedown (button, target) for click synthesis.
@@ -408,6 +410,7 @@ fn frame_of(p: &LivePage, extra_unsupported: Vec<String>, console: Vec<String>) 
         unsupported,
         console,
         title: document_title(p.page.document()),
+        navigate: None,
     }
 }
 
@@ -447,6 +450,7 @@ fn load_page(
         js_limits,
         Box::new(layout.clone()),
         &mut BrokerScripts(res),
+        doc_url,
     );
     let lines: Vec<String> = run
         .console
@@ -454,80 +458,124 @@ fn load_page(
         .chain(run.errors.iter())
         .cloned()
         .collect();
-    let live = LivePage {
+    let mut live = LivePage {
         epoch,
+        url: url::Url::parse(doc_url).ok(),
         page,
         layout,
         down: None,
     };
-    let r = frame_of(&live, run.unsupported, clip_console(&lines));
+    let mut r = frame_of(&live, run.unsupported, clip_console(&lines));
+    r.navigate = live.page.take_navigation();
     Ok((live, r))
 }
 
+/// Activation behavior of a click (HTML 4.6.1 follow the hyperlink, subset): the nearest
+/// `a`/`area` ancestor with an `href`, resolved against the document URL. Same-document
+/// fragment links do not navigate (scrolling to fragments is not implemented); `javascript:`
+/// URLs are reported unsupported.
+fn link_target(
+    p: &LivePage,
+    target: Option<aeris_dom::NodeId>,
+    unsupported: &mut Vec<String>,
+) -> Option<String> {
+    let doc = p.page.document();
+    let mut n = target;
+    while let Some(id) = n {
+        if matches!(doc.name(id), Some("a") | Some("area")) {
+            if let Some(href) = doc.attr(id, "href") {
+                let base = p.url.as_ref()?;
+                let u = base.join(href.trim()).ok()?;
+                if u.scheme() == "javascript" {
+                    unsupported.push("javascript: URLs".into());
+                    return None;
+                }
+                let mut a = u.clone();
+                a.set_fragment(None);
+                let mut b = base.clone();
+                b.set_fragment(None);
+                if a == b && u.fragment().is_some() {
+                    unsupported.push("fragment navigation (scroll to anchor)".into());
+                    return None;
+                }
+                return Some(u.to_string());
+            }
+        }
+        n = doc.node(id).and_then(|x| x.parent);
+    }
+    None
+}
+
 /// Apply one input event: hit test, dispatch, synthesize click (mousedown and mouseup on the
-/// same element with the same button), and render the resulting frame.
+/// same element with the same button), run default actions, and render the resulting frame.
 fn handle_input(p: &mut LivePage, ev: &aeris_ipc::InputEvent) -> Rendered {
     use aeris_ipc::InputEvent;
     use aeris_webapi::UiEvent;
     let mut lines = vec![];
     let mut unsupported = vec![];
-    let mut fire = |p: &mut LivePage, e: UiEvent, target: Option<aeris_dom::NodeId>| {
-        let (run, _allowed) = p.page.dispatch_ui_event(&e, target);
+    let mut navigate = None;
+    let mut fire = |p: &mut LivePage, e: UiEvent, target: Option<aeris_dom::NodeId>| -> bool {
+        let (run, allowed) = p.page.dispatch_ui_event(&e, target);
         lines.extend(run.console);
         lines.extend(run.errors);
         unsupported.extend(run.unsupported);
+        allowed
     };
     let hit = |p: &LivePage, x: f32, y: f32| {
         let mut st = p.layout.0.borrow_mut();
         aeris_layout::hit_test(&st.ensure(p.page.document()).layout, x, y)
     };
-    if p.page.scripted() {
-        match ev {
-            InputEvent::MouseDown { x, y, button } => {
-                let t = hit(p, *x, *y);
-                p.down = Some((*button, t));
-                let e = UiEvent::Mouse {
-                    kind: "mousedown".into(),
-                    x: *x,
-                    y: *y,
-                    button: *button as i16,
-                    buttons: 1 << button,
-                };
-                fire(p, e, t);
-            }
-            InputEvent::MouseUp { x, y, button } => {
-                let t = hit(p, *x, *y);
-                let mk = |kind: &str| UiEvent::Mouse {
-                    kind: kind.into(),
-                    x: *x,
-                    y: *y,
-                    button: *button as i16,
-                    buttons: 0,
-                };
-                fire(p, mk("mouseup"), t);
-                if let Some((b, dt)) = p.down.take() {
-                    // Click requires the same button and target (UI Events 3.4.3, simplified:
-                    // no common-ancestor retargeting).
-                    if b == *button
-                        && dt == t
-                        && t.is_some_and(|n| p.page.document().node(n).is_some())
-                    {
-                        let kind = if *button == 0 { "click" } else { "auxclick" };
-                        fire(p, mk(kind), t);
+    match ev {
+        InputEvent::MouseDown { x, y, button } => {
+            let t = hit(p, *x, *y);
+            p.down = Some((*button, t));
+            let e = UiEvent::Mouse {
+                kind: "mousedown".into(),
+                x: *x,
+                y: *y,
+                button: *button as i16,
+                buttons: 1 << button,
+            };
+            fire(p, e, t);
+        }
+        InputEvent::MouseUp { x, y, button } => {
+            let t = hit(p, *x, *y);
+            let mk = |kind: &str| UiEvent::Mouse {
+                kind: kind.into(),
+                x: *x,
+                y: *y,
+                button: *button as i16,
+                buttons: 0,
+            };
+            fire(p, mk("mouseup"), t);
+            if let Some((b, dt)) = p.down.take() {
+                // Click requires the same button and target (UI Events 3.4.3, simplified:
+                // no common-ancestor retargeting).
+                if b == *button && dt == t && t.is_some_and(|n| p.page.document().node(n).is_some())
+                {
+                    let kind = if *button == 0 { "click" } else { "auxclick" };
+                    let allowed = fire(p, mk(kind), t);
+                    if allowed && *button == 0 {
+                        let mut u = vec![];
+                        navigate = link_target(p, t, &mut u);
+                        unsupported.extend(u);
                     }
                 }
             }
-            InputEvent::Key { down, key, code } => {
-                let e = UiEvent::Key {
-                    kind: if *down { "keydown" } else { "keyup" }.into(),
-                    key: key.clone(),
-                    code: code.clone(),
-                };
-                fire(p, e, None);
-            }
+        }
+        InputEvent::Key { down, key, code } => {
+            let e = UiEvent::Key {
+                kind: if *down { "keydown" } else { "keyup" }.into(),
+                key: key.clone(),
+                code: code.clone(),
+            };
+            fire(p, e, None);
         }
     }
-    frame_of(p, unsupported, clip_console(&lines))
+    let mut r = frame_of(p, unsupported, clip_console(&lines));
+    // Script-requested navigation (location) takes precedence over the link default action.
+    r.navigate = p.page.take_navigation().or(navigate);
+    r
 }
 
 /// Entry point of a renderer process. The IPC channel is the process's stdin (a Unix socket).
@@ -578,6 +626,7 @@ pub fn renderer_main() -> ! {
                 unsupported: r.unsupported,
                 console: r.console,
                 title: r.title,
+                navigate: r.navigate,
             },
         ),
         Err(message) => send(
@@ -660,6 +709,8 @@ pub struct Frame {
     pub console: Vec<String>,
     /// Document title (untrusted page content: escape before display).
     pub title: String,
+    /// Navigation requested by the page (absolute URL; untrusted: apply policy first).
+    pub navigate: Option<String>,
 }
 
 /// Fetches subresources for a renderer, applying the browser's network policy.
@@ -958,6 +1009,7 @@ impl RendererHost {
                     unsupported,
                     console,
                     title,
+                    navigate,
                 } => {
                     if d != doc || e != epoch {
                         self.kill();
@@ -974,6 +1026,7 @@ impl RendererHost {
                         unsupported,
                         console,
                         title,
+                        navigate,
                     });
                 }
                 ToBrowser::LoadError {

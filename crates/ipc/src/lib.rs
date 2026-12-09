@@ -9,7 +9,7 @@ use aeris_layout::{DisplayList, Glyph, Item, Rgba};
 use aeris_text::{FaceInfo, FontCatalog};
 use std::io::{Read, Write};
 
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 pub const MAX_MESSAGE: usize = 64 << 20;
 pub const MAX_ITEMS: usize = 2_000_000;
 pub const MAX_GLYPHS: usize = 8_000_000;
@@ -163,6 +163,9 @@ pub enum ToBrowser {
         console: Vec<String>,
         /// Document title (untrusted page content; at most MAX_TITLE_LEN bytes).
         title: String,
+        /// Navigation requested by the page (link activation, `location` assignment): an
+        /// absolute URL the browser must validate against its policy before following.
+        navigate: Option<String>,
     },
     LoadError {
         doc: DocId,
@@ -694,6 +697,7 @@ impl ToBrowser {
                 unsupported,
                 console,
                 title,
+                navigate,
             } => {
                 e.u8(4);
                 e.u64(doc.0);
@@ -706,6 +710,8 @@ impl ToBrowser {
                     }
                 }
                 e.str(title);
+                e.bool(navigate.is_some());
+                e.str(navigate.as_deref().unwrap_or(""));
             }
             ToBrowser::LoadError {
                 doc,
@@ -757,6 +763,12 @@ impl ToBrowser {
                 if title.len() > MAX_TITLE_LEN {
                     return Err(IpcError::Malformed("title length"));
                 }
+                let has_nav = d.bool()?;
+                let nav = d.str()?;
+                if nav.len() > MAX_URL_LEN {
+                    return Err(IpcError::Malformed("navigation URL length"));
+                }
+                let navigate = has_nav.then_some(nav);
                 ToBrowser::Frame {
                     doc,
                     epoch,
@@ -764,6 +776,7 @@ impl ToBrowser {
                     unsupported,
                     console,
                     title,
+                    navigate,
                 }
             }
             5 => ToBrowser::LoadError {
@@ -1021,6 +1034,7 @@ mod tests {
                 unsupported: vec!["x".into()],
                 console: vec!["c".into()],
                 title: "T".into(),
+                navigate: Some("http://127.0.0.1/".into()),
             },
             ToBrowser::LoadError {
                 doc: DocId(1),
@@ -1080,6 +1094,7 @@ mod tests {
             unsupported: vec![],
             console: vec![],
             title: String::new(),
+            navigate: None,
         }
         .encode();
         for n in 0..full.len() {

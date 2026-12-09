@@ -352,3 +352,126 @@ fn png_2x2() -> Vec<u8> {
     }
     v
 }
+
+#[test]
+fn link_activation_and_location_request_navigation() {
+    use aeris_ipc::InputEvent;
+    let fonts = LocalFonts::load().unwrap();
+    let mut h = RendererHost::spawn(exe(), &[], fonts.catalog()).unwrap();
+    let html = "<body style='margin:0'><a id=l href='next.html?x=1' style='display:block;height:40px'>next</a>\
+        <a id=p href='blocked.html' style='display:block;height:40px'>prevented</a><a id=f href='#top' style='display:block;height:40px'>frag</a>\
+        <script>document.getElementById('p').addEventListener('click', e => e.preventDefault());\
+        document.body.addEventListener('keydown', e => { if (e.key === 'g') location.assign('/go'); });</script>";
+    let base = "http://127.0.0.1:9/dir/page.html";
+    let f = h
+        .load_with(
+            &fonts,
+            &aeris_content::NoFetch,
+            DocId(2),
+            1,
+            base,
+            html,
+            300,
+            300,
+        )
+        .unwrap();
+    assert_eq!(f.navigate, None);
+    let click = |h: &mut RendererHost, y: f32| {
+        h.input(
+            &fonts,
+            DocId(2),
+            1,
+            300,
+            InputEvent::MouseDown {
+                x: 5.0,
+                y,
+                button: 0,
+            },
+        )
+        .unwrap();
+        h.input(
+            &fonts,
+            DocId(2),
+            1,
+            300,
+            InputEvent::MouseUp {
+                x: 5.0,
+                y,
+                button: 0,
+            },
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        click(&mut h, 10.0).navigate.as_deref(),
+        Some("http://127.0.0.1:9/dir/next.html?x=1")
+    );
+    assert_eq!(
+        click(&mut h, 50.0).navigate,
+        None,
+        "preventDefault cancels link activation"
+    );
+    let f = click(&mut h, 90.0);
+    assert_eq!(f.navigate, None);
+    assert!(f.unsupported.iter().any(|u| u.contains("fragment")));
+    let f = h
+        .input(
+            &fonts,
+            DocId(2),
+            1,
+            300,
+            InputEvent::Key {
+                down: true,
+                key: "g".into(),
+                code: "KeyG".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(f.navigate.as_deref(), Some("http://127.0.0.1:9/go"));
+    // Unscripted pages follow links too.
+    let f = h
+        .load_with(
+            &fonts,
+            &aeris_content::NoFetch,
+            DocId(3),
+            1,
+            base,
+            "<a href=x.html style='display:block;height:40px'>x</a>",
+            300,
+            300,
+        )
+        .unwrap();
+    assert_eq!(f.navigate, None);
+    h.input(
+        &fonts,
+        DocId(3),
+        1,
+        300,
+        InputEvent::MouseDown {
+            x: 15.0,
+            y: 15.0,
+            button: 0,
+        },
+    )
+    .unwrap();
+    let f = h
+        .input(
+            &fonts,
+            DocId(3),
+            1,
+            300,
+            InputEvent::MouseUp {
+                x: 15.0,
+                y: 15.0,
+                button: 0,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        f.navigate.as_deref(),
+        Some("http://127.0.0.1:9/dir/x.html"),
+        "{:?} {:?}",
+        f.unsupported,
+        f.console
+    );
+}

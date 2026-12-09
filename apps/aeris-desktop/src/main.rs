@@ -162,6 +162,10 @@ fn main() -> ExitCode {
                         return ExitCode::from(3);
                     }
                 }
+                if let Err(e) = b.follow_pending() {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(3);
+                }
                 b.invalidate_chrome();
             }
             Event::Key(k) => {
@@ -282,6 +286,10 @@ fn main() -> ExitCode {
                                 eprintln!("error: {e}");
                                 return ExitCode::from(3);
                             }
+                        }
+                        if let Err(e) = b.follow_pending() {
+                            eprintln!("error: {e}");
+                            return ExitCode::from(3);
                         }
                         b.invalidate_chrome();
                     }

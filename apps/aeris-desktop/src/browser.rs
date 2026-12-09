@@ -71,6 +71,8 @@ pub struct Tab {
     width: u32,
     policy: aeris_net::Policy,
     pub status: String,
+    /// Navigation requested by the page in the last frame (untrusted, not yet validated).
+    pending: Option<String>,
 }
 
 pub fn policy_for(url: &aeris_net::Url) -> aeris_net::Policy {
@@ -130,6 +132,7 @@ impl Tab {
             width: 0,
             policy: aeris_net::Policy::default(),
             status: String::new(),
+            pending: None,
         }
     }
 
@@ -246,6 +249,7 @@ impl Tab {
     ) -> Result<(), String> {
         match r {
             Ok(frame) => {
+                self.pending = frame.navigate.clone();
                 for u in &frame.unsupported {
                     eprintln!("unsupported: {u}");
                 }
@@ -283,6 +287,23 @@ impl Tab {
                 self.show_internal(fonts, "Crashed", &p, w, h)
             }
         }
+    }
+
+    /// Validate and take the page's navigation request.
+    pub fn take_pending(&mut self) -> Option<Result<aeris_net::Url, String>> {
+        let raw = self.pending.take()?;
+        let from = self.doc_url.as_ref().map(|u| u.scheme().to_string());
+        Some(match aeris_net::parse_url(&raw, None) {
+            Ok(u) if !matches!(u.scheme(), "http" | "https" | "file" | "data") => Err(format!(
+                "Navigation to {} URLs is not supported.",
+                u.scheme()
+            )),
+            Ok(u) if u.scheme() == "file" && from.as_deref() != Some("file") => {
+                Err("A web page cannot open local files.".into())
+            }
+            Ok(u) => Ok(u),
+            Err(e) => Err(e.to_string()),
+        })
     }
 
     /// Forward input to the page; true if a new frame was shown.
@@ -363,7 +384,33 @@ impl Browser {
         let fonts = &self.fonts;
         let r = self.tabs[self.active].load(fonts, w, h);
         self.invalidate_chrome();
-        r
+        r?;
+        self.follow_pending()
+    }
+
+    /// Follow navigations requested by the active page (links, `location`), at most 10 in a
+    /// row without user input (redirect-loop guard for script navigation).
+    pub fn follow_pending(&mut self) -> Result<(), String> {
+        for _ in 0..10 {
+            let (w, h) = (self.ww, self.page_h());
+            let t = &mut self.tabs[self.active];
+            match t.take_pending() {
+                None => return Ok(()),
+                Some(Ok(u)) => {
+                    t.navigate(u);
+                    t.load(&self.fonts, w, h)?;
+                }
+                Some(Err(m)) => {
+                    eprintln!("navigation refused: {m}");
+                    return Ok(());
+                }
+            }
+            self.invalidate_chrome();
+        }
+        let t = &mut self.tabs[self.active];
+        t.pending = None;
+        eprintln!("navigation refused: too many script navigations in a row");
+        Ok(())
     }
 
     pub fn invalidate_chrome(&mut self) {

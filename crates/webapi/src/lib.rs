@@ -14,6 +14,7 @@ use aeris_js::vm::{
 use std::collections::HashMap;
 
 mod cssom;
+mod location;
 pub use cssom::{BoxGeom, LayoutQueries, NoLayout};
 
 const TAG_NODE: u32 = 1;
@@ -93,6 +94,10 @@ struct DomHost {
     unsupported: Vec<String>,
     /// Embedder-provided layout (geometry, computed style, hit testing).
     layout: Box<dyn LayoutQueries>,
+    /// Document URL.
+    url: String,
+    /// Navigation requested by script (absolute URL), taken by the embedder.
+    navigation: Option<String>,
 }
 
 fn pack(id: NodeId) -> u64 {
@@ -1875,7 +1880,7 @@ fn run_event_loop(vm: &mut Vm, errors: &mut Vec<String>) -> Result<(), Abrupt> {
 
 // ---------- realm setup ----------
 
-fn install(vm: &mut Vm, doc: Document, layout: Box<dyn LayoutQueries>) {
+fn install(vm: &mut Vm, doc: Document, layout: Box<dyn LayoutQueries>, url: &str) {
     let op = vm.intr.object_proto;
     let ep = vm.intr.error_proto;
     let et = vm.alloc(Some(op), Kind::Ordinary);
@@ -1923,6 +1928,7 @@ fn install(vm: &mut Vm, doc: Document, layout: Box<dyn LayoutQueries>) {
     cssom::install_document_cssom(vm, document);
     cssom::install_ui_events(vm, mouse_event, keyboard_event, dom_rect);
     cssom::install_window_cssom(vm, computed_style);
+    location::install_location(vm, document);
     interface(vm, "EventTarget", et, illegal_ctor);
     let nc = interface(vm, "Node", node, illegal_ctor);
     for (n, v) in [
@@ -2025,6 +2031,8 @@ fn install(vm: &mut Vm, doc: Document, layout: Box<dyn LayoutQueries>) {
         clock: 0.0,
         unsupported: vec![],
         layout,
+        url: url.to_string(),
+        navigation: None,
     };
     let root = host.doc.root;
     let dw = wrap(vm, &mut host, root);
@@ -2046,7 +2054,13 @@ fn take_console(vm: &mut Vm, run: &mut ScriptRun) {
 /// then run timers in virtual time. Returns the mutated document. No layout is available to
 /// scripts (geometry queries return empty boxes; getComputedStyle throws NotSupportedError).
 pub fn run_page_scripts(doc: Document, limits: aeris_js::Limits) -> (Document, ScriptRun) {
-    let (page, run) = Page::load(doc, limits, Box::new(NoLayout), &mut NoScripts);
+    let (page, run) = Page::load(
+        doc,
+        limits,
+        Box::new(NoLayout),
+        &mut NoScripts,
+        "about:blank",
+    );
     (page.into_document(), run)
 }
 
@@ -2087,6 +2101,7 @@ impl Page {
         limits: aeris_js::Limits,
         layout: Box<dyn LayoutQueries>,
         scripts_src: &mut dyn ScriptSource,
+        url: &str,
     ) -> (Page, ScriptRun) {
         let mut run = ScriptRun::default();
         let scripts: Vec<NodeId> = doc
@@ -2104,7 +2119,7 @@ impl Page {
             );
         }
         let mut vm = Vm::new(limits);
-        install(&mut vm, doc, layout);
+        install(&mut vm, doc, layout, url);
         let mut terminated = false;
         for s in scripts {
             let (src, ty, text) = with_host(&mut vm, |_, h| {
@@ -2236,6 +2251,13 @@ impl Page {
             unreachable!("DOM host type is fixed by install()")
         };
         host.doc
+    }
+
+    /// A navigation requested by script since the last call (absolute URL).
+    pub fn take_navigation(&mut self) -> Option<String> {
+        let vm = self.vm.as_mut()?;
+        let h = vm.host.as_mut()?.downcast_mut::<DomHost>()?;
+        h.navigation.take()
     }
 
     /// True if the page has a live script realm (input events can run listeners).

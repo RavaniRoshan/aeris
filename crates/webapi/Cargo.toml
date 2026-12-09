@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 aeris-js = { path = "../js" }
+url = "2.5"
 aeris-dom = { path = "../dom" }
 aeris-html = { path = "../html" }
 aeris-css = { path = "../css" }
