@@ -6,7 +6,7 @@ Status values: DONE (evidence in logs), IN-PROGRESS, TODO, BLOCKED(reason). "Lau
 |---|---|---|---|
 | G-M0a | Workspace, tests, clippy, headless fixture CLI | M0 | DONE (Linux only) |
 | G-M0b | Compile supplied prototype + desktop smoke | M0 | Prototype: N/A (not provided). Desktop smoke: DONE on Linux X11 only |
-| G-M0c | ADRs, research ledger, risk register | M0 | IN-PROGRESS (ADR 0001-0003, ledger, register exist; suite pins blocked by network) |
+| G-M0c | ADRs, research ledger, risk register | M0 | DONE (ADR 0001-0007, suites pinned) |
 | G-M1a | Tokenizer subset | M1 | DONE (subset) |
 | G-M1b | Arena DOM + tree builder subset + snapshot | M1 | DONE (subset) |
 | G-M1c | Spec tokenizer + tree builder, upstream suites | M1 | DONE: html5lib tokenizer 7042/7042, WPT tree construction 1967/1973 (6 need scripts) |
@@ -16,12 +16,12 @@ Status values: DONE (evidence in logs), IN-PROGRESS, TODO, BLOCKED(reason). "Lau
 | G-M2c | Block/inline layout + display list | M2 | DONE (subset) |
 | G-M2d | System fonts, shaping, CPU raster, PNG CLI | M2 | DONE (Linux) |
 | G-M2e | Native desktop window showing a fixture | M0/M2 | DONE (Linux X11 only, ADR 0004) |
-| G-M2f | WPT reftests with denominator | M2 | BLOCKED (network) |
+| G-M2f | WPT reftests with denominator | M2 | TODO (network now available) |
 | G-M3a | JS lexer + parser (declared subset) | M3 | DONE (subset) |
 | G-M3b | Bytecode compiler, interpreter, precise GC | M3 | DONE (subset) |
 | G-M3c | Builtins subset + standalone shell | M3 | DONE (subset) |
-| G-M3d | Test262 harness with published denominator | M3 | BLOCKED (network) |
-| G-M3e | Classes, destructuring, spread, iterators, generators, Promise/jobs, RegExp, Symbol, Map/Set | M3/M10 | TODO |
+| G-M3d | Test262 harness with published denominator | M3 | DONE (pinned 2e72a64; see implementation-status) |
+| G-M3e | Classes, destructuring, spread, iterators, generators, Promise/jobs, RegExp, Symbol, Map/Set | M3/M10 | DONE (plus eval, Date, TypedArrays, JSON, weak refs); remaining: Proxy, BigInt, async generators, Iterator helpers, Intl, Temporal |
 | G-M4a | Linux renderer sandbox + adversarial tests | M4 | DONE (Linux x86_64) |
 | G-M4b | Brokered fonts | M4 | DONE |
 | G-M4c | Typed IPC, renderer process, crash isolation, desktop integration | M4 | DONE (Linux) |
