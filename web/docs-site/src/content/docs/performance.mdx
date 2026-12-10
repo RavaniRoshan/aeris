@@ -1,0 +1,38 @@
+---
+title: Memory and performance
+description: Governor model, measured micro-benchmarks, and how to reproduce them.
+---
+
+## The governor model
+
+Every renderer is sampled for private memory. Under pressure, Aeris escalates in order:
+
+1. Trim reconstructible caches.
+2. Freeze idle background tabs.
+3. Hibernate the least-recently-used tabs.
+
+Protection—foreground tab, unsaved form input, pinned state, and unknown state—is revalidated immediately before an action. Hibernate preserves URL, history, and scroll position.
+
+## Measured results
+
+JavaScript micro-benchmarks from the release build on a Ryzen 7 4800H:
+
+| Workload | Time |
+| --- | ---: |
+| fib(25) recursive | 72 ms |
+| 3M-iteration loop on globals | 863 ms |
+| 200k object allocations + for-of | 483 ms |
+| 20k string concatenations | 31 ms |
+
+One offline tab (browser plus renderer processes) measures approximately **17.3 MiB PSS** on the reference laptop.
+
+A paired Chrome comparison is not claimed: the harness is blocked on the reference machine, and numbers without a matching workload would mislead.
+
+## Reproduce
+
+```bash
+./target/release/aeris-js --max-steps 10000000000 bench/js/micro.js
+python3 tools/bench.py
+```
+
+Raw samples and methodology are recorded in the repository benchmark notes.

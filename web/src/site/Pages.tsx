@@ -355,7 +355,7 @@ export function NotFound() {
           <div className="hero__actions">
             <a className="btn btn--dark" href="./">Back to the overview</a>
             <a className="btn btn--ghost" href="download.html">Download Aeris</a>
-            <a className="link-arrow" href="docs.html">Read the docs →</a>
+            <a className="link-arrow" href="docs/">Read the docs →</a>
           </div>
         </div>
       </section>

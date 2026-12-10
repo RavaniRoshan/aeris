@@ -5,25 +5,25 @@
    serif used only inside the product's own rendered pages (screenshots).
    Single source of truth — components use tokens, not literals. */
 :root {
-  --paper: #fbfbf9;
-  --surface: #ffffff;
+  --paper: #eeede9;
+  --surface: #f7f6f1;
   --surface-raised: #ffffff;
-  --panel-soft: #f2f4f1;
-  --ink: #111513;
-  --ink-strong: #0a0c0b;
+  --panel-soft: #e6e4db;
+  --ink: #19191c;
+  --ink-strong: #111214;
   --muted: #4c5751;
-  --line: #d9ded9;
-  --line-strong: #9aa79d;
+  --line: #dddbce;
+  --line-strong: #b9b4a8;
   --accent: #0e6b5e;
   --accent-bright: #12836f;
   --accent-deep: #0a4f45;
   --accent-soft: #e4efeb;
   --on-accent: #ffffff;
-  --dark-section: #0d100f;
-  --dark-section-ink: #e9ede9;
-  --dark-section-muted: #9aa79f;
-  --dark-section-line: #2b332e;
-  --statusbar-bg: #efefea;
+  --dark-section: #18191b;
+  --dark-section-ink: #f2f1ec;
+  --dark-section-muted: #a8a49b;
+  --dark-section-line: #33322f;
+  --statusbar-bg: #e5e4d9;
   --wash-blue: #2f7fd0;
   --wash-deep: #14406e;
   --wash-paint: #b8a89b;
@@ -43,11 +43,11 @@
   --body-size: 1.0625rem;
   --small-size: 0.9375rem;
   --measure: 68ch;
-  --container: 74rem;
-  --pad: clamp(1.25rem, 4vw, 2rem);
-  --section-y: clamp(4rem, 8vw, 7rem);
-  --radius-card: 4px;
-  --radius-panel: 4px;
+  --container: 79.75rem;
+  --pad: clamp(1rem, 2vw, 1.375rem);
+  --section-y: clamp(4rem, 8vw, 6rem);
+  --radius-card: 8px;
+  --radius-panel: 8px;
   --radius-pill: 999px;
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --dur-fast: 160ms;

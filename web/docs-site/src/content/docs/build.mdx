@@ -1,0 +1,41 @@
+---
+title: Build from source
+description: Clone Aeris and build the desktop browser, headless renderer, and JavaScript shell.
+---
+
+## Clone the repository
+
+```bash
+git clone https://github.com/RavaniRoshan/aeris.git
+cd aeris
+```
+
+## Run the desktop browser
+
+```bash
+cargo run --release -p aeris-desktop -- tests/fixtures/m2-render.html
+```
+
+The desktop shell needs X11 or XWayland and a kernel that permits the sandbox prerequisites described in [Security model](/aeris/docs/security/).
+
+## Build the workspace
+
+```bash
+cargo build --release
+```
+
+Useful release binaries include:
+
+- `aeris-desktop` — interactive browser shell
+- `aeris-headless` — render a page to PNG
+- `aeris-js` — independent JavaScript shell
+
+## Run checks
+
+Run the tests relevant to your change, then the acceptance flow when touching shared engine behavior:
+
+```bash
+bash tools/acceptance.sh
+```
+
+Keep conformance denominators and documented deviations current when a change affects them.

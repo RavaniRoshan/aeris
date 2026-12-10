@@ -77,3 +77,33 @@ hero, generous whitespace, alternating light/dark sections, restrained motion.
   benchmark claims were accurate (previous session) but presentation was generic.
 - Reusable: Vite build, Pages workflow, hero kit (Stageshow, MIT — retained for the interactive
   product demo), `data.ts` facts (updated to measured values).
+
+## Long-form Air-pattern rebuild + Starlight docs (2026-12-10)
+
+The user supplied a detailed JetBrains Air recreation brief. The implemented
+version deliberately uses Air only for composition and interaction patterns:
+long-form order, warm canvas, thin geometry, carousel, large product-led
+sections, card systems, dark evidence block, and a four-card closing/download
+sequence. It does not use JetBrains fonts, logos, screenshots, illustrations,
+copy, or links. Aeris copy, brand mark, captures, and destinations remain
+original and factual.
+
+Homepage mapping: hero → surfaces carousel (AerisHero browser reconstruction,
+real engine captures, GovernorStage demo, ProcessStage demo) → local-pages
+callout → engine features with real captures and a labeled governor demo →
+process diagram instead of a repeated screenshot → security/isolation →
+dark conformance ledger → subsystem inventory → limitations → four closing
+cards (tarball, .deb, verify/run, platform status) → closing product visual →
+FAQ. Screenshot QA was run at 1440/1000/390 after correcting a local port
+collision and a GitHub Pages base-path issue in Starlight asset URLs. Fixes
+included mobile header wrapping, stage containment, repeated screenshot
+replacement, and cropped wide shots.
+
+Documentation framework decision: “Bloom” was ambiguous in search results
+(several unrelated projects). Astro Starlight was adopted instead because it
+is a maintained documentation framework, builds static output, supports
+search/sidebar/theme/accessibility primitives, and merges cleanly into the
+existing GitHub Pages deployment. The Starlight site lives in
+`web/docs-site/`; `npm run build` builds it and merges output to
+`dist/docs/`, replacing the former React `docs.html` development stub at the
+published `/docs/` route.

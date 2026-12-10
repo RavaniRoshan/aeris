@@ -1,0 +1,33 @@
+---
+title: Aeris documentation
+description: Build, run, test, and understand the independent Rust browser engine.
+---
+
+Aeris is an independent browser engine written from scratch in Rust. This documentation covers the current Linux developer preview: how to install and run it, how its process and memory models work, what is implemented, and what remains deliberately unsupported.
+
+:::caution[Current scope]
+Aeris opens local files and loopback servers only. Internet browsing remains disabled until the online security gate is met. Windows and macOS builds are not shipped yet.
+:::
+
+## Start with the preview
+
+- [Install the preview](/aeris/docs/install/) — verify checksums and choose the tarball or Debian package.
+- [Build from source](/aeris/docs/build/) — compile the desktop browser, headless renderer, and JavaScript shell.
+- [Run local pages](/aeris/docs/run/) — open fixtures and loopback servers.
+
+## Understand the system
+
+- [Architecture](/aeris/docs/architecture/) — browser process, renderer processes, engine crates, IPC, and governor.
+- [Security model](/aeris/docs/security/) — what is enforced on Linux today and what is not true yet.
+- [Memory and performance](/aeris/docs/performance/) — the governor model, measured micro-benchmarks, and one-tab memory measurement.
+- [Features and limits](/aeris/docs/features/) — supported capabilities and explicit gaps.
+
+## Verify the claims
+
+- [Conformance results](/aeris/docs/conformance/) — pinned suite totals with denominators.
+- [Troubleshooting](/aeris/docs/troubleshooting/) — sandbox, X11/XWayland, and blank-window failures.
+- [Contributing](/aeris/docs/contributing/) — acceptance checks and evidence expectations.
+
+![A local fixture rendered by Aeris itself](/aeris/docs/img/render-fixture.png)
+
+The screenshot above is output from the current engine, not a mockup.

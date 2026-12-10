@@ -1,0 +1,36 @@
+---
+title: Features and limits
+description: Implemented browser capabilities and explicit gaps in the current preview.
+---
+
+## Implemented today
+
+### Engine and rendering
+
+- Spec-shaped HTML tokenizer and tree builder
+- CSS selectors, cascade, custom properties, and `calc()`
+- Block, inline, table, and flex layout with margin collapsing
+- CPU rasterization with text shaping and fallback
+
+### JavaScript and DOM
+
+- Independent bytecode engine with precise garbage collection
+- Classes, generators, async functions, modules, Proxy, BigInt, typed arrays, and Unicode-aware RegExp
+- Events with capture and bubble, timers, microtasks, forms, focus, hover, scrolling, `fetch()`, cookies, and `localStorage`
+
+### Browser behavior
+
+- Tabs with pin/close/restore and keyboard-first navigation
+- Back/forward history, reload, zoom, bookmarks, and history pages
+- Per-tab process isolation and brokered capabilities on Linux
+- Memory dashboard at `aeris:memory`
+
+## Known limitations
+
+- It does not browse the Internet.
+- Windows and macOS builds do not exist yet.
+- No independent security audit has happened, and release files are not signed.
+- CSS grid, web fonts, SVG content, iframes, the HTTP cache, Intl, and Temporal are missing.
+- The project license has not been chosen yet.
+
+Unsupported features should fail explicitly. If a page appears to work through a placeholder path, treat that as a bug and report it with a local reproduction.

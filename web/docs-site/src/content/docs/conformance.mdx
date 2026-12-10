@@ -1,0 +1,18 @@
+---
+title: Conformance results
+description: Pinned upstream suite totals with denominators and known deviations.
+---
+
+Aeris is tested against upstream conformance suites at pinned revisions: WPT `36adfd3` and Test262 `2e72a64`.
+
+| Suite | Passing | Total | Note |
+| --- | ---: | ---: | --- |
+| HTML tokenizer (html5lib) | 7,042 | 7,046 | Four inputs contain lone surrogates that cannot be a Rust string. |
+| HTML tree construction (WPT) | 1,967 | 1,973 | Six cases need script execution during parsing, which is not implemented. |
+| WPT CSS2 reftests | 4,677 | 6,257 | Pixel-identical renders at 800×600; most failures involve web fonts. |
+| WPT flexbox reftests | 593 | 1,029 | Vertical writing modes and `@font-face` account for much of the rest. |
+| Test262 (ECMAScript) | 78,459 | 103,010 | Strict and sloppy runs counted separately; Temporal, Intl, and SharedArrayBuffer globals are major gaps. |
+
+**Total passing runs: 92,738.**
+
+These are conformance counts, not a promise that every website works. The [implementation status](https://github.com/RavaniRoshan/aeris/blob/main/docs/implementation-status.md) records deviations and release blockers next to the code.

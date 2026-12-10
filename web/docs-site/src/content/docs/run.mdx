@@ -1,0 +1,32 @@
+---
+title: Run local pages
+description: Open local HTML files and loopback servers with the Aeris preview.
+---
+
+Aeris currently loads local files and servers bound to your own machine. Internet browsing remains disabled until the online security gate is met.
+
+## Open a file
+
+```bash
+aeris-desktop ~/page.html
+```
+
+## Open a loopback server
+
+Start any static server on your machine, then pass its loopback URL:
+
+```bash
+aeris-desktop http://127.0.0.1:8000/
+```
+
+## Keyboard-first chrome
+
+The current shell supports tabs with pin/close/restore, back/forward history, reload, an address bar with origin display, zoom, bookmarks and history pages. Core shortcuts include `Ctrl+L`, `Ctrl+T`, `Ctrl+W`, `Ctrl+Shift+T`, `Ctrl+R`, and `Ctrl+1` through `Ctrl+9`.
+
+## Memory dashboard
+
+Open `aeris:memory` to inspect per-tab renderer memory, pressure state, and recent governor interventions. Background tabs can trim or hibernate; the foreground tab is never touched automatically.
+
+:::note[Journal privacy]
+The governor journal records tab identifiers and reasons locally. It does not store full URLs or page content for interventions.
+:::

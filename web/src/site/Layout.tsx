@@ -34,7 +34,7 @@ const MENUS: Menu[] = [
     id: 'resources',
     label: 'Resources',
     items: [
-      { href: 'docs.html', title: 'Documentation', desc: 'Build, run and understand Aeris', page: 'docs' },
+      { href: 'docs/', title: 'Documentation', desc: 'Build, run and understand Aeris', page: 'docs' },
       { href: 'roadmap.html', title: 'Roadmap', desc: 'Implemented, in progress, proposed', page: 'roadmap' },
       { href: 'community.html', title: 'Community', desc: 'Contributing and reporting issues', page: 'community' },
       { href: STATUS_URL, title: 'Implementation status', desc: 'Facts, denominators, deviations' },
@@ -137,7 +137,7 @@ export function Header({ current }: { current: PageId }) {
           <a className="site-nav__link" href={REPO_URL}>Source</a>
         </nav>
         <span className="site-header__actions">
-          <a className="site-nav__link site-nav__link--docs" href="docs.html">Documentation</a>
+          <a className="site-nav__link site-nav__link--docs" href="docs/">Documentation</a>
           <button
             type="button"
             className="theme-btn"
@@ -170,7 +170,7 @@ export function Header({ current }: { current: PageId }) {
             </details>
           ))}
           <a href={REPO_URL}>Source</a>
-          <a href="docs.html">Documentation</a>
+          <a href="docs/">Documentation</a>
           <a href="download.html">Download Aeris</a>
         </nav>
       )}
@@ -209,7 +209,7 @@ const FOOT_GROUPS: FootGroup[] = [
   {
     title: 'Resources', label: 'Resources',
     links: [
-      { href: 'docs.html', label: 'Documentation' },
+      { href: 'docs/', label: 'Documentation' },
       { href: 'roadmap.html', label: 'Roadmap' },
       { href: STATUS_URL, label: 'Implementation status' },
       { href: 'community.html', label: 'Community' },

@@ -1,0 +1,31 @@
+---
+title: Troubleshooting
+description: Diagnose sandbox, display, and local-server problems in the Aeris preview.
+---
+
+## “Sandbox unavailable”
+
+The renderer refuses to run without seccomp and namespaces. Confirm that your Linux kernel permits unprivileged user namespaces and seccomp. The error is intentional: Aeris fails closed rather than running page code unsandboxed.
+
+## Blank window
+
+Aeris needs X11 or XWayland. Under a native Wayland session, run it through XWayland. Under `xvfb-run`, `xhost +si:localuser:$USER` may be required by your environment.
+
+## A loopback page does not load
+
+Check that the server is actually bound to loopback and reachable from a terminal:
+
+```bash
+curl http://127.0.0.1:8000/
+aeris-desktop http://127.0.0.1:8000/
+```
+
+Aeris does not fetch Internet URLs in the current preview.
+
+## Windows or macOS
+
+There is no supported Windows or macOS build yet. Linux packages will not run natively on those systems. Track platform work in the repository status and roadmap rather than trying unofficial binaries.
+
+## Report a problem
+
+Include the local HTML file or loopback reproduction, command line, expected behavior, and relevant log line. Do not attach profiles, cookies, credentials, or private page content.

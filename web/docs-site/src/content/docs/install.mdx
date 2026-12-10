@@ -1,0 +1,49 @@
+---
+title: Install the preview
+description: Download, verify, and install Aeris 0.0.1 for Linux x86_64.
+---
+
+Aeris 0.0.1 is a developer preview for Linux x86_64 with X11 or XWayland. Packages are unsigned. The preview opens local files and servers on your own machine; it is not yet an everyday Internet browser.
+
+## Requirements
+
+- Linux x86_64
+- X11 or XWayland
+- A kernel that permits unprivileged user namespaces and seccomp
+- For the `.deb`: Debian/Ubuntu amd64 and the `fonts-dejavu-core` dependency
+
+## 1. Verify the download
+
+Download `SHA256SUMS` and `sbom.cdx.json` from the [v0.0.1 GitHub release](https://github.com/RavaniRoshan/aeris/releases/tag/v0.0.1), then run:
+
+```bash
+sha256sum -c SHA256SUMS
+```
+
+## 2. Install the portable tarball
+
+The tarball installs per user and does not require root:
+
+```bash
+tar -xzf aeris-0.0.1-linux-x86_64.tar.gz
+cd aeris-0.0.1-linux-x86_64
+./install.sh
+```
+
+## 3. Or install the Debian package
+
+```bash
+sudo apt install ./aeris_0.0.1_amd64.deb
+```
+
+## Windows and macOS
+
+There are no Windows or macOS builds yet. Their windowing and sandbox adapters do not exist; CI verifies fail-closed behavior. Do not download a Linux package for those platforms. See the [roadmap](https://github.com/RavaniRoshan/aeris/blob/main/docs/implementation-status.md) for current status.
+
+## Uninstall
+
+```bash
+~/.local/share/aeris/uninstall.sh
+```
+
+Add `--purge` only when you also want to remove the Aeris profile.

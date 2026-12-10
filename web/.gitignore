@@ -1,3 +1,6 @@
 node_modules
 dist
 shots
+
+web/docs-site/.astro/
+web/docs-site/dist/

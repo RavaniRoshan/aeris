@@ -1,0 +1,36 @@
+---
+title: Architecture
+description: Browser process, renderer processes, engine crates, IPC, and the resource governor.
+---
+
+Aeris separates the trusted browser process from untrusted renderer processes. The process shape is conventional; the engine implementation is original Rust.
+
+## Browser process
+
+The trusted coordinator owns navigation commits, tabs, the address bar, permissions, and the profile. It parses only its own compiled-in chrome and IPC frames—never page HTML.
+
+## Renderer processes
+
+Each tab runs in its own renderer process, sandboxed before page input is read. The renderer owns its document, style, layout, and JavaScript realm and returns validated display lists.
+
+## Engine crates
+
+- `aeris-html` — tokenizer and tree builder
+- `aeris-dom` — arena DOM
+- `aeris-css` / style — selectors, cascade, computed style
+- `aeris-layout` — block, inline, table, and flex layout
+- `aeris-text` — shaping and fallback
+- `aeris-raster` — CPU painting
+- `aeris-js` — lexer, parser, bytecode compiler, interpreter, and precise mark/sweep GC
+
+## IPC
+
+Messages are framed, bounded, and versioned, with document/epoch validation. Stale or oversized frames are rejected and the renderer is killed.
+
+## Resource governor
+
+The governor samples per-tab private memory and applies trim, freeze, or hibernate actions under pressure. Protection is revalidated immediately before an action, and decisions expire after 10 seconds.
+
+## Forbidden runtime shortcuts
+
+Policy prohibits CEF, Chromium, Blink, V8, Gecko, Servo, WebKit, system WebViews, and third-party JavaScript engines in the shipped runtime. Audited low-level primitives are recorded in the release SBOM.

@@ -1,0 +1,27 @@
+---
+title: Security model
+description: What Aeris enforces today, and what is not true yet.
+---
+
+Aeris treats every renderer as compromised. The current enforcement story is Linux-specific.
+
+## Enforced on Linux x86_64
+
+- **Per-tab processes.** A crash or compromise is contained to that tab's renderer.
+- **Kernel sandbox.** Seccomp allowlist, namespaces, `no_new_privs`, and zero file-size/core limits are established before page input is read. If the sandbox cannot be established, the tab does not run.
+- **Brokered capabilities.** Fonts, subresources, cookies, and storage are served by the browser process under policy. The renderer has no network or filesystem access of its own.
+- **Validated frames.** Display lists are bounded and checked for stale epochs and invalid geometry before rasterization.
+- **Profile hardening.** Exclusive profile lock, private permissions, and atomic storage writes; corrupt records are rejected rather than silently dropped.
+
+![Script-generated content rendered by Aeris](/aeris/docs/img/render-script.png)
+
+## Not true yet
+
+- No independent security audit has been completed.
+- Windows and macOS have no sandbox or windowing implementation yet; CI verifies fail-closed behavior.
+- Internet access is disabled. Only local files and loopback servers load.
+- Packages are unsigned and the project license has not been chosen.
+
+## Reporting
+
+Report vulnerabilities through the [GitHub issue tracker](https://github.com/RavaniRoshan/aeris/issues). Do not attach secrets, profiles, cookies, credentials, or private page content.

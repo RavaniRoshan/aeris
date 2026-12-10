@@ -1,0 +1,30 @@
+---
+title: Contributing
+description: Contribute conformance fixes, platform verification, and reproducible bug reports.
+---
+
+Aeris is built in the open. The most useful contributions today are conformance fixes, platform verification, and honest bug reports with local reproductions.
+
+## Before changing shared behavior
+
+1. Clone the repository and build the current tree.
+2. Reproduce the issue with a local HTML file or loopback server.
+3. Identify the affected conformance suite and denominator.
+4. Run the relevant tests and acceptance flow.
+
+```bash
+bash tools/acceptance.sh
+```
+
+## Evidence rules
+
+- Update denominators and known deviations when behavior changes.
+- Do not add placeholder APIs that pretend unsupported features work.
+- Preserve fail-closed behavior for sandbox and platform gates.
+- Keep diagnostics free of page content, credentials, cookies, and profiles.
+
+## Report an issue
+
+Use the [GitHub issue tracker](https://github.com/RavaniRoshan/aeris/issues). Include the failing input, expected behavior, and relevant log line.
+
+For security concerns, read the [security model](/aeris/docs/security/) before reporting.

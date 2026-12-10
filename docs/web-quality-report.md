@@ -107,3 +107,19 @@
   process panel, 92,738 total — all match the real product values.
 - Not checked: touch devices, screen readers, OS reduced-motion toggle, dark-theme stage
   rendering at phone width, Lighthouse re-run after the bundle grew (242→350 KB raw).
+
+## Air-pattern homepage + Starlight docs QA (2026-12-10)
+
+- Production build: `npm run build` passes (TypeScript, Vite, prerender,
+  Astro/Starlight, merge-docs). Published docs are under `dist/docs/`.
+- Visual QA: homepage/docs/download screenshots inspected at 1440, 1000, and
+  390px. Two capture-environment issues were diagnosed and corrected before
+  judging design: a pre-existing server already occupied the first local port,
+  and Starlight assets require the `/aeris/` base path locally.
+- Interaction QA: 4 surface tabs present; tab focus reaches Memory governor;
+  reduced-motion context reports carousel scroll-behavior `auto`. The
+  programmatic click assertion for the selected tab returned null in the
+  headless probe, so selection state is only partially verified by automation;
+  markup exposes aria-selected/controls and the click handler scrolls the
+  corresponding slide. Treat automated selection-state proof as incomplete.
+- Lighthouse/axe-core remain not run in this environment; do not claim scores.
