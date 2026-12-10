@@ -38,7 +38,12 @@ jobs:
       - run: cargo test --offline --workspace
       - run: bash tools/check-deps.sh
       - name: Package and exercise installed binaries on a disposable local X display
-        run: xvfb-run -a sh -ec 'xauth generate :$DISPLAY_NUM . trusted || true; xhost "+si:localuser:$(id -un)" || true; bash tools/test-package.sh'
+        run: |
+          Xvfb :99 -ac -screen 0 1280x1024x24 &
+          echo "XVFB_PID=$!" >> "$GITHUB_ENV"
+          export DISPLAY=:99
+          sleep 2
+          bash tools/test-package.sh
 
   windows:
     runs-on: windows-2022

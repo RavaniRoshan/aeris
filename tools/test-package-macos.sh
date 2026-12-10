@@ -11,7 +11,7 @@ if [ "$(uname -s)" != "Darwin" ]; then
   echo "error: this gate requires a native macOS host" >&2
   exit 1
 fi
-rustc -vV | grep -q '^host: .*apple-darwin$' || { echo "error: requires a darwin host" >&2; exit 1; }
+rustc -vV | grep -E '^host: .*apple-darwin$' >/dev/null || { echo "error: requires a darwin host (got: $(rustc -vV | grep '^host:'))" >&2; exit 1; }
 
 echo "== core crates (platform-independent) =="
 cargo test --locked -p aeris-js -p aeris-html -p aeris-dom -p aeris-css -p aeris-style --lib

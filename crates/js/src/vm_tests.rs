@@ -2,14 +2,13 @@ use crate::{run_script, Limits, Outcome};
 
 /// Run and return console output lines joined by '\n', or the error. Every script is also run
 /// in GC stress mode (collection every 7 instructions) and must produce identical results.
+fn norm(s: &str) -> String {
+    s.replace("\r\n", "\n")
+}
+
 fn run(src: &str) -> String {
-    // Windows text mode: console output lines may end with \r\n; normalize so
-    // expected strings (written with \n) compare equal on every platform.
-    fn norm(s: String) -> String {
-        s.replace("\r\n", "\n")
-    }
-    let normal = norm(run_once(src, Limits::default()));
-    let stress = norm(run_once(
+    let normal = norm(&run_once(src, Limits::default()));
+    let stress = norm(&run_once(
         src,
         Limits {
             gc_interval: Some(7),
@@ -540,7 +539,7 @@ fn keyed_collections_json_uri() {
         "/tests/data/collections.out"
     ))
     .unwrap();
-    assert_eq!(run(&src), expected.trim_end());
+    assert_eq!(run(&src), norm(expected.trim_end()));
 }
 
 #[test]
@@ -594,7 +593,7 @@ fn date_arithmetic_parse_format() {
     let expected =
         std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/date.out"))
             .unwrap();
-    assert_eq!(out, expected.trim_end());
+    assert_eq!(out, norm(expected.trim_end()));
 }
 
 #[test]
@@ -639,7 +638,7 @@ fn eval_direct_indirect_and_function_constructor() {
     let expected =
         std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/eval.out"))
             .unwrap();
-    assert_eq!(run(&src), expected.trim_end());
+    assert_eq!(run(&src), norm(expected.trim_end()));
 }
 
 #[test]
@@ -649,7 +648,7 @@ fn typed_arrays_buffers_dataview() {
     let expected =
         std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/typed.out"))
             .unwrap();
-    assert_eq!(run(&src), expected.trim_end());
+    assert_eq!(run(&src), norm(expected.trim_end()));
     assert_eq!(
         run("try { new Uint8Array({length: 2 ** 53}) } catch (e) { console.log(e.name) }"),
         "RangeError"
@@ -663,7 +662,7 @@ fn proxy_traps_and_invariants() {
     let expected =
         std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/proxy.out"))
             .unwrap();
-    assert_eq!(run(&src), expected.trim_end());
+    assert_eq!(run(&src), norm(expected.trim_end()));
 }
 
 #[test]
@@ -675,7 +674,7 @@ fn bigint_semantics_and_typed_arrays() {
         "/tests/data/bigint.out"
     ))
     .unwrap();
-    assert_eq!(run(&src), expected.trim_end());
+    assert_eq!(run(&src), norm(expected.trim_end()));
 }
 
 #[test]
@@ -690,7 +689,7 @@ fn async_generators_and_for_await() {
         "/tests/data/asyncgen.out"
     ))
     .unwrap();
-    assert_eq!(run(&src), expected.trim_end());
+    assert_eq!(run(&src), norm(expected.trim_end()));
 }
 
 #[test]
@@ -705,7 +704,7 @@ fn optional_chaining_and_tagged_templates() {
         "/tests/data/optchain.out"
     ))
     .unwrap();
-    assert_eq!(run(&src), expected.trim_end());
+    assert_eq!(run(&src), norm(expected.trim_end()));
 }
 
 #[test]
@@ -720,7 +719,7 @@ fn iterator_helpers() {
         "/tests/data/iterhelpers.out"
     ))
     .unwrap();
-    assert_eq!(run(&src), expected.trim_end());
+    assert_eq!(run(&src), norm(expected.trim_end()));
 }
 
 #[test]
