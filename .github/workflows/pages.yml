@@ -9,6 +9,7 @@ permissions:
   contents: read
   pages: write
   id-token: write
+  actions: read
 concurrency:
   group: pages
   cancel-in-progress: false
@@ -40,6 +41,26 @@ jobs:
         with:
           path: web/dist
           name: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
+      # deploy-pages lists the run's artifacts right after upload; GitHub's
+      # listing API can lag the finalized upload by a moment and then finds
+      # 0 artifacts (run 48483792232 attempt 1, 2026-12-10: finalized
+      # 06:00:24.111, listed 06:00:24.602, found none). Wait until the
+      # artifact is actually listable before deploying.
+      - name: Wait for artifact to be listable
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          for i in $(seq 1 30); do
+            if gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts" \
+                 --jq ".artifacts[].name" | grep -Fxq "$ARTIFACT"; then
+              echo "Artifact $ARTIFACT is listable (try $i)."
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::Artifact $ARTIFACT never became listable after upload"
+          exit 1
       - id: deployment
         uses: actions/deploy-pages@v4
         with:
