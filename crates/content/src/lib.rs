@@ -53,21 +53,36 @@ impl Channel {
     }
 }
 #[cfg(windows)]
-impl std::io::Read for Channel {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        use std::io::Read as _;
-        self.read.read(buf)
+impl std::io::Write for Channel {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        std::io::Write::write(&mut self.write, buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        std::io::Write::flush(&mut self.write)
     }
 }
 #[cfg(windows)]
-impl std::io::Write for Channel {
+impl std::io::Read for Channel {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        std::io::Read::read(&mut self.read, buf)
+    }
+}
+#[cfg(windows)]
+impl std::io::Read for &Channel {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let mut f = &self.read;
+        std::io::Read::read(&mut f, buf)
+    }
+}
+#[cfg(windows)]
+impl std::io::Write for &Channel {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        use std::io::Write as _;
-        self.write.write(buf)
+        let mut f = &self.write;
+        std::io::Write::write(&mut f, buf)
     }
     fn flush(&mut self) -> std::io::Result<()> {
-        use std::io::Write as _;
-        self.write.flush()
+        let mut f = &self.write;
+        std::io::Write::flush(&mut f)
     }
 }
 
@@ -1203,7 +1218,11 @@ pub fn renderer_main() -> ! {
     let worker = std::thread::Builder::new()
         .name("aeris-renderer".into())
         .stack_size(256 << 20);
-    match worker.spawn(move || renderer_loop(chan0)) {
+    #[cfg(unix)]
+    let spawned = worker.spawn(move || renderer_loop(chan0));
+    #[cfg(windows)]
+    let spawned = worker.spawn(move || renderer_loop(()));
+    match spawned {
         Ok(h) => {
             // A panicking worker must surface as a crashed renderer (exit != 0),
             // exactly as a main-thread panic did before threading.
@@ -1217,6 +1236,15 @@ pub fn renderer_main() -> ! {
             std::process::exit(4);
         }
     }
+}
+
+#[cfg(windows)]
+fn renderer_loop(_chan0: ()) -> ! {
+    // Unreachable in practice: renderer_main exits (3) before spawning on
+    // Windows because the sandbox fails closed there. Kept so the crate
+    // compiles; never processes content.
+    eprintln!("renderer: Windows loop unimplemented (sandbox Unsupported)");
+    std::process::exit(3);
 }
 
 #[cfg(unix)]
