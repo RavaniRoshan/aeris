@@ -6,7 +6,8 @@ if (!(rustc -vV | Select-String '^host: x86_64-pc-windows-msvc$')) {
     throw 'Requires native x86_64-pc-windows-msvc'
 }
 cargo test --locked -p aeris-js -p aeris-html --lib
-cargo build --locked -p aeris-sandbox --lib -p aeris-js-shell
+cargo build --locked -p aeris-sandbox --lib
+cargo build --locked -p aeris-js-shell
 $target = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).target_directory
 $bin = Join-Path $target 'debug'
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("Aeris Δ " + [guid]::NewGuid())

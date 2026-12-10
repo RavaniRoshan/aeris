@@ -17,7 +17,8 @@ echo "== core crates (platform-independent) =="
 cargo test --locked -p aeris-js -p aeris-html -p aeris-dom -p aeris-css -p aeris-style --lib
 
 echo "== sandbox must fail closed =="
-cargo build --locked -q -p aeris-sandbox --lib -p aeris-js-shell
+cargo build --locked -q -p aeris-sandbox --lib
+cargo build --locked -q -p aeris-js-shell
 target_dir="$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
