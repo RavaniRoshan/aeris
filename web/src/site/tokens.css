@@ -1,0 +1,86 @@
+/* Aeris design tokens (docs/web-design-system.md). Single source of truth for
+   color, type, space, radius, motion. Components must use tokens, not literals. */
+:root {
+  --paper: #faf9f6;
+  --surface: #ffffff;
+  --ink: #17212b;
+  --muted: #5a6774;
+  --line: #e3e6e2;
+  --accent: #176c65;
+  --accent-deep: #0e4a45;
+  --accent-soft: #e6f2f0;
+  --on-accent: #ffffff;
+  --dark-section: #10141a;
+  --dark-section-ink: #e8edf2;
+  --dark-section-muted: #9aa7b4;
+  --dark-section-line: #26303c;
+  --success: #1d7a4f;
+  --warning: #9a6a00;
+  --error: #b3261e;
+  --shadow-frame: 0 24px 64px rgb(23 33 43 / 0.14), 0 4px 16px rgb(23 33 43 / 0.08);
+  --shadow-panel: 0 18px 48px rgb(23 33 43 / 0.16);
+
+  --sans: system-ui, -apple-system, "Segoe UI", "Noto Sans", "DejaVu Sans", sans-serif;
+  --mono: ui-monospace, "SFMono-Regular", "DejaVu Sans Mono", Menlo, Consolas, monospace;
+  --display-size: clamp(2.9rem, 6.2vw, 5.1rem);
+  --h2-size: clamp(2rem, 3.6vw, 2.9rem);
+  --h3-size: clamp(1.25rem, 2vw, 1.5rem);
+  --body-size: 1.0625rem;
+  --small-size: 0.9375rem;
+  --measure: 68ch;
+  --container: 76rem;
+  --pad: clamp(1.25rem, 4vw, 2.5rem);
+  --section-y: clamp(4.5rem, 9vw, 8.5rem);
+  --radius-card: 18px;
+  --radius-panel: 12px;
+  --radius-pill: 999px;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 160ms;
+  --dur-med: 240ms;
+  --header-h: 4.25rem;
+  color-scheme: light;
+}
+html[data-theme="dark"] {
+  --paper: #0e1218;
+  --surface: #161c24;
+  --ink: #e8edf2;
+  --muted: #9aa7b4;
+  --line: #26303c;
+  --accent: #4fd1b5;
+  --accent-deep: #4fd1b5;
+  --accent-soft: #12312b;
+  --on-accent: #06251f;
+  --dark-section: #070b10;
+  --dark-section-ink: #e8edf2;
+  --dark-section-muted: #9aa7b4;
+  --dark-section-line: #1d2733;
+  --success: #5cc48f;
+  --warning: #e0b34c;
+  --error: #ff8a80;
+  --shadow-frame: 0 24px 64px rgb(0 0 0 / 0.5), 0 4px 16px rgb(0 0 0 / 0.4);
+  --shadow-panel: 0 18px 48px rgb(0 0 0 / 0.55);
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme="light"]) {
+    --paper: #0e1218;
+    --surface: #161c24;
+    --ink: #e8edf2;
+    --muted: #9aa7b4;
+    --line: #26303c;
+    --accent: #4fd1b5;
+    --accent-deep: #4fd1b5;
+    --accent-soft: #12312b;
+    --on-accent: #06251f;
+    --dark-section: #070b10;
+    --dark-section-ink: #e8edf2;
+    --dark-section-muted: #9aa7b4;
+    --dark-section-line: #1d2733;
+    --success: #5cc48f;
+    --warning: #e0b34c;
+    --error: #ff8a80;
+    --shadow-frame: 0 24px 64px rgb(0 0 0 / 0.5), 0 4px 16px rgb(0 0 0 / 0.4);
+    --shadow-panel: 0 18px 48px rgb(0 0 0 / 0.55);
+    color-scheme: dark;
+  }
+}

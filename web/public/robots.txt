@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://ravaniroshan.github.io/aeris/sitemap.xml

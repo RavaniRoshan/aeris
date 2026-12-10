@@ -4,17 +4,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Download Aeris</title>
-<meta name="description" content="Download the Aeris developer preview for Linux x86_64, with checksums, an SBOM and install instructions.">
-<meta name="theme-color" content="#F7F8FA">
+<meta name="description" content="Developer preview for Linux x86_64: tarball and .deb with checksums and SBOM. Windows and macOS not available yet.">
+<meta name="theme-color" content="#FAF9F6">
 <meta property="og:title" content="Download Aeris">
-<meta property="og:description" content="Developer preview for Linux x86_64: tarball and .deb, with checksums and an SBOM. Windows not available yet.">
+<meta property="og:description" content="Developer preview for Linux x86_64: tarball and .deb with checksums and SBOM. Windows and macOS not available yet.">
 <meta property="og:type" content="website">
-<meta property="og:image" content="img/m2-render.png">
+<meta property="og:image" content="img/render-fixture.png">
 <link rel="icon" href="img/aeris.svg" type="image/svg+xml">
+<script>
+try{var t=localStorage.getItem('aeris-theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t}catch(e){}
+</script>
 </head>
 <body>
 <div id="root"></div>
-<noscript><p style="font-family:sans-serif;margin:2rem">This page needs JavaScript. The project, documentation and downloads are at <a href="https://github.com/RavaniRoshan/aeris">github.com/RavaniRoshan/aeris</a>.</p></noscript>
-<script type="module" src="/src/download.tsx"></script>
+<script type="module" src="/src/pages/download.tsx"></script>
 </body>
 </html>
