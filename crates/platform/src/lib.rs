@@ -4,6 +4,51 @@
 #[cfg(unix)]
 pub mod x11;
 
+/// Window backend selection: X11 on Unix; on Windows a fail-closed stub (the
+/// desktop binary compiles and reports Unsupported instead of drawing).
+#[cfg(not(unix))]
+pub mod x11 {
+    //! Fail-closed Windows window stub. No Win32 windowing exists yet; every
+    //! operation returns `PlatformError::Unsupported` so callers fail cleanly.
+    use crate::{Event, Modifiers, PlatformError};
+
+    type R<T> = Result<T, PlatformError>;
+
+    pub struct Window {
+        pub width: u32,
+        pub height: u32,
+    }
+
+    fn unsupported() -> PlatformError {
+        PlatformError::Unsupported("no window backend on this platform yet".into())
+    }
+
+    impl Window {
+        pub fn open(_title: &str, width: u32, height: u32) -> R<Window> {
+            let _ = (width, height);
+            Err(unsupported())
+        }
+        pub fn present(&mut self, _rgba: &[u8], _w: u32, _h: u32) -> R<()> {
+            Err(unsupported())
+        }
+        pub fn send_test_button(&mut self, _down: bool, _button: u8, _x: i16, _y: i16) -> R<()> {
+            Err(unsupported())
+        }
+        pub fn send_test_motion(&mut self, _x: i16, _y: i16) -> R<()> {
+            Err(unsupported())
+        }
+        pub fn modifiers(&self) -> Modifiers {
+            Modifiers::default()
+        }
+        pub fn next_event_timeout(&mut self, _ms: u64) -> R<Option<Event>> {
+            Err(unsupported())
+        }
+        pub fn next_event(&mut self) -> R<Event> {
+            Err(unsupported())
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     Expose,
