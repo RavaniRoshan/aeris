@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Direction A — The Lattice</title>
+<style>
+  /* DIRECTION A — "The Lattice": engineering ledger / spec-sheet.
+     Idea: Aeris is a measured machine, so the page is a test report.
+     Hairline rules, tabular figures, mono annotations, one teal accent,
+     sections indexed like an engineering document. The screenshot is
+     evidence, framed like a figure with a caption number. */
+  :root{
+    --paper:#fbfbf9; --ink:#111513; --muted:#5b6660; --line:#d9ded9;
+    --accent:#0e6b5e; --dark:#0d100f;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--paper);color:var(--ink);
+    font:400 16px/1.6 ui-sans-serif,system-ui,"Segoe UI",sans-serif}
+  .mono{font-family:ui-monospace,"DejaVu Sans Mono",monospace}
+  .wrap{max-width:1180px;margin:0 auto;padding:0 28px}
+  header{border-bottom:1px solid var(--ink)}
+  .bar{display:flex;align-items:center;gap:28px;height:58px}
+  .logo{font-weight:700;letter-spacing:-.02em;font-size:18px}
+  .logo b{color:var(--accent)}
+  nav{display:flex;gap:22px;font-size:14px}
+  nav a{color:var(--muted);text-decoration:none}
+  .head-actions{margin-left:auto;display:flex;gap:10px;align-items:center}
+  .btn{font:600 13.5px ui-sans-serif,system-ui;text-decoration:none;
+    padding:8px 16px;border:1px solid var(--ink);border-radius:2px;color:var(--ink)}
+  .btn.solid{background:var(--ink);color:#fff}
+  .sysbar{border-bottom:1px solid var(--line);font-size:12px;color:var(--muted)}
+  .sysbar .wrap{display:flex;gap:26px;padding-top:8px;padding-bottom:8px}
+  .docno{margin-left:auto}
+  .hero{padding:64px 0 0}
+  .kicker{display:flex;gap:14px;align-items:baseline;color:var(--accent);
+    font-size:12.5px;letter-spacing:.14em;text-transform:uppercase}
+  h1{font-size:64px;line-height:1.02;letter-spacing:-.035em;font-weight:650;
+    margin:18px 0 20px;max-width:14ch}
+  h1 em{font-style:normal;color:var(--accent)}
+  .lede{font-size:19px;line-height:1.5;color:#33403a;max-width:58ch;margin:0}
+  .meta{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid var(--ink);
+    margin:44px 0 0}
+  .meta div{padding:16px 20px;border-right:1px solid var(--line)}
+  .meta div:last-child{border-right:0}
+  .meta .k{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+  .meta .v{font-size:15px;margin-top:4px}
+  .meta .v b{font-variant-numeric:tabular-nums}
+  figure{margin:34px 0 0;border:1px solid var(--ink)}
+  figure img{display:block;width:100%}
+  figcaption{display:flex;gap:16px;border-top:1px solid var(--ink);
+    padding:10px 14px;font-size:12.5px;color:var(--muted)}
+  figcaption .no{color:var(--accent);font-weight:700}
+  section{padding:72px 0;border-top:1px solid var(--line)}
+  .sec-head{display:flex;gap:20px;align-items:baseline;margin-bottom:30px}
+  .sec-no{font-size:12.5px;color:var(--accent);font-weight:700;letter-spacing:.1em}
+  h2{font-size:34px;letter-spacing:-.025em;margin:0;font-weight:650}
+  .sec-head p{margin:0 0 0 auto;color:var(--muted);max-width:44ch;font-size:15px}
+  .rows{display:grid;grid-template-columns:1fr 1fr;border:1px solid var(--line)}
+  .row{padding:22px;border-right:1px solid var(--line);border-bottom:1px solid var(--line)}
+  .row:nth-child(2n){border-right:0}
+  .row:nth-last-child(-n+2){border-bottom:0}
+  .row h3{margin:0 0 8px;font-size:17px}
+  .row p{margin:0;color:#3d4842;font-size:14.5px}
+  .row .ref{font-size:11.5px;color:var(--muted);margin-top:12px}
+  .dark{background:var(--dark);color:#e9ede9;border-top:1px solid var(--dark)}
+  .dark h2{color:#fff}
+  .dark .sec-head p{color:#9aa79f}
+  table{width:100%;border-collapse:collapse;font-size:14.5px}
+  th,td{padding:13px 10px;border-bottom:1px solid #2b332e;text-align:left;vertical-align:top}
+  th{color:#8b988f;font-weight:500;font-size:12.5px;letter-spacing:.08em;text-transform:uppercase}
+  td.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+  td .share{display:block;height:4px;background:#222a26;margin-top:8px}
+  td .share i{display:block;height:100%;background:var(--accent)}
+  .note{color:#8b988f;font-size:13px;margin-top:16px;max-width:80ch}
+  .cta{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+  footer{background:var(--dark);color:#aeb8b1;padding:44px 0 36px;font-size:13.5px}
+  .fgrid{display:grid;grid-template-columns:2fr 1fr 1fr 1fr;gap:28px}
+  footer h4{color:#fff;font-size:12px;letter-spacing:.12em;text-transform:uppercase;margin:0 0 12px}
+  footer a{display:block;color:#aeb8b1;text-decoration:none;padding:3px 0}
+  .fbase{display:flex;justify-content:space-between;border-top:1px solid #2b332e;
+    margin-top:34px;padding-top:18px;font-size:12.5px}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap bar">
+    <span class="logo">aeris<b>.</b></span>
+    <nav aria-label="Main">
+      <a href="#">Engine</a><a href="#">Performance</a><a href="#">Security</a>
+      <a href="#">Architecture</a><a href="#">Roadmap</a>
+    </nav>
+    <span class="head-actions">
+      <a class="btn" href="#">Documentation</a>
+      <a class="btn solid" href="#">Download v0.0.1</a>
+    </span>
+  </div>
+  <div class="sysbar"><div class="wrap mono">
+    <span>DEV PREVIEW 0.0.1</span><span>LINUX x86_64</span><span>LOOPBACK ONLY</span>
+    <span class="docno">DOC AERIS-WEB-001 · REV C</span>
+  </div></div>
+</header>
+
+<main>
+  <div class="wrap hero">
+    <p class="kicker mono"><span>§0 — Subject</span><span>Independent browser engine</span></p>
+    <h1>An independent browser, <em>measured</em> like one.</h1>
+    <p class="lede">Aeris is a complete browser engine written from scratch in Rust — parser,
+    layout, JavaScript, sandbox. This page is its test report: every number below is pinned,
+    reproducible, and shown with its denominator.</p>
+    <div class="meta mono">
+      <div><div class="k">Release</div><div class="v"><b>v0.0.1</b> developer preview</div></div>
+      <div><div class="k">Platform</div><div class="v">Linux x86_64 · X11/XWayland</div></div>
+      <div><div class="k">Scope</div><div class="v">Local files + loopback</div></div>
+      <div><div class="k">Conformance</div><div class="v"><b>92,738</b> passing runs</div></div>
+    </div>
+    <figure>
+      <img src="render-fixture.png" alt="Aeris rendering a local fixture page">
+      <figcaption class="mono"><span class="no">FIG. 01</span>
+        <span>Engine output — a local fixture rendered by Aeris itself, unretouched.</span></figcaption>
+    </figure>
+  </div>
+
+  <section><div class="wrap">
+    <div class="sec-head"><span class="sec-no mono">§1</span><h2>Subsystem inventory</h2>
+      <p>Every layer implemented in this repository. Nothing here is a wrapper around another vendor's engine.</p></div>
+    <div class="rows">
+      <div class="row"><h3>HTML parsing</h3><p>Streaming tokenizer and tree builder implementing every WHATWG insertion mode.</p><p class="ref mono">REF · html5lib suite — 7,042 / 7,046</p></div>
+      <div class="row"><h3>CSS &amp; layout</h3><p>Cascade, custom properties, block/inline/table/flex layout to a CPU rasterizer.</p><p class="ref mono">REF · WPT CSS2 — 4,677 / 6,257</p></div>
+      <div class="row"><h3>JavaScript</h3><p>Bytecode engine with precise GC: classes, generators, modules, Proxy, BigInt.</p><p class="ref mono">REF · Test262 — 78,459 / 103,010</p></div>
+      <div class="row"><h3>Process isolation</h3><p>One sandboxed renderer per tab: seccomp, namespaces, brokered capabilities only.</p><p class="ref mono">REF · Linux x86_64 only</p></div>
+    </div>
+  </div></section>
+
+  <section class="dark"><div class="wrap">
+    <div class="sec-head"><span class="sec-no mono">§2</span><h2>Conformance record</h2>
+      <p>Official suites at pinned revisions. Runs counted separately in strict and sloppy mode.</p></div>
+    <table>
+      <tr><th>Suite</th><th style="text-align:right">Passing</th><th style="text-align:right">Total</th></tr>
+      <tr><td>HTML tokenizer (html5lib)<span class="share"><i style="width:99.9%"></i></span></td><td class="num">7,042</td><td class="num">7,046</td></tr>
+      <tr><td>HTML tree construction (WPT)<span class="share"><i style="width:99.7%"></i></span></td><td class="num">1,967</td><td class="num">1,973</td></tr>
+      <tr><td>WPT CSS2 reftests<span class="share"><i style="width:74.8%"></i></span></td><td class="num">4,677</td><td class="num">6,257</td></tr>
+      <tr><td>Test262 (ECMAScript)<span class="share"><i style="width:76.2%"></i></span></td><td class="num">78,459</td><td class="num">103,010</td></tr>
+    </table>
+    <p class="note">Pinned: WPT 36adfd3 · Test262 2e72a64. Full denominators, deviations and reproduction commands live in the repository's implementation status.</p>
+    <p class="cta" style="margin-top:26px">
+      <a class="btn solid" style="background:#fff;color:#111;border-color:#fff" href="#">Download the preview</a>
+      <a class="btn" style="color:#e9ede9;border-color:#3a443e" href="#">Read the status</a></p>
+  </div></section>
+</main>
+
+<footer><div class="wrap">
+  <div class="fgrid">
+    <div><h4>Aeris</h4><p style="margin:0;max-width:34ch">Independent browser engine, written from scratch in Rust. Developer preview 0.0.1 — Linux x86_64, loopback only.</p></div>
+    <div><h4>Product</h4><a href="#">Features</a><a href="#">Performance</a><a href="#">Security</a><a href="#">Architecture</a></div>
+    <div><h4>Download</h4><a href="#">Linux packages</a><a href="#">Windows status</a><a href="#">Changelog</a></div>
+    <div><h4>Project</h4><a href="#">Documentation</a><a href="#">Roadmap</a><a href="#">GitHub</a></div>
+  </div>
+  <div class="fbase mono"><span>© 2026 AERIS CONTRIBUTORS</span><span>BUILD IN RUST · NO TELEMETRY</span></div>
+</div></footer>
+</body>
+</html>

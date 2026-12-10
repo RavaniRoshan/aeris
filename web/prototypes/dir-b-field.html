@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Direction B — The Field</title>
+<style>
+  /* DIRECTION B — "The Field": dark, screenshot-led, Linear-adjacent.
+     Idea: the renders ARE the product shots, full-bleed on near-black.
+     One accent (signal amber) for live/measured values only. Big sans,
+     generous black space, screenshots edge-to-edge with soft glows. */
+  :root{
+    --bg:#08090a; --panel:#101214; --ink:#f2f3f3; --muted:#9aa3a8;
+    --line:#232628; --amber:#f5a524; --teal:#37c8a8;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font:400 16.5px/1.6 ui-sans-serif,system-ui,"Segoe UI",sans-serif}
+  .mono{font-family:ui-monospace,"DejaVu Sans Mono",monospace}
+  .wrap{max-width:1140px;margin:0 auto;padding:0 28px}
+  header{position:sticky;top:0;background:rgba(8,9,10,.82);backdrop-filter:blur(12px);
+    border-bottom:1px solid var(--line);z-index:5}
+  .bar{display:flex;align-items:center;gap:30px;height:62px}
+  .logo{display:flex;align-items:center;gap:10px;font-weight:650;font-size:17px}
+  .mark{width:26px;height:26px;border-radius:7px;background:linear-gradient(135deg,#37c8a8,#0e6b5e);
+    display:grid;place-items:center;font-size:14px;font-weight:800;color:#04120e}
+  nav{display:flex;gap:24px;font-size:14.5px;color:var(--muted)}
+  nav a{color:inherit;text-decoration:none}
+  .ha{margin-left:auto;display:flex;gap:10px;align-items:center}
+  .btn{font:600 14px ui-sans-serif,system-ui;text-decoration:none;border-radius:999px;
+    padding:9px 18px;border:1px solid var(--line);color:var(--ink);background:transparent}
+  .btn.solid{background:#f2f3f3;color:#0a0b0c;border-color:#f2f3f3}
+  .hero{text-align:center;padding:96px 0 0}
+  .pill{display:inline-flex;gap:8px;align-items:center;border:1px solid var(--line);
+    border-radius:999px;padding:5px 14px;font-size:13px;color:var(--muted)}
+  .pill b{color:var(--amber);font-weight:600}
+  h1{font-size:72px;line-height:1.04;letter-spacing:-.04em;font-weight:640;
+    margin:26px auto 22px;max-width:16ch}
+  h1 .grad{background:linear-gradient(90deg,#37c8a8,#7ee2c8);-webkit-background-clip:text;
+    background-clip:text;color:transparent}
+  .lede{color:var(--muted);font-size:19px;max-width:56ch;margin:0 auto}
+  .cta{display:flex;gap:12px;justify-content:center;margin-top:32px;flex-wrap:wrap}
+  .shot{margin:64px auto 0;max-width:1060px;border:1px solid var(--line);
+    border-radius:14px;overflow:hidden;box-shadow:0 40px 120px rgba(0,0,0,.6),0 0 120px rgba(55,200,168,.08)}
+  .shot img{display:block;width:100%}
+  .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:1px;background:var(--line);
+    border:1px solid var(--line);border-radius:12px;overflow:hidden;margin:56px 0 0}
+  .stats div{background:var(--panel);padding:22px;text-align:left}
+  .stats .n{font-size:26px;font-weight:650;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+  .stats .n span{color:var(--amber)}
+  .stats .k{color:var(--muted);font-size:13px;margin-top:2px}
+  section{padding:110px 0 0}
+  .eyebrow{color:var(--teal);font-size:13px;font-weight:600;letter-spacing:.1em;text-transform:uppercase}
+  h2{font-size:44px;letter-spacing:-.035em;line-height:1.12;margin:14px 0 16px;max-width:22ch}
+  .sub{color:var(--muted);max-width:58ch;margin:0 0 44px;font-size:17px}
+  .duo{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:16px;overflow:hidden}
+  .card .body{padding:26px}
+  .card h3{margin:0 0 8px;font-size:20px}
+  .card p{margin:0;color:var(--muted);font-size:15px}
+  .card img{display:block;width:100%;border-top:1px solid var(--line)}
+  .perf{display:grid;grid-template-columns:1.15fr .85fr;gap:20px}
+  .perf .card{padding:26px}
+  .bar-row{display:grid;grid-template-columns:170px 1fr 90px;gap:14px;align-items:center;
+    padding:9px 0;font-size:14px}
+  .track{height:6px;border-radius:3px;background:#1c1f21;overflow:hidden}
+  .track i{display:block;height:100%;background:var(--teal)}
+  .num{text-align:right;font-variant-numeric:tabular-nums;color:var(--muted)}
+  footer{border-top:1px solid var(--line);margin-top:120px;padding:52px 0 40px;color:var(--muted);font-size:14px}
+  .fgrid{display:grid;grid-template-columns:2fr 1fr 1fr 1fr;gap:28px}
+  footer h4{color:var(--ink);font-size:13px;margin:0 0 12px}
+  footer a{display:block;color:var(--muted);text-decoration:none;padding:3px 0}
+  .fbase{display:flex;justify-content:space-between;border-top:1px solid var(--line);margin-top:36px;padding-top:20px;font-size:12.5px}
+</style>
+</head>
+<body>
+<header><div class="wrap bar">
+  <span class="logo"><span class="mark">A</span>Aeris</span>
+  <nav aria-label="Main"><a href="#">Engine</a><a href="#">Performance</a><a href="#">Security</a>
+    <a href="#">Architecture</a><a href="#">Roadmap</a></nav>
+  <span class="ha"><a class="btn" href="#">Documentation</a><a class="btn solid" href="#">Download</a></span>
+</div></header>
+
+<main>
+  <div class="wrap hero">
+    <span class="pill"><b>Preview</b> v0.0.1 · Linux · local pages only</span>
+    <h1>A browser with <span class="grad">nothing</span> borrowed underneath.</h1>
+    <p class="lede">Aeris is an independent browser engine written from scratch in Rust — its own
+    parser, layout, JavaScript engine and sandbox. It renders local pages today, and says so plainly.</p>
+    <div class="cta"><a class="btn solid" href="#">Download for Linux</a><a class="btn" href="#">See the evidence</a></div>
+    <div class="shot"><img src="render-fixture.png" alt="Aeris rendering a local page"></div>
+    <div class="stats">
+      <div><div class="n">92,738</div><div class="k">conformance runs passing</div></div>
+      <div><div class="n">≈17.3<span> MiB</span></div><div class="k">one offline tab, measured PSS</div></div>
+      <div><div class="n">0</div><div class="k">third-party engines underneath</div></div>
+      <div><div class="n">5</div><div class="k">pinned suites, every test counted</div></div>
+    </div>
+  </div>
+
+  <section><div class="wrap">
+    <p class="eyebrow">Engine</p>
+    <h2>Every layer is ours. Every number is pinned.</h2>
+    <p class="sub">No Chromium, Blink, V8, Gecko or WebKit anywhere in the runtime — by policy, and
+    verifiable in the source. What follows is the actual output of that engine.</p>
+    <div class="duo">
+      <div class="card">
+        <div class="body"><h3>Rendered by Aeris itself</h3>
+          <p>A local fixture page, painted by the CPU rasterizer with shaped text and a border-box layout our own engine computed.</p></div>
+        <img src="render-fixture.png" alt="Engine render of a fixture page">
+      </div>
+      <div class="card">
+        <div class="body"><h3>Scripted by Aeris itself</h3>
+          <p>DOM mutation, events and form handling running on an independent bytecode engine with a precise garbage collector.</p></div>
+        <img src="render-script.png" alt="Scripted page rendered by Aeris">
+      </div>
+    </div>
+  </div></section>
+
+  <section><div class="wrap">
+    <p class="eyebrow">Conformance</p>
+    <h2>Counted, not claimed.</h2>
+    <p class="sub">Official suites at pinned revisions — WPT 36adfd3, Test262 2e72a64. Denominators are on the page because they matter.</p>
+    <div class="perf">
+      <div class="card">
+        <div class="bar-row"><span>HTML tokenizer</span><span class="track"><i style="width:99.9%"></i></span><span class="num">7,042/7,046</span></div>
+        <div class="bar-row"><span>Tree construction</span><span class="track"><i style="width:99.7%"></i></span><span class="num">1,967/1,973</span></div>
+        <div class="bar-row"><span>WPT CSS2</span><span class="track"><i style="width:74.8%"></i></span><span class="num">4,677/6,257</span></div>
+        <div class="bar-row"><span>WPT flexbox</span><span class="track"><i style="width:57.6%"></i></span><span class="num">593/1,029</span></div>
+        <div class="bar-row"><span>Test262</span><span class="track"><i style="width:76.2%"></i></span><span class="num">78,459/103,010</span></div>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">Status, stated plainly</h3>
+        <p style="color:var(--muted);font-size:15px">Developer preview for Linux x86_64. Local files and
+        loopback servers only — Internet access stays disabled until the per-OS security gate is met.
+        Windows and macOS builds do not exist yet; CI verifies they fail closed.</p>
+        <p style="margin-top:18px"><a class="btn solid" href="#">Download v0.0.1</a></p>
+      </div>
+    </div>
+  </div></section>
+</main>
+
+<footer><div class="wrap">
+  <div class="fgrid">
+    <div><span class="logo"><span class="mark">A</span>Aeris</span>
+      <p style="margin:14px 0 0;max-width:34ch">Independent browser engine in Rust. Developer preview 0.0.1 — Linux x86_64, loopback only.</p></div>
+    <div><h4>Product</h4><a href="#">Features</a><a href="#">Performance</a><a href="#">Security</a><a href="#">Architecture</a></div>
+    <div><h4>Download</h4><a href="#">Linux packages</a><a href="#">Windows status</a><a href="#">Changelog</a></div>
+    <div><h4>Project</h4><a href="#">Documentation</a><a href="#">Roadmap</a><a href="#">GitHub</a></div>
+  </div>
+  <div class="fbase"><span>© 2026 Aeris contributors</span><span>Built in Rust, from scratch.</span></div>
+</div></footer>
+</body>
+</html>

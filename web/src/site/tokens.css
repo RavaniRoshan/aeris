@@ -1,119 +1,113 @@
-/* Aeris design tokens (docs/web-design-system.md). Single source of truth for
-   colour, type, space, radius, motion.
-   Art direction: JetBrains Air composition studied 2026-12-10 —
-   warm cream ground, near-black ink, hairline borders, oversized circle
-   devices, and a two-face display system (clean grotesque sans + SIL OFL
-   pixel face for the second line of every display headline).
-   The pixel face is Silkscreen (SIL Open Font License 1.1), subset to
-   Latin punctuation + arrows; license ships at /fonts/SILKSCREEN-OFL.txt. */
-@font-face {
-  font-family: "Aeris Pixel";
-  src: url("../../fonts/silkscreen.woff2") format("woff2");
-  font-weight: 400;
-  font-style: normal;
-  font-display: swap;
-}
+/* Aeris design tokens — Direction A "The Lattice" (selected 2026-12-10 from
+   three screenshot-screened prototypes; see docs/web-design-research.md).
+   The page is a test report: warm-tinted white paper, near-black ruled
+   lattice, one deep teal accent, mono for annotations and measurements,
+   serif used only inside the product's own rendered pages (screenshots).
+   Single source of truth — components use tokens, not literals. */
 :root {
-  --paper: #f4f3ef;
-  --surface: #fbfaf7;
+  --paper: #fbfbf9;
+  --surface: #ffffff;
   --surface-raised: #ffffff;
-  --panel-soft: #edeae3;
-  --ink: #141414;
-  --ink-strong: #0a0a0a;
-  --muted: #5c5c58;
-  --line: #dcd8cf;
-  --line-strong: #c9c4b8;
-  --accent: #0e5f6e;
-  --accent-bright: #1a8fb3;
-  --accent-deep: #0a4550;
-  --accent-soft: #dcebe9;
+  --panel-soft: #f2f4f1;
+  --ink: #111513;
+  --ink-strong: #0a0c0b;
+  --muted: #4c5751;
+  --line: #d9ded9;
+  --line-strong: #9aa79d;
+  --accent: #0e6b5e;
+  --accent-bright: #12836f;
+  --accent-deep: #0a4f45;
+  --accent-soft: #e4efeb;
   --on-accent: #ffffff;
-  --dark-section: #151515;
-  --dark-section-ink: #f2f1ec;
-  --dark-section-muted: #a8a49b;
-  --dark-section-line: #33322f;
+  --dark-section: #0d100f;
+  --dark-section-ink: #e9ede9;
+  --dark-section-muted: #9aa79f;
+  --dark-section-line: #2b332e;
+  --statusbar-bg: #efefea;
+  --wash-blue: #2f7fd0;
+  --wash-deep: #14406e;
+  --wash-paint: #b8a89b;
+  --wash-cloth: #e7eae6;
   --success: #1d7a4f;
   --warning: #9a6a00;
   --error: #b3261e;
-  --shadow-frame: 0 24px 64px rgb(20 20 20 / 0.16), 0 4px 16px rgb(20 20 20 / 0.08);
-  --shadow-panel: 0 18px 48px rgb(20 20 20 / 0.18);
+  --shadow-frame: 0 10px 30px rgb(17 21 19 / 0.10);
+  --shadow-panel: 0 14px 40px rgb(17 21 19 / 0.14);
 
   --sans: system-ui, -apple-system, "Segoe UI", "Noto Sans", "DejaVu Sans", sans-serif;
   --mono: ui-monospace, "SFMono-Regular", "DejaVu Sans Mono", Menlo, Consolas, monospace;
-  --display: "Aeris Pixel", var(--sans);
-  --display-size: clamp(2.9rem, 6.2vw, 5.1rem);
-  --h2-size: clamp(2rem, 3.6vw, 2.9rem);
-  --h3-size: clamp(1.25rem, 2vw, 1.5rem);
+  --serif: Georgia, "Times New Roman", serif;
+  --display-size: clamp(2.75rem, 5.6vw, 4.5rem);
+  --h2-size: clamp(1.9rem, 3.4vw, 2.6rem);
+  --h3-size: clamp(1.15rem, 1.8vw, 1.4rem);
   --body-size: 1.0625rem;
   --small-size: 0.9375rem;
   --measure: 68ch;
-  --container: 76rem;
-  --pad: clamp(1.25rem, 4vw, 2.5rem);
-  --section-y: clamp(4.5rem, 9vw, 8.5rem);
-  --radius-card: 14px;
-  --radius-panel: 12px;
+  --container: 74rem;
+  --pad: clamp(1.25rem, 4vw, 2rem);
+  --section-y: clamp(4rem, 8vw, 7rem);
+  --radius-card: 4px;
+  --radius-panel: 4px;
   --radius-pill: 999px;
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --dur-fast: 160ms;
   --dur-med: 240ms;
-  --header-h: 4.25rem;
-  --wash-blue: #2f7fd0;
-  --wash-deep: #14406e;
-  --wash-paint: #b8a89b;
-  --wash-cloth: #d9d5cd;
+  --header-h: 3.75rem;
   color-scheme: light;
 }
 html[data-theme="dark"] {
-  --paper: #161615;
-  --surface: #1d1d1c;
-  --surface-raised: #232322;
-  --panel-soft: #262624;
-  --ink: #f2f1ec;
-  --ink-strong: #ffffff;
-  --muted: #a8a49b;
-  --line: #35342f;
-  --line-strong: #4a4842;
-  --accent: #5fc6d8;
-  --accent-bright: #7fd4e8;
-  --accent-deep: #5fc6d8;
-  --accent-soft: #17363c;
-  --on-accent: #062830;
-  --dark-section: #0c0c0b;
-  --dark-section-ink: #f2f1ec;
-  --dark-section-muted: #a8a49b;
-  --dark-section-line: #2a2925;
+  --paper: #0d100f;
+  --surface: #141816;
+  --surface-raised: #181c1a;
+  --panel-soft: #181c1a;
+  --ink: #e9ede9;
+  --ink-strong: #f4f6f4;
+  --muted: #9aa79f;
+  --line: #2b332e;
+  --line-strong: #55635a;
+  --accent: #4cc3a8;
+  --accent-bright: #6fd4ba;
+  --accent-deep: #4cc3a8;
+  --accent-soft: #12302a;
+  --on-accent: #04241d;
+  --dark-section: #070907;
+  --dark-section-ink: #e9ede9;
+  --dark-section-muted: #9aa79f;
+  --dark-section-line: #232825;
+  --statusbar-bg: #101311;
   --success: #5cc48f;
   --warning: #e0b34c;
   --error: #ff8a80;
-  --shadow-frame: 0 24px 64px rgb(0 0 0 / 0.5), 0 4px 16px rgb(0 0 0 / 0.4);
-  --shadow-panel: 0 18px 48px rgb(0 0 0 / 0.55);
+  --shadow-frame: 0 10px 30px rgb(0 0 0 / 0.45);
+  --shadow-panel: 0 14px 40px rgb(0 0 0 / 0.5);
   color-scheme: dark;
 }
 @media (prefers-color-scheme: dark) {
   html:not([data-theme="light"]) {
-    --paper: #161615;
-    --surface: #1d1d1c;
-    --surface-raised: #232322;
-    --panel-soft: #262624;
-    --ink: #f2f1ec;
-    --ink-strong: #ffffff;
-    --muted: #a8a49b;
-    --line: #35342f;
-    --line-strong: #4a4842;
-    --accent: #5fc6d8;
-    --accent-bright: #7fd4e8;
-    --accent-deep: #5fc6d8;
-    --accent-soft: #17363c;
-    --on-accent: #062830;
-    --dark-section: #0c0c0b;
-    --dark-section-ink: #f2f1ec;
-    --dark-section-muted: #a8a49b;
-    --dark-section-line: #2a2925;
+    --paper: #0d100f;
+    --surface: #141816;
+    --surface-raised: #181c1a;
+    --panel-soft: #181c1a;
+    --ink: #e9ede9;
+    --ink-strong: #f4f6f4;
+    --muted: #9aa79f;
+    --line: #2b332e;
+    --line-strong: #55635a;
+    --accent: #4cc3a8;
+    --accent-bright: #6fd4ba;
+    --accent-deep: #4cc3a8;
+    --accent-soft: #12302a;
+    --on-accent: #04241d;
+    --dark-section: #070907;
+    --dark-section-ink: #e9ede9;
+    --dark-section-muted: #9aa79f;
+    --dark-section-line: #232825;
+    --statusbar-bg: #101311;
     --success: #5cc48f;
     --warning: #e0b34c;
     --error: #ff8a80;
-    --shadow-frame: 0 24px 64px rgb(0 0 0 / 0.5), 0 4px 16px rgb(0 0 0 / 0.4);
-    --shadow-panel: 0 18px 48px rgb(0 0 0 / 0.55);
+    --shadow-frame: 0 10px 30px rgb(0 0 0 / 0.45);
+    --shadow-panel: 0 14px 40px rgb(0 0 0 / 0.5);
     color-scheme: dark;
   }
 }

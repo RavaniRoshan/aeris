@@ -28,10 +28,11 @@ export function Download() {
 
   return (
     <PageShell current="download">
-      <section className="section" style={{ paddingBottom: '1rem' }}>
+      <section className="page-head" style={{ paddingBottom: '1rem' }}>
         <div className="wrap">
-          <h1 style={{ fontSize: 'var(--h2-size)', maxWidth: '24ch' }}>Download Aeris</h1>
-          <p className="lede" style={{ marginTop: '1.25rem' }}>
+          <p className="kicker mono">§DL — Aeris Download</p>
+          <h1>Download Aeris</h1>
+          <p className="lede">
             Developer preview {VERSION} for Linux x86_64. It opens local HTML files and servers on
             your own machine — for trying the engine, not everyday browsing yet.
           </p>

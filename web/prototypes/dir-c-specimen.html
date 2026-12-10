@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Direction C — The Specimen</title>
+<style>
+  /* DIRECTION C — "The Specimen": Swiss editorial / museum plate.
+     Idea: treat the browser like a specimen under study — enormous serif
+     display type, ruled columns, plate numbers, index-like navigation.
+     The render becomes a plate; the architecture a diagram table.
+     Quiet, confident, print-like. Accent: international orange-red, sparingly. */
+  :root{
+    --paper:#f7f5f0; --ink:#1a1714; --muted:#6d675d; --line:#ddd8cc;
+    --accent:#c33a1e;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--paper);color:var(--ink);
+    font:400 16.5px/1.65 Georgia,"Times New Roman",serif}
+  .sans{font-family:ui-sans-serif,system-ui,"Segoe UI",sans-serif}
+  .wrap{max-width:1120px;margin:0 auto;padding:0 32px}
+  header{border-bottom:2px solid var(--ink)}
+  .bar{display:flex;align-items:baseline;gap:34px;padding:20px 0 16px}
+  .logo{font-size:26px;font-weight:700;letter-spacing:-.02em}
+  .logo i{font-style:normal;color:var(--accent)}
+  .vol{font-size:12px;letter-spacing:.18em;text-transform:uppercase;color:var(--muted)}
+  nav{display:flex;gap:24px;margin-left:auto;font-size:15px}
+  nav a{color:var(--ink);text-decoration:none;border-bottom:1px solid transparent}
+  nav a:hover{border-color:var(--accent);color:var(--accent)}
+  .hero{padding:84px 0 0;text-align:left}
+  .over{font-size:13px;letter-spacing:.22em;text-transform:uppercase;color:var(--accent)}
+  h1{font-size:88px;line-height:1.02;letter-spacing:-.02em;font-weight:500;
+    margin:22px 0 26px;max-width:15ch}
+  h1 em{font-style:italic}
+  .lede{font-size:20px;line-height:1.55;color:#3d382f;max-width:52ch}
+  .byline{display:flex;gap:28px;border-top:1px solid var(--ink);border-bottom:1px solid var(--line);
+    padding:12px 0;margin-top:38px;font-size:13.5px;color:var(--muted)}
+  .byline b{color:var(--ink);font-weight:600}
+  figure{margin:44px 0 0}
+  .plate{border:1px solid var(--ink);padding:10px;background:#fff}
+  .plate img{display:block;width:100%}
+  figcaption{display:flex;justify-content:space-between;margin-top:12px;
+    font-size:13.5px;color:var(--muted)}
+  figcaption .pn{color:var(--accent);font-style:italic}
+  .cols{display:grid;grid-template-columns:1fr 1fr 1fr;gap:0;border-top:1px solid var(--ink);
+    border-bottom:1px solid var(--ink);margin-top:70px}
+  .col{padding:26px 26px 30px;border-right:1px solid var(--line)}
+  .col:last-child{border-right:0}
+  .col .no{font-style:italic;color:var(--accent);font-size:15px}
+  .col h3{font-size:22px;font-weight:500;margin:8px 0 10px;letter-spacing:-.01em}
+  .col p{margin:0;font-size:15px;color:#454037}
+  section{padding:84px 0 0}
+  .sec-title{display:flex;align-items:baseline;gap:18px;border-bottom:2px solid var(--ink);
+    padding-bottom:14px;margin-bottom:30px}
+  .sec-title .no{font-style:italic;color:var(--accent);font-size:18px}
+  h2{font-size:40px;font-weight:500;letter-spacing:-.015em;margin:0}
+  .sec-title .aside{margin-left:auto;font-size:15px;color:var(--muted);max-width:36ch;text-align:right}
+  table{width:100%;border-collapse:collapse;font-size:15.5px}
+  th,td{padding:14px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+  th{font-family:ui-sans-serif,system-ui;font-size:12px;letter-spacing:.14em;
+    text-transform:uppercase;color:var(--muted);font-weight:600}
+  td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .cta-row{display:flex;gap:16px;align-items:center;margin-top:34px;flex-wrap:wrap}
+  .btn{font-family:ui-sans-serif,system-ui;font-weight:600;font-size:14.5px;text-decoration:none;
+    padding:12px 24px;border:1.5px solid var(--ink);color:var(--ink);border-radius:0}
+  .btn.solid{background:var(--ink);color:var(--paper)}
+  .btn:hover{background:var(--accent);border-color:var(--accent);color:#fff}
+  footer{border-top:2px solid var(--ink);margin-top:110px;padding:44px 0 38px;font-size:14.5px}
+  .fgrid{display:grid;grid-template-columns:2fr 1fr 1fr 1fr;gap:28px}
+  footer h4{font-family:ui-sans-serif,system-ui;font-size:12px;letter-spacing:.16em;
+    text-transform:uppercase;margin:0 0 12px}
+  footer a{display:block;color:#454037;text-decoration:none;padding:3px 0}
+  footer a:hover{color:var(--accent)}
+  .fbase{display:flex;justify-content:space-between;border-top:1px solid var(--line);
+    margin-top:34px;padding-top:16px;font-size:13px;color:var(--muted)}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <div class="bar">
+    <span class="logo">Aeris<i>.</i></span>
+    <span class="vol">Vol. I — A browser, built from scratch</span>
+    <nav class="sans" aria-label="Main">
+      <a href="#">Engine</a><a href="#">Performance</a><a href="#">Security</a>
+      <a href="#">Architecture</a><a href="#">Roadmap</a>
+    </nav>
+  </div>
+</div></header>
+
+<main>
+  <div class="wrap hero">
+    <p class="over sans">An independent browser engine · Est. in Rust</p>
+    <h1>A browser built <em>from scratch,</em> and measured in the open.</h1>
+    <p class="lede">Aeris is a complete, independent browser engine written in Rust — its own parser,
+    layout, scripting and sandbox. It renders local pages today. Its claims are numbered,
+    pinned, and reproducible.</p>
+    <div class="byline sans">
+      <span><b>Status</b> · Developer preview 0.0.1</span>
+      <span><b>Platform</b> · Linux x86_64</span>
+      <span><b>Scope</b> · Local files &amp; loopback</span>
+      <span style="margin-left:auto"><b>Suites</b> · 92,738 passing runs</span>
+    </div>
+    <figure>
+      <div class="plate"><img src="render-fixture.png" alt="A local page rendered by the Aeris engine"></div>
+      <figcaption><span><span class="pn">Plate I.</span> A local fixture page, rendered by the engine itself.</span>
+      <span>§ Rendering</span></figcaption>
+    </figure>
+
+    <div class="cols">
+      <div class="col"><span class="no">No. 1</span><h3>Original, in every layer</h3>
+        <p>Parser, cascade, layout, JavaScript and the DOM are this project's own code — tested against the web's official suites, denominators shown.</p></div>
+      <div class="col"><span class="no">No. 2</span><h3>Memory as a budget</h3>
+        <p>Each tab's memory is sampled; idle tabs trim, then hibernate. The foreground tab is never touched automatically. One offline tab measures ≈17.3&nbsp;MiB.</p></div>
+      <div class="col"><span class="no">No. 3</span><h3>Isolation before exposure</h3>
+        <p>Every tab runs in its own sandboxed process. No network, no filesystem of its own — and the browser stays offline until each platform proves it.</p></div>
+    </div>
+  </div>
+
+  <section><div class="wrap">
+    <div class="sec-title"><span class="no">§ II</span><h2>The conformance record</h2>
+      <p class="aside sans">Official suites at pinned revisions — reproducibly, in the repository.</p></div>
+    <table class="sans">
+      <tr><th>Suite</th><th class="num">Passing</th><th class="num">Total</th><th>Remark</th></tr>
+      <tr><td>HTML tokenizer (html5lib)</td><td class="num">7,042</td><td class="num">7,046</td><td>4 inputs hold lone surrogates</td></tr>
+      <tr><td>HTML tree construction (WPT)</td><td class="num">1,967</td><td class="num">1,973</td><td>Script-during-parse cases</td></tr>
+      <tr><td>WPT CSS2 reftests</td><td class="num">4,677</td><td class="num">6,257</td><td>Web fonts not loaded yet</td></tr>
+      <tr><td>Test262 (ECMAScript)</td><td class="num">78,459</td><td class="num">103,010</td><td>Temporal &amp; Intl pending</td></tr>
+    </table>
+    <div class="cta-row">
+      <a class="btn solid" href="#">Download the preview — Linux</a>
+      <a class="btn" href="#">Read the implementation status</a>
+    </div>
+  </div></section>
+</main>
+
+<footer><div class="wrap">
+  <div class="fgrid">
+    <div><span class="logo" style="font-size:22px">Aeris<i style="color:var(--accent)">.</i></span>
+      <p style="margin:12px 0 0;color:#454037;max-width:36ch">An independent browser engine in Rust. Preview 0.0.1 — Linux x86_64, local pages only.</p></div>
+    <div><h4 class="sans">Contents</h4><a href="#">Features</a><a href="#">Performance</a><a href="#">Security</a><a href="#">Architecture</a></div>
+    <div><h4 class="sans">Obtain</h4><a href="#">Linux packages</a><a href="#">Windows status</a><a href="#">Changelog</a></div>
+    <div><h4 class="sans">Project</h4><a href="#">Documentation</a><a href="#">Roadmap</a><a href="#">GitHub</a></div>
+  </div>
+  <div class="fbase sans"><span>© 2026 Aeris contributors</span><span>Set in Georgia &amp; system sans · Built in Rust</span></div>
+</div></footer>
+</body>
+</html>

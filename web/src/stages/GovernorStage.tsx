@@ -66,7 +66,7 @@ export function GovernorStage() {
       initial={START}
       poster={POSTER}
       script={script}
-      className="gov"
+      className="gov" theme="dark"
     >
       {(s) => (
         <Window url="aeris:memory" className="gov-window">

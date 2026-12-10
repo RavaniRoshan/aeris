@@ -32,7 +32,7 @@ export function ProcessStage() {
       poster={poster}
       script={script}
       play="once"
-      className="pr"
+      className="pr" theme="dark"
     >
       {(s, rect, layout) => {
         const panel = rect('panel')

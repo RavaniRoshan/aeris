@@ -33,6 +33,34 @@
   Lighthouse still not run in this environment; screen-reader pass still
   outstanding. Interior pages keep their prior facts/content verbatim.
 
+## Anti-slop rebuild — Direction A "The Lattice" (2026-12-10, later)
+- Supersedes the Air-referenced sections above for the homepage/chrome.
+  Three prototype directions were built and screenshot-screened
+  (`web/prototypes/`, `/tmp/audit-live/dir-*`); rationale in
+  docs/web-design-research.md. Selected: The Lattice (test-report grammar:
+  § numbering, FIG./PLATE captions, mono annotations, tabular figures,
+  one teal accent, squared buttons, single header + status strip).
+- Removed: pixel display face + font asset, duplicate top navigation bar,
+  competitor comparison tabs, painterly washes/circles, hero bleed framing,
+  repeated feature-card grid on the homepage. Stageshow demos relabeled as
+  a DEMO annex (§4); real captures (FIG. 01, PLATE I/II) are the evidence.
+- Visual QA: 3 refinement passes × (1440 + 390) over home/features/
+  performance/security/architecture/download/roadmap, every slice inspected.
+  Fixes: interior page heads unified (numbered kickers), ruled § headings,
+  demo stage height containment, download head aligned with PageHead.
+- Automated QA (`web/qa.mjs`, Playwright): 14 routes × light/dark — one h1,
+  `<main>`, img alt, no overflow, no console errors (a malformed footer SVG
+  path was found and fixed); computed contrast ≥4.5 on body/muted/lede/
+  kicker/status-bar/button pairs after token fixes (muted #5b6660→#4c5751,
+  statusbar gets an explicit themed background); mega menu Enter/Escape +
+  focus return PASS; theme persistence PASS; mobile menu PASS.
+- Lighthouse and axe-core: NOT RUN — neither is installed in this
+  environment and the npm registry times out (`npm view lighthouse` →
+  ETIMEDOUT). Scores are not claimed; run them where the registry is
+  reachable. Screen-reader (NVDA/VoiceOver) pass still outstanding.
+- Bundle: entry JS 357 KB raw / 104 KB gzip; entry CSS 115 KB raw;
+  homepage prerender 51 KB. Fonts: system stacks only (mono for annotation).
+
 ## Build
 - `cd web && npm run build` → tsc strict clean; Vite multi-page build (14 entries) + prerender
   injection (10–35 KB static HTML per page; homepage 34.5 KB body). Largest JS chunk 350 KB

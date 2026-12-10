@@ -4,12 +4,13 @@ import { ProcessStage } from '../stages/ProcessStage'
 import { SuitesStage } from '../stages/SuitesStage'
 import { BENCH_URL, LIMITS, PARTS, REPO_URL, ROADMAP, STATUS_URL, SUITES, RELEASES, VERSION, fmt } from './content'
 
-function PageHead({ title, lede }: { title: string; lede: string }) {
+function PageHead({ title, lede, no }: { title: string; lede: string; no?: string }) {
   return (
-    <section className="section" style={{ paddingBottom: '1rem' }}>
+    <section className="page-head">
       <div className="wrap">
-        <h1 style={{ fontSize: 'var(--h2-size)', maxWidth: '24ch' }}>{title}</h1>
-        <p className="lede" style={{ marginTop: '1.25rem' }}>{lede}</p>
+        {no && <p className="kicker mono">§{no} — Aeris {title}</p>}
+        <h1>{title}</h1>
+        <p className="lede">{lede}</p>
       </div>
     </section>
   )
@@ -18,7 +19,7 @@ function PageHead({ title, lede }: { title: string; lede: string }) {
 export function Features() {
   return (
     <PageShell current="features">
-      <PageHead title="Features that exist today" lede="Everything below is implemented in the current build and covered by tests. Anything not listed here is either missing or explicitly reported as unsupported by the engine — nothing pretends to work." />
+      <PageHead no="1" title="Features that exist today" lede="Everything below is implemented in the current build and covered by tests. Anything not listed here is either missing or explicitly reported as unsupported by the engine — nothing pretends to work." />
       <section className="section" style={{ paddingTop: '1rem' }}>
         <div className="wrap">
           <div className="grid-3">
@@ -56,7 +57,7 @@ export function Features() {
 export function Performance() {
   return (
     <PageShell current="performance">
-      <PageHead title="Performance and memory" lede="Aeris is built around a resource governor: memory is budgeted per tab and per process, reclaimable caches are trimmed first, and background tabs hibernate under pressure — with your active work always protected." />
+      <PageHead no="2" title="Performance and memory" lede="Aeris is built around a resource governor: memory is budgeted per tab and per process, reclaimable caches are trimmed first, and background tabs hibernate under pressure — with your active work always protected." />
       <section className="section" style={{ paddingTop: '1rem' }}>
         <div className="wrap prose">
           <h2>The model</h2>
@@ -90,7 +91,7 @@ python3 tools/bench.py`}</code></pre>
 export function Security() {
   return (
     <PageShell current="security">
-      <PageHead title="Security model, stated plainly" lede="Aeris treats every renderer as compromised. This page describes what is enforced today, what is not, and why the browser stays offline until each platform proves its sandbox." />
+      <PageHead no="3" title="Security model, stated plainly" lede="Aeris treats every renderer as compromised. This page describes what is enforced today, what is not, and why the browser stays offline until each platform proves its sandbox." />
       <section className="section" style={{ paddingTop: '1rem' }}>
         <div className="wrap prose">
           <h2>What is enforced (Linux x86_64)</h2>
@@ -123,7 +124,7 @@ export function Security() {
 export function Architecture() {
   return (
     <PageShell current="architecture">
-      <PageHead title="Independent Rust architecture" lede="Aeris separates the trusted browser process from untrusted renderers, in the spirit of Chromium&rsquo;s process model — but every layer, including the JavaScript engine, is original Rust code." />
+      <PageHead no="4" title="Independent Rust architecture" lede="Aeris separates the trusted browser process from untrusted renderers, in the spirit of Chromium&rsquo;s process model — but every layer, including the JavaScript engine, is original Rust code." />
       <section className="section" style={{ paddingTop: '1rem' }}>
         <div className="wrap">
           <div className="grid-2">
@@ -160,7 +161,7 @@ export function Architecture() {
 export function Changelog() {
   return (
     <PageShell current="changelog">
-      <PageHead title="Changelog" lede="Release history with downloads and known issues. Versions are never invented — every entry below corresponds to a real published artifact." />
+      <PageHead no="5" title="Changelog" lede="Release history with downloads and known issues. Versions are never invented — every entry below corresponds to a real published artifact." />
       <section className="section" style={{ paddingTop: '1rem' }}>
         <div className="wrap prose">
           {RELEASES.map((r) => (
@@ -213,7 +214,7 @@ export function Docs() {
   ]
   return (
     <PageShell current="docs">
-      <PageHead title="Documentation" lede="Build, run and understand Aeris. The canonical documents live in the repository; this page indexes them." />
+      <PageHead no="6" title="Documentation" lede="Build, run and understand Aeris. The canonical documents live in the repository; this page indexes them." />
       <section className="section" style={{ paddingTop: '1rem' }}>
         <div className="wrap doc-layout">
           <nav className="doc-nav" aria-label="Documentation">
@@ -247,7 +248,7 @@ cargo run --release -p aeris-desktop -- tests/fixtures/m2-render.html`}</code></
 export function Roadmap() {
   return (
     <PageShell current="roadmap">
-      <PageHead title="Roadmap" lede="What exists, what is being built, and what is only proposed. This page is updated with the code — an item moves here only when tests prove it." />
+      <PageHead no="7" title="Roadmap" lede="What exists, what is being built, and what is only proposed. This page is updated with the code — an item moves here only when tests prove it." />
       <section className="section" style={{ paddingTop: '1rem' }}>
         <div className="wrap">
           <div className="grid-2">
@@ -274,7 +275,7 @@ export function Roadmap() {
 export function Community() {
   return (
     <PageShell current="community">
-      <PageHead title="Community" lede="Aeris is built in the open. The most useful contributions today are conformance fixes, platform verification, and honest bug reports with local reproductions." />
+      <PageHead no="8" title="Community" lede="Aeris is built in the open. The most useful contributions today are conformance fixes, platform verification, and honest bug reports with local reproductions." />
       <section className="section" style={{ paddingTop: '1rem' }}>
         <div className="wrap prose">
           <h2>Contribute</h2>
@@ -292,7 +293,7 @@ export function Community() {
 export function About() {
   return (
     <PageShell current="about">
-      <PageHead title="About Aeris" lede="Aeris is an independent browser engine and product, written from scratch in Rust by an open, test-driven process." />
+      <PageHead no="WS—01" title="About Aeris" lede="Aeris is an independent browser engine and product, written from scratch in Rust by an open, test-driven process." />
       <section className="section" style={{ paddingTop: '1rem' }}>
         <div className="wrap prose">
           <h2>Why</h2>
@@ -310,7 +311,7 @@ export function About() {
 export function Privacy() {
   return (
     <PageShell current="privacy">
-      <PageHead title="Privacy" lede="What Aeris (the browser) and this website collect — which is, by design, as little as possible." />
+      <PageHead no="WS—02" title="Privacy" lede="What Aeris (the browser) and this website collect — which is, by design, as little as possible." />
       <section className="section" style={{ paddingTop: '1rem' }}>
         <div className="wrap prose">
           <h2>The browser</h2>
@@ -331,7 +332,7 @@ export function Privacy() {
 export function License() {
   return (
     <PageShell current="license">
-      <PageHead title="License" lede="The project license has not been chosen yet. This page states the current position precisely so nobody has to guess." />
+      <PageHead no="WS—03" title="License" lede="The project license has not been chosen yet. This page states the current position precisely so nobody has to guess." />
       <section className="section" style={{ paddingTop: '1rem' }}>
         <div className="wrap prose">
           <h2>Project code</h2>
@@ -348,7 +349,7 @@ export function License() {
 export function NotFound() {
   return (
     <PageShell current="404">
-      <PageHead title="Page not found" lede="That page doesn’t exist — or it moved. Everything routes from here." />
+      <PageHead no="ERR—404" title="Page not found" lede="That page doesn’t exist — or it moved. Everything routes from here." />
       <section className="section" style={{ paddingTop: '1rem' }}>
         <div className="wrap">
           <div className="hero__actions">

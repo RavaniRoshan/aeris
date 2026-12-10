@@ -1,5 +1,40 @@
 # Web design research (Phase A)
 
+## Anti-slop rebuild — three-direction screening (2026-12-10, later same day)
+
+The Air-referenced build (below) was judged derivative: pixel-font headlines,
+duplicated twin navigation, repeating bordered cards, a competitor comparison
+tab block, and Stageshow demos presented as screenshots. Three original
+directions were prototyped locally (`web/prototypes/`), screenshotted at
+1440/390, and screened visually:
+
+- **A — The Lattice** (engineering ledger): hairline rules, mono annotations,
+  tabular figures, FIG./§ numbering, one teal accent, screenshots as captioned
+  plates. Selected. It is the only direction whose visual language *is* the
+  product's claim (measured, pinned, reproducible) rather than a category mood.
+- **B — The Field** (dark, screenshot-led): strong hero, but the education/mobile
+  headlines clip at 390px and its grammar (centered hero, glowing shot, stat
+  band) is the Linear/SaaS default — originality fails the brief.
+- **C — The Specimen** (Swiss serif editorial): most distinctive typographically,
+  but serif display fights the engineering subject and its table grammar
+  duplicates A's without the measurement voice.
+
+What shipped (A): single header bar + honest status strip (preview, platform,
+loopback-only, "Windows/macOS not shipped" — on every page); real captures as
+FIG. 01 + PLATE I/II with mono captions; §0–§7 numbered sections; subsystem
+inventory as a ruled lattice; conformance as a dark ledger with meters and
+pinned revisions; Stageshow governor/process demoted to a labeled "§4 Behavior,
+demonstrated (DEMO)" annex — the captures are the evidence, demos supplement;
+comparison block deleted; pixel font and its 5 KB asset removed; squared
+buttons; footer icon path fixed (was console-invalid); muted text darkened
+(#5b6660 → #4c5751) and statusbar given an explicit themed background after
+measured contrast failures. Three screenshot refinement passes at 1440/390;
+QA script: structure/overflow/console on all 14 routes × both schemes,
+computed contrast pairs, mega-menu keyboard flow, theme persistence, mobile
+menu — all passing 2026-12-10. Lighthouse/axe-core could not run in this
+environment (no install; npm registry unreachable) — recorded as not-run in
+docs/web-quality-report.md, not claimed.
+
 Captured 2026-12-10 with Playwright/Chromium screenshots (`/tmp/site-audit/` during the session).
 
 ## Primary reference: https://www.jetbrains.com/air/
