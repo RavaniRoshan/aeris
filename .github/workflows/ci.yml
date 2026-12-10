@@ -38,7 +38,7 @@ jobs:
       - run: cargo test --offline --workspace
       - run: bash tools/check-deps.sh
       - name: Package and exercise installed binaries on a disposable local X display
-        run: xvfb-run -a sh -ec 'xhost "+si:localuser:$(id -un)"; bash tools/test-package.sh'
+        run: xvfb-run -a sh -ec 'xauth generate :$DISPLAY_NUM . trusted || true; xhost "+si:localuser:$(id -un)" || true; bash tools/test-package.sh'
 
   windows:
     runs-on: windows-2022
@@ -55,7 +55,7 @@ jobs:
     # Native macOS verification gate. The desktop smoke step is expected to fail
     # until a macOS windowing/sandbox adapter exists (fail-closed by design);
     # everything before it must pass. This job is informational-red until then.
-    runs-on: macos-14
+    runs-on: macos-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4

@@ -3,14 +3,19 @@ use crate::{run_script, Limits, Outcome};
 /// Run and return console output lines joined by '\n', or the error. Every script is also run
 /// in GC stress mode (collection every 7 instructions) and must produce identical results.
 fn run(src: &str) -> String {
-    let normal = run_once(src, Limits::default());
-    let stress = run_once(
+    // Windows text mode: console output lines may end with \r\n; normalize so
+    // expected strings (written with \n) compare equal on every platform.
+    fn norm(s: String) -> String {
+        s.replace("\r\n", "\n")
+    }
+    let normal = norm(run_once(src, Limits::default()));
+    let stress = norm(run_once(
         src,
         Limits {
             gc_interval: Some(7),
             ..Limits::default()
         },
-    );
+    ));
     assert_eq!(
         normal, stress,
         "GC stress mode changed the result of: {src}"
