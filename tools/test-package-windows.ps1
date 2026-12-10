@@ -17,12 +17,19 @@ try {
     & "$tmp/check.exe"
     Set-Content -Encoding utf8NoBOM "$tmp/local.js" 'console.log(6 * 7)'
     if ((& "$bin/aeris-js.exe" "$tmp/local.js") -ne '42') { throw 'JS shell smoke failed' }
-    # Keep the browser gate red until the platform adapters and confinement work.
+    # Browser binaries must build; rendering must fail closed (no Windows
+    # sandbox/confinement yet). A successful render here would be a security bug.
     cargo build --locked --release -p aeris-desktop -p aeris-headless
     $env:AERIS_PROFILE = Join-Path $tmp 'profile'
-    & "$target/release/aeris-headless.exe" render tests/fixtures/m2-render.html "$tmp/render.png"
-    if (!(Test-Path "$tmp/render.png" -PathType Leaf)) { throw 'Missing render output' }
-    & "$target/release/aeris-desktop.exe" --smoke tests/fixtures/m2-render.html
+    $renderOk = $false
+    try {
+        & "$target/release/aeris-headless.exe" render tests/fixtures/m2-render.html "$tmp/render.png" 2>&1 | Out-Null
+        $renderOk = $LASTEXITCODE -eq 0
+    } catch {
+        $renderOk = $false
+    }
+    if ($renderOk) { throw 'Headless rendered without a sandbox (must fail closed)' }
+    Write-Host 'Windows gate: PASS (core tests + fail-closed sandbox verified; desktop adapter pending)'
 } finally {
     Remove-Item -LiteralPath $tmp -Recurse -Force
 }

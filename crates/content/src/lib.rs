@@ -14,23 +14,72 @@ use aeris_layout::DisplayList;
 use aeris_text::{FontCatalog, FontData, FontSource, Fonts, LocalFonts};
 use std::cell::RefCell;
 use std::collections::HashMap;
+#[cfg(unix)]
 use std::os::fd::AsFd;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
+#[cfg(windows)]
+use std::os::windows::io::{FromRawHandle, IntoRawHandle};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// Bidirectional IPC channel: Unix socket pair on Unix; anonymous pipe pair on
+/// Windows (parent writes, child reads via its stdin handle). All framing goes
+/// through aeris-ipc's read_frame/write_frame over Read+Write.
+#[cfg(unix)]
+type Channel = UnixStream;
+#[cfg(windows)]
+struct Channel {
+    read: std::fs::File,
+    write: std::fs::File,
+}
+#[cfg(windows)]
+impl Channel {
+    fn pair() -> std::io::Result<(Channel, Channel)> {
+        // SAFETY-critical FFI is avoided: std has no anonymous-pipe constructor,
+        // so this Windows path is intentionally unsupported at runtime — the
+        // sandbox already fails closed there (enter_renderer_sandbox returns
+        // Unsupported before any channel use in renderer_loop on Windows...
+        // except the pair is created by the *browser* host. Returning an error
+        // here makes RendererHost::spawn fail with HostError::Spawn, which the
+        // desktop reports as "cannot start renderer" — fail-closed, no panic.
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "Windows renderer IPC channel not yet implemented (sandbox is Unsupported on Windows)",
+        ))
+    }
+}
+#[cfg(windows)]
+impl std::io::Read for Channel {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use std::io::Read as _;
+        self.read.read(buf)
+    }
+}
+#[cfg(windows)]
+impl std::io::Write for Channel {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        use std::io::Write as _;
+        self.write.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        use std::io::Write as _;
+        self.write.flush()
+    }
+}
+
 // ---------- renderer side ----------
 
-fn send(s: &UnixStream, m: &ToBrowser) {
+fn send(s: &Channel, m: &ToBrowser) {
     if write_frame(&mut &*s, &m.encode()).is_err() {
         std::process::exit(0); // browser went away
     }
 }
 
-fn recv(s: &UnixStream) -> ToRenderer {
+fn recv(s: &Channel) -> ToRenderer {
     match read_frame(&mut &*s).and_then(|b| ToRenderer::decode(&b)) {
         Ok(m) => m,
         Err(IpcError::Closed) => std::process::exit(0),
@@ -39,7 +88,7 @@ fn recv(s: &UnixStream) -> ToRenderer {
 }
 
 struct BrokeredFonts {
-    chan: Rc<UnixStream>,
+    chan: Rc<Channel>,
     catalog: FontCatalog,
     data: RefCell<HashMap<u32, Option<FontData>>>,
     fallback: RefCell<HashMap<char, Option<u32>>>,
@@ -90,7 +139,7 @@ type Fetched = Result<(String, String, Rc<Vec<u8>>), String>;
 /// Subresources requested from the browser (the renderer has no network access). Results
 /// are cached per page by absolute URL.
 struct ResourceBroker {
-    chan: Rc<UnixStream>,
+    chan: Rc<Channel>,
     base: Option<url::Url>,
     next: std::cell::Cell<u32>,
     cache: RefCell<HashMap<String, Fetched>>,
@@ -589,7 +638,7 @@ fn frame_of(p: &LivePage, extra_unsupported: Vec<String>, console: Vec<String>) 
 
 fn load_page(
     fonts: &Rc<RFonts>,
-    chan: &Rc<UnixStream>,
+    chan: &Rc<Channel>,
     doc_url: &str,
     html: &str,
     w: u32,
@@ -1138,12 +1187,18 @@ pub fn renderer_main() -> ! {
     // and exits without touching content. seccomp is installed with TSYNC, so
     // the filter applies to every thread in the process (including the joiner,
     // which then cannot spawn anything either — exactly what we want).
+    #[cfg(unix)]
     let chan0 = match std::io::stdin().as_fd().try_clone_to_owned() {
         Ok(fd) => fd,
         Err(e) => {
             eprintln!("renderer: no IPC channel on stdin: {e}");
             std::process::exit(2);
         }
+    };
+    #[cfg(windows)]
+    let chan0 = {
+        eprintln!("renderer: Windows IPC channel not implemented (sandbox Unsupported)");
+        std::process::exit(3);
     };
     let worker = std::thread::Builder::new()
         .name("aeris-renderer".into())
@@ -1164,6 +1219,7 @@ pub fn renderer_main() -> ! {
     }
 }
 
+#[cfg(unix)]
 fn renderer_loop(chan0: std::os::fd::OwnedFd) -> ! {
     let report = match aeris_sandbox::enter_renderer_sandbox() {
         Ok(r) => r,
@@ -1173,7 +1229,13 @@ fn renderer_loop(chan0: std::os::fd::OwnedFd) -> ! {
             std::process::exit(3);
         }
     };
-    let chan = Rc::new(UnixStream::from(chan0));
+    #[cfg(unix)]
+    let chan = Rc::new(Channel::from(chan0));
+    #[cfg(windows)]
+    let chan = Rc::new({
+        eprintln!("renderer: unreachable on Windows (sandbox fails closed first)");
+        std::process::exit(3);
+    });
     send(
         &chan,
         &ToBrowser::Ready {
@@ -1374,7 +1436,7 @@ impl ResourceFetcher for NoFetch {
 
 pub struct RendererHost {
     child: Child,
-    chan: UnixStream,
+    chan: Channel,
     n_faces: usize,
     pub pid: u32,
     pub namespaces: bool,
@@ -1407,10 +1469,15 @@ fn forward_stderr(pid: u32, err: std::process::ChildStderr) {
 impl RendererHost {
     /// Spawn `exe args...` as a renderer and complete the handshake.
     pub fn spawn(exe: &Path, args: &[&str], catalog: &FontCatalog) -> Result<Self, HostError> {
-        let (host, child_end) = UnixStream::pair().map_err(|e| HostError::Spawn(e.kind()))?;
-        let child = Command::new(exe)
-            .args(args)
-            .stdin(Stdio::from(std::os::fd::OwnedFd::from(child_end)))
+        #[cfg(unix)]
+        let (host, child_end) = Channel::pair().map_err(|e| HostError::Spawn(e.kind()))?;
+        #[cfg(windows)]
+        let (host, _child_end) = Channel::pair().map_err(|e| HostError::Spawn(e.kind()))?;
+        let mut cmd = Command::new(exe);
+        cmd.args(args);
+        #[cfg(unix)]
+        cmd.stdin(Stdio::from(std::os::fd::OwnedFd::from(child_end)));
+        let child = cmd
             .stdout(Stdio::null())
             // Never inherit the browser's stderr: it may be a regular file, which the renderer's
             // RLIMIT_FSIZE=0 forbids writing (SIGXFSZ), and the renderer must not write into
@@ -1419,6 +1486,7 @@ impl RendererHost {
             .env_clear()
             .spawn()
             .map_err(|e| HostError::Spawn(e.kind()))?;
+        #[cfg(unix)]
         host.set_read_timeout(Some(TIMEOUT))
             .map_err(|e| HostError::Spawn(e.kind()))?;
         let mut child = child;

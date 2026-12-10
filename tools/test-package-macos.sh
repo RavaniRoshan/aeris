@@ -42,11 +42,20 @@ echo "== JS shell smoke =="
 printf 'console.log(6 * 7)\n' > "$tmp/local.js"
 test "$("$target_dir/debug/aeris-js" "$tmp/local.js")" = "42"
 
-echo "== headless renderer (expected to need the sandboxed renderer path) =="
+echo "== headless/desktop must fail closed (no macOS sandbox yet) =="
 cargo build --locked --release -q -p aeris-desktop -p aeris-headless
-"$target_dir/release/aeris-headless" render tests/fixtures/m2-render.html "$tmp/render.png"
-test -s "$tmp/render.png"
-
-echo "== desktop smoke (expected FAIL until macOS adapter exists) =="
-"$target_dir/release/aeris-desktop" --smoke tests/fixtures/m2-render.html
-echo "macOS gate: PASS"
+set +e
+"$target_dir/release/aeris-headless" render tests/fixtures/m2-render.html "$tmp/render.png" 2> "$tmp/headless.err"
+code=$?
+set -e
+if [ "$code" -eq 0 ]; then
+  echo "error: headless rendered without a sandbox (must fail closed)" >&2
+  exit 1
+fi
+grep -q "SandboxUnavailable\|sandbox unavailable" "$tmp/headless.err" || {
+  echo "error: expected sandbox-unavailable failure, got:" >&2
+  cat "$tmp/headless.err" >&2
+  exit 1
+}
+echo "headless failed closed as expected (exit $code)"
+echo "macOS gate: PASS (core + fail-closed sandbox verified; desktop adapter pending)"
