@@ -148,6 +148,25 @@ impl Document {
             attrs: vec![],
         })
     }
+
+    /// `document.createElementNS(namespace, name)` (DOM): the qualified name is
+    /// stored verbatim; SVG/MathML/HTML namespaces map to the typed variants,
+    /// anything else is `Other`. An empty namespace means null (HTML namespace
+    /// for elements in HTML documents per spec adjusted-name rules; we store
+    /// Html, matching the HTML-documents createElementNS behavior).
+    pub fn create_element_ns(&mut self, namespace: Option<&str>, name: &str) -> NodeId {
+        let ns = match namespace {
+            None | Some("") | Some("http://www.w3.org/1999/xhtml") => Ns::Html,
+            Some("http://www.w3.org/2000/svg") => Ns::Svg,
+            Some("http://www.w3.org/1998/Math/MathML") => Ns::MathMl,
+            Some(_) => Ns::Other,
+        };
+        self.new_node(NodeData::Element {
+            ns,
+            name: name.into(),
+            attrs: vec![],
+        })
+    }
     pub fn node(&self, id: NodeId) -> Option<&Node> {
         let slot = self.slots.get(id.index as usize)?;
         if slot.generation != id.generation {
@@ -305,6 +324,14 @@ impl Document {
                 attrs.iter().find(|(a, _)| a == k).map(|(_, v)| v.as_str())
             }
             _ => None,
+        }
+    }
+
+    /// All attributes of an element as (name, value) pairs, in document order.
+    pub fn attrs(&self, id: NodeId) -> Vec<(String, String)> {
+        match &self.node(id).map(|n| &n.data) {
+            Some(NodeData::Element { attrs, .. }) => attrs.clone(),
+            _ => vec![],
         }
     }
 

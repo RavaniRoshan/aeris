@@ -8,10 +8,16 @@ cd "$(dirname "$0")/.."
 version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
 arch=$(uname -m)
 name="aeris-${version}-linux-${arch}"
-out=dist/$name
-rm -rf "dist/$name" "dist/$name.tar.gz"
+[[ $(uname -s) == Linux && $arch == x86_64 && $(dpkg --print-architecture) == amd64 ]] || {
+  echo "Linux amd64 packaging host required" >&2
+  exit 1
+}
+mkdir -p dist
+stage=$(mktemp -d "$PWD/dist/.package.XXXXXXXX")
+trap 'rm -rf "$stage"' EXIT
+out="$stage/$name"
 mkdir -p "$out/bin" "$out/share/applications" "$out/share/icons/hicolor/scalable/apps" "$out/share/doc/aeris"
-cargo build --offline --release -q -p aeris-desktop -p aeris-headless -p aeris-js-shell
+cargo build --locked --offline --release -q -p aeris-desktop -p aeris-headless -p aeris-js-shell
 for b in aeris-desktop aeris-headless aeris-js; do
   install -m 0755 "target/release/$b" "$out/bin/$b"
 done
@@ -34,7 +40,7 @@ Uninstall (keeps your profile):   ~/.local/share/aeris/uninstall.sh   (add --pur
                                   delete ~/.local/share/aeris/profile after confirmation)
 Run:  aeris-desktop [file.html | http://127.0.0.1:PORT/]
 Requires: an X11 display (Wayland via XWayland), fonts installed via fontconfig paths, a
-kernel with unprivileged user namespaces and seccomp (the renderer refuses to run unsandboxed).
+kernel with seccomp. User/network namespaces provide additional isolation when available.
 
 License: the project license has not been chosen yet (owner decision); see
 share/doc/aeris/THIRD-PARTY-NOTICES.txt for the licenses of bundled third-party crates.
@@ -73,8 +79,22 @@ rmdir "$prefix/share/aeris" 2>/dev/null || true
 echo "Aeris removed from $prefix"
 SH
 chmod 0755 "$out/install.sh" "$out/uninstall.sh"
-# Reproducibility: fixed mtimes and ownership in the archive.
-tar --sort=name --mtime='2026-01-01 00:00Z' --owner=0 --group=0 --numeric-owner -C dist -czf "dist/$name.tar.gz" "$name"
-(cd dist && sha256sum "$name.tar.gz" > SHA256SUMS)
-echo "dist/$name.tar.gz"
+# Derive shared-library minimum versions from the shipped ELF binaries.
+mkdir -p "$stage/debian" "$stage/root/DEBIAN" "$stage/root/usr"
+cp -a "$out/bin" "$out/share" "$stage/root/usr/"
+{ echo "Source: aeris"; echo; cat packaging/linux/control; } > "$stage/debian/control"
+deps=$(cd "$stage" && dpkg-shlibdeps -O "$out"/bin/*)
+[[ $deps == shlibs:Depends=?* ]]
+sed -e "s/@VERSION@/$version/g" -e "s/@DEPENDS@/${deps#shlibs:Depends=}/g" \
+  packaging/linux/control > "$stage/root/DEBIAN/control"
+deb="aeris_${version}_amd64.deb"
+export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+dpkg-deb --root-owner-group -Zxz --build "$stage/root" "$stage/$deb"
+tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner \
+  -C "$stage" -czf "$stage/$name.tar.gz" "$name"
+(cd "$stage" && sha256sum "$name.tar.gz" "$deb" > SHA256SUMS)
+cp "$out/share/doc/aeris/sbom.cdx.json" "$stage/sbom.cdx.json"
+for asset in "$deb" "$name.tar.gz" sbom.cdx.json SHA256SUMS; do
+  mv "$stage/$asset" "dist/$asset"
+done
 cat dist/SHA256SUMS

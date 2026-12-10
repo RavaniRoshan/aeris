@@ -1,0 +1,71 @@
+wpt reftests css/CSS2 (9234 candidate files, 6257 reftests): PASS 4677, FAIL 1574, ERROR 6, CRASH 0
+  css/CSS2                                 PASS 3, FAIL 10, ERROR 0, CRASH 0
+  css/CSS2/abspos                          PASS 14, FAIL 15, ERROR 0, CRASH 0
+  css/CSS2/backgrounds                     PASS 276, FAIL 63, ERROR 0, CRASH 0
+  css/CSS2/bidi-text                       PASS 19, FAIL 86, ERROR 0, CRASH 0
+  css/CSS2/borders                         PASS 430, FAIL 76, ERROR 0, CRASH 0
+  css/CSS2/box                             PASS 9, FAIL 8, ERROR 0, CRASH 0
+  css/CSS2/box-display                     PASS 73, FAIL 47, ERROR 0, CRASH 0
+  css/CSS2/cascade                         PASS 25, FAIL 7, ERROR 0, CRASH 0
+  css/CSS2/cascade-import                  PASS 6, FAIL 2, ERROR 0, CRASH 0
+  css/CSS2/colors                          PASS 17, FAIL 2, ERROR 0, CRASH 0
+  css/CSS2/css1                            PASS 69, FAIL 95, ERROR 0, CRASH 0
+  css/CSS2/css21-errata                    PASS 1, FAIL 8, ERROR 0, CRASH 0
+  css/CSS2/csswg-issues                    PASS 1, FAIL 2, ERROR 0, CRASH 0
+  css/CSS2/floats                          PASS 82, FAIL 50, ERROR 0, CRASH 0
+  css/CSS2/floats-clear                    PASS 147, FAIL 67, ERROR 0, CRASH 0
+  css/CSS2/fonts                           PASS 136, FAIL 24, ERROR 0, CRASH 0
+  css/CSS2/generated-content               PASS 190, FAIL 35, ERROR 1, CRASH 0
+  css/CSS2/i18n                            PASS 0, FAIL 0, ERROR 3, CRASH 0
+  css/CSS2/linebox                         PASS 70, FAIL 121, ERROR 0, CRASH 0
+  css/CSS2/lists                           PASS 109, FAIL 47, ERROR 0, CRASH 0
+  css/CSS2/margin-padding-clear            PASS 646, FAIL 37, ERROR 0, CRASH 0
+  css/CSS2/media                           PASS 17, FAIL 0, ERROR 0, CRASH 0
+  css/CSS2/normal-flow                     PASS 604, FAIL 149, ERROR 0, CRASH 0
+  css/CSS2/pagination                      PASS 40, FAIL 3, ERROR 0, CRASH 0
+  css/CSS2/positioning                     PASS 433, FAIL 87, ERROR 0, CRASH 0
+  css/CSS2/sec5                            PASS 22, FAIL 1, ERROR 0, CRASH 0
+  css/CSS2/selectors                       PASS 441, FAIL 38, ERROR 0, CRASH 0
+  css/CSS2/stacking-context                PASS 2, FAIL 5, ERROR 0, CRASH 0
+  css/CSS2/syntax                          PASS 231, FAIL 43, ERROR 1, CRASH 0
+  css/CSS2/tables                          PASS 175, FAIL 197, ERROR 1, CRASH 0
+  css/CSS2/text                            PASS 266, FAIL 138, ERROR 0, CRASH 0
+  css/CSS2/ui                              PASS 44, FAIL 8, ERROR 0, CRASH 0
+  css/CSS2/values                          PASS 12, FAIL 13, ERROR 0, CRASH 0
+  css/CSS2/visudet                         PASS 19, FAIL 19, ERROR 0, CRASH 0
+  css/CSS2/visufx                          PASS 4, FAIL 49, ERROR 0, CRASH 0
+  css/CSS2/visuren                         PASS 21, FAIL 13, ERROR 0, CRASH 0
+  css/CSS2/zindex                          PASS 23, FAIL 8, ERROR 0, CRASH 0
+  css/CSS2/zorder                          PASS 0, FAIL 1, ERROR 0, CRASH 0
+top unsupported constructs in failing tests:
+     577 @font-face
+      48 replaced element <svg>
+      44 property clip
+      24 ::first-line (styles not applied)
+      15 list-style-image
+      15 replaced element <iframe> content
+      11 background-image (image not available)
+       9 replaced element <img> (image not available)
+       7 replaced element <object> content
+       4 @page
+       4 property column-width
+       4 property page-break-inside
+       3 property page-break-before
+       2 absolute positioning nesting deeper than 64
+       2 property backface-visibility
+       2 property column-fill
+       2 property font-feature-settings
+       2 property font-kerning
+       1 :fİrst-child
+       1 :fırst-child
+       1 :linK
+       1 :unknownpseudo
+       1 @badat-rule
+       1 @import loading
+       1 @media
+       1 multiple backgrounds
+       1 property hyphens
+       1 property image-rendering
+       1 property resize
+       1 property text-align-last
+vs expectations: 0 regressions, 0 improvements

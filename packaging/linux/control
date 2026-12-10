@@ -1,0 +1,10 @@
+Package: aeris
+Version: @VERSION@
+Architecture: amd64
+Section: web
+Priority: optional
+Maintainer: Aeris <aeris@localhost>
+Depends: @DEPENDS@, fonts-dejavu-core
+Description: Experimental offline browser with an independent Rust engine
+ Includes the X11 desktop, headless renderer and JavaScript shell.
+ Development build for local fixtures and loopback testing.

@@ -1,0 +1,15 @@
+dpkg-shlibdeps: warning: diversions involved - output may be incorrect
+ diversion by libc6 from: /lib64/ld-linux-x86-64.so.2
+dpkg-shlibdeps: warning: diversions involved - output may be incorrect
+ diversion by libc6 to: /lib64/ld-linux-x86-64.so.2.usr-is-merged
+dpkg-shlibdeps: warning: binaries to analyze should already be installed in their package's directory
+dpkg-shlibdeps: warning: binaries to analyze should already be installed in their package's directory
+dpkg-shlibdeps: warning: binaries to analyze should already be installed in their package's directory
+dpkg-deb: building package 'aeris' in '/home/shiva/Rustanium/dist/.package.MQEDrm2d/aeris_0.0.1_amd64.deb'.
+164b4a870d79e214fe4d39ecfe64f213152cfa1c7f290f28a39c5f2f379f6476  aeris-0.0.1-linux-x86_64.tar.gz
+cd4ad5fe6219bf4b3a719347a65401fd3236ce042c6c29840d2c62a8004adbfd  aeris_0.0.1_amd64.deb
+aeris-0.0.1-linux-x86_64.tar.gz: OK
+aeris_0.0.1_amd64.deb: OK
+Installed Aeris into /tmp/tmp.u0e51qIzqw/Aeris portable Δ (run: aeris-desktop)
+Installed Aeris into /tmp/tmp.u0e51qIzqw/Aeris portable Δ (run: aeris-desktop)
+error: renderer: Spawn(PermissionDenied)

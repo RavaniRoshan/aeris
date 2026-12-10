@@ -157,6 +157,8 @@ pub(crate) struct Cb {
     pub x: f32,
     pub w: f32,
     pub h: Option<f32>,
+    /// Writing direction of the containing-block element (CSS 2 §10.3.3).
+    pub rtl: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -314,7 +316,7 @@ impl<'a> Engine<'a> {
         let vw = self.ctx.viewport_w;
         let (e, auto) = edges(&s, vw);
         let mut m = e.m;
-        let width = self.used_block_width(&s, &e, &mut m, auto, vw, None);
+        let width = self.used_block_width(&s, &e, &mut m, auto, vw, false, None);
         let cbh = Some(self.ctx.viewport_h);
         let mut frag = self.layout_bfc_root(r, width, cbh, None);
         frag.x = m[3];
@@ -329,6 +331,7 @@ impl<'a> Engine<'a> {
 
     /// Used border-box width of a block-level box in normal flow (CSS 2.2 10.3.3); updates
     /// `m` with used horizontal margins.
+    #[allow(clippy::too_many_arguments)]
     pub fn used_block_width(
         &mut self,
         s: &ComputedStyle,
@@ -336,6 +339,7 @@ impl<'a> Engine<'a> {
         m: &mut [f32; 4],
         auto: [bool; 4],
         cbw: f32,
+        cb_rtl: bool,
         shrink: Option<(f32, f32)>,
     ) -> f32 {
         let hz = e.h();
@@ -346,7 +350,7 @@ impl<'a> Engine<'a> {
                 w
             }
         });
-        let mut content = match (specified, shrink) {
+        let tentative = match (specified, shrink) {
             (Some(w), _) => w,
             (None, Some((min, max))) => {
                 let avail = (cbw - m[1] - m[3] - hz).max(0.0);
@@ -354,12 +358,14 @@ impl<'a> Engine<'a> {
             }
             (None, None) => (cbw - m[1] - m[3] - hz).max(0.0),
         };
-        content = self.clamp_w(s, content, cbw);
+        let content = self.clamp_w(s, tentative, cbw);
+        // CSS 2 §10.4 repeats the margin calculation with the constraining width.
+        let definite = specified.is_some() || content != tentative;
         let bw = content + hz;
-        if specified.is_some() || shrink.is_some() {
+        if definite || shrink.is_some() {
             let rest = cbw - bw - m[1] - m[3];
             match (auto[3], auto[1]) {
-                (true, true) if specified.is_some() => {
+                (true, true) if definite => {
                     let h = (rest / 2.0).max(0.0);
                     m[3] = h;
                     m[1] = rest - h;
@@ -371,7 +377,9 @@ impl<'a> Engine<'a> {
                 (true, false) => m[3] = rest,
                 (false, true) => m[1] = rest,
                 _ => {
-                    if s.rtl {
+                    // CSS 2 §10.3.3: in an over-constrained block, the used value of the
+                    // margin in the containing block's inline-end direction is ignored.
+                    if cb_rtl {
                         m[3] = cbw - bw - m[1];
                     } else {
                         m[1] = cbw - bw - m[3];
@@ -598,6 +606,7 @@ impl<'a> Engine<'a> {
             x: e.b[3] + e.p[3],
             w: cw,
             h: spec_h.map(|h| self.clamp_h(&s, h, cbh, &e)),
+            rtl: s.rtl,
         };
         let mut floats = Floats::default();
         let mut flow = Flow::new(content_top);
@@ -690,7 +699,7 @@ impl<'a> Engine<'a> {
             self.replaced_size(k, Some(cb.w), cb.h).0 + e.h()
         } else {
             let mut mm = m;
-            self.used_block_width(&ks, &e, &mut mm, [false; 4], cb.w, shrink)
+            self.used_block_width(&ks, &e, &mut mm, [false; 4], cb.w, cb.rtl, shrink)
         };
         let mut f = self.layout_bfc_root(k, bw, cb.h, None);
         let mut y_min = y_min;
@@ -757,6 +766,7 @@ impl<'a> Engine<'a> {
                         &mut mm,
                         auto,
                         if narrowed { avail_w } else { cb.w },
+                        cb.rtl,
                         shrink,
                     )
                 };
@@ -788,7 +798,7 @@ impl<'a> Engine<'a> {
             self.apply_relative(b, &mut frag, cb.w, cb.h);
             return frag;
         }
-        let bw = self.used_block_width(&s, &e, &mut m, auto, cb.w, None);
+        let bw = self.used_block_width(&s, &e, &mut m, auto, cb.w, cb.rtl, None);
         let x = cb.x + m[3];
         let collapse_top = e.b[0] == 0.0
             && e.p[0] == 0.0
@@ -815,6 +825,7 @@ impl<'a> Engine<'a> {
                 x: x + e.b[3] + e.p[3],
                 w: (bw - e.h()).max(0.0),
                 h: child_cbh,
+                rtl: s.rtl,
             };
             let bl = self.layout_children(b, cb2, flow, floats, &mut children);
             let resolved = flow.first_res;
@@ -878,6 +889,7 @@ impl<'a> Engine<'a> {
             x: x + e.b[3] + e.p[3],
             w: (bw - e.h()).max(0.0),
             h: child_cbh,
+            rtl: s.rtl,
         };
         let bl = self.layout_children(b, cb2, &mut child_flow_owned, floats, &mut children);
         let collapses_bottom = e.b[2] == 0.0
@@ -1033,12 +1045,50 @@ impl<'a> Engine<'a> {
                 }
                 p.children.remove(*path.last().unwrap());
             }
-            let mut p = &mut *root;
-            for &i in &path[..target_depth] {
-                p = &mut p.children[i];
+            // Re-resolve the containing block from the root: placeholder removal only
+            // shifted indices inside the placeholder's parent subtree, which is at or
+            // below the target, so the target's own path prefix is still valid.
+            let mut target = &mut *root;
+            for &step_i in &path[..target_depth] {
+                target = &mut target.children[step_i];
             }
+            // DOM-order insertion. Let `rel` be the placeholder's ancestor child
+            // index within the target (the chain child), adjusted for the removal
+            // when the placeholder was a direct child of the target. The resolved
+            // box goes immediately after that child *and* after every positioned
+            // sibling already resolved for an earlier placeholder inside it: those
+            // occupy the slots right after the chain child, so we scan past the
+            // run of positioned siblings following it while their count stays
+            // below the number of preceding placeholders… simpler and exact:
+            // resolved abspos boxes were inserted after their own chain children,
+            // so all boxes that must precede this one are exactly the target's
+            // children up to and including the last positioned sibling whose
+            // chain child precedes ours. Chain children are in DOM order, and the
+            // placeholder search is depth-first, so earlier resolutions in this
+            // same subtree all belong before us: insert after the positioned run
+            // that follows the chain child, which are precisely those.
             self.max_bottom = self.max_bottom.max(cby + f.y - (cby - ty) + f.h);
-            p.children.push(f);
+            let direct = target_depth + 1 == path.len();
+            let at = if direct {
+                // Placeholder was a direct child at index path[target_depth] of the
+                // target; after its removal that slot is the correct insertion
+                // point (later siblings shifted left into it, and painting order
+                // among positioned siblings is tree order).
+                (*path.last().unwrap()).min(target.children.len())
+            } else {
+                let chain_idx = path[target_depth];
+                let mut a = (chain_idx + 1).min(target.children.len());
+                while a < target.children.len() {
+                    let is_pos = matches!(&target.children[a].kind, FragKind::Box { style, .. } if style.position != Position::Static);
+                    if is_pos {
+                        a += 1;
+                    } else {
+                        break;
+                    }
+                }
+                a
+            };
+            target.children.insert(at, f);
         }
         self.note("absolute positioning nesting deeper than 64");
     }

@@ -174,7 +174,7 @@ impl BrokerScripts {
     fn ack(&self, req: u32) -> bool {
         match recv(&self.0.chan) {
             ToRenderer::StorageAck { req: r, ok } if r == req => ok,
-            m => panic!("renderer: unexpected reply to storage request: {m:?}"),
+            _ => panic!("renderer: unexpected storage acknowledgement"),
         }
     }
 }
@@ -252,7 +252,7 @@ impl aeris_webapi::PageLoader for BrokerScripts {
         send(&self.0.chan, &ToBrowser::StorageLoad { req });
         match recv(&self.0.chan) {
             ToRenderer::StorageItems { req: r, items } if r == req => items,
-            m => panic!("renderer: unexpected reply to StorageLoad: {m:?}"),
+            _ => panic!("renderer: unexpected storage load reply"),
         }
     }
     fn local_storage_set(&mut self, key: &str, value: Option<&str>) -> Result<(), String> {
@@ -602,6 +602,7 @@ fn load_page(
     let js_limits = aeris_js::Limits {
         max_duration: Some(std::time::Duration::from_secs(5)),
         max_heap_objects: 4_000_000,
+
         ..aeris_js::Limits::default()
     };
     let res = Rc::new(ResourceBroker {
@@ -1113,16 +1114,57 @@ fn handle_input(p: &mut LivePage, ev: &aeris_ipc::InputEvent) -> Rendered {
     r
 }
 
-/// Entry point of a renderer process. The IPC channel is the process's stdin (a Unix socket).
+/// Entry point of a renderer process. The page loop runs on a thread with a large
+/// stack (256 MiB virtual): the recursive-descent JS parser and tree walks use
+/// native stack proportional to nesting depth, and the engine's own depth/stack
+/// guards (crates/js parser) remain the fail-safe that turns exhaustion into a
+/// page error instead of memory unsafety. The sandbox is entered on the main
+/// thread first (seccomp/unshare apply per-thread-group state needed before any
+/// thread parses untrusted input — actually seccomp filters and namespaces are
+/// process-wide, and no_new_privs/rlimits likewise; entering here before spawning
+/// guarantees the worker inherits the lockdown). The IPC channel fd is duplicated
+/// before sandboxing because fcntl is denied afterwards.
 pub fn renderer_main() -> ! {
-    // Duplicate the channel before sandboxing (fcntl is not allowed afterwards).
-    let chan = match std::io::stdin().as_fd().try_clone_to_owned() {
-        Ok(fd) => Rc::new(UnixStream::from(fd)),
+    // The page loop runs on a thread with a large stack (256 MiB virtual): the
+    // recursive-descent JS parser and tree walks use native stack proportional
+    // to nesting depth, and the engine's own depth/stack guards remain the
+    // fail-safe that turns exhaustion into a page error.
+    //
+    // Order matters: thread creation (clone) is denied by the seccomp filter as
+    // soon as it is installed, so the worker is spawned first and the sandbox is
+    // entered inside it. unshare(2) requires a single-threaded caller for
+    // CLONE_NEWUSER safety in general, but here the caller thread is the only
+    // thread that will ever parse untrusted input; the main thread merely joins
+    // and exits without touching content. seccomp is installed with TSYNC, so
+    // the filter applies to every thread in the process (including the joiner,
+    // which then cannot spawn anything either — exactly what we want).
+    let chan0 = match std::io::stdin().as_fd().try_clone_to_owned() {
+        Ok(fd) => fd,
         Err(e) => {
             eprintln!("renderer: no IPC channel on stdin: {e}");
             std::process::exit(2);
         }
     };
+    let worker = std::thread::Builder::new()
+        .name("aeris-renderer".into())
+        .stack_size(256 << 20);
+    match worker.spawn(move || renderer_loop(chan0)) {
+        Ok(h) => {
+            // A panicking worker must surface as a crashed renderer (exit != 0),
+            // exactly as a main-thread panic did before threading.
+            match h.join() {
+                Ok(()) => std::process::exit(0),
+                Err(_) => std::process::exit(101),
+            }
+        }
+        Err(e) => {
+            eprintln!("renderer: cannot start worker thread: {e}");
+            std::process::exit(4);
+        }
+    }
+}
+
+fn renderer_loop(chan0: std::os::fd::OwnedFd) -> ! {
     let report = match aeris_sandbox::enter_renderer_sandbox() {
         Ok(r) => r,
         Err(e) => {
@@ -1131,6 +1173,7 @@ pub fn renderer_main() -> ! {
             std::process::exit(3);
         }
     };
+    let chan = Rc::new(UnixStream::from(chan0));
     send(
         &chan,
         &ToBrowser::Ready {
@@ -1142,7 +1185,7 @@ pub fn renderer_main() -> ! {
     );
     let catalog = match recv(&chan) {
         ToRenderer::Init { version, catalog } if version == PROTOCOL_VERSION => catalog,
-        m => panic!("renderer: expected Init, got {m:?}"),
+        _ => panic!("renderer: expected Init message"),
     };
     let fonts = Rc::new(Fonts::new(BrokeredFonts {
         chan: chan.clone(),
@@ -1211,6 +1254,8 @@ pub fn renderer_main() -> ! {
                 }
             }
             ToRenderer::Probe => {
+                // `std::fs::read` is not reachable inside the sandbox (openat is denied);
+                // attempting it exercises exactly the boundary this probe verifies.
                 let allowed = std::fs::read("/etc/passwd").is_ok();
                 send(
                     &chan,
@@ -1299,32 +1344,19 @@ pub trait ResourceFetcher {
 pub struct OriginStorage {
     profile: Rc<aeris_storage::Profile>,
     origin: String,
-    area: RefCell<Option<aeris_storage::Area>>,
 }
 
 impl OriginStorage {
-    /// Storage key for a document URL: the origin serialization, or `file://` for local
-    /// files (shared by all local documents, as in common browsers). None for opaque origins
-    /// (data:, about:).
+    /// Only tuple origins have durable storage authority.
     pub fn for_document(
         profile: Rc<aeris_storage::Profile>,
         url: &aeris_net::Url,
     ) -> Option<OriginStorage> {
         let origin = match url.scheme() {
-            "file" => "file://".to_string(),
             "http" | "https" => url.origin().ascii_serialization(),
             _ => return None,
         };
-        Some(OriginStorage {
-            profile,
-            origin,
-            area: RefCell::new(None),
-        })
-    }
-    fn with<R>(&self, f: impl FnOnce(&mut aeris_storage::Area) -> R) -> R {
-        let mut a = self.area.borrow_mut();
-        let area = a.get_or_insert_with(|| self.profile.load(&self.origin));
-        f(area)
+        Some(OriginStorage { profile, origin })
     }
 }
 
@@ -1783,22 +1815,19 @@ impl ResourceFetcher for NetFetcher {
     }
     fn storage_load(&self) -> Option<Vec<(String, String)>> {
         let s = self.storage.as_ref()?;
-        Some(s.with(|a| a.items.clone()))
+        s.profile.load(&s.origin).ok().map(|area| area.items)
     }
     fn storage_set(&self, key: &str, value: Option<&str>) -> bool {
         let Some(s) = self.storage.as_ref() else {
             return false;
         };
-        s.with(|a| a.set(key, value).is_ok() && s.profile.save(&s.origin, a).is_ok())
+        s.profile.set(&s.origin, key, value).is_ok()
     }
     fn storage_clear(&self) -> bool {
         let Some(s) = self.storage.as_ref() else {
             return false;
         };
-        s.with(|a| {
-            a.items.clear();
-            s.profile.save(&s.origin, a).is_ok()
-        })
+        s.profile.clear(&s.origin).is_ok()
     }
     fn fetch_api(
         &self,

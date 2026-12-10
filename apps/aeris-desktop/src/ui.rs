@@ -154,6 +154,8 @@ pub struct ChromeView<'a> {
     pub can_back: bool,
     pub can_forward: bool,
     pub loading_error: bool,
+    pub bookmarked: bool,
+    pub zoom: f32,
 }
 
 /// Trusted chrome markup. Every untrusted string (titles, URLs, typed text) is escaped.
@@ -175,6 +177,19 @@ pub fn chrome_html(v: &ChromeView, width: u32) -> String {
         ));
     }
     let (label, color) = origin_label(v.url);
+    let star = if v.bookmarked {
+        "<span id=bookmark style='color:#176C65;font-weight:bold'>&#9733;</span>"
+    } else {
+        "<span id=bookmark style='color:#AAA'>&#9734;</span>"
+    };
+    let zoom_s = if (v.zoom - 1.0).abs() > f32::EPSILON {
+        format!(
+            " <span style='color:#555'>{}%</span>",
+            (v.zoom * 100.0).round() as u32
+        )
+    } else {
+        String::new()
+    };
     let addr = match v.editing {
         Some(text) => format!("{}<span style='color:#176C65'>|</span>", escape(text)),
         None => match v.url {
@@ -198,7 +213,7 @@ pub fn chrome_html(v: &ChromeView, width: u32) -> String {
          {}{}{}\
          <div id=addr style='flex:1;margin:0 10px;height:26px;line-height:26px;padding:0 12px;\
          background:{};white-space:nowrap;overflow:hidden'>\
-         <span style='color:{color};font-weight:bold'>{label}</span>&nbsp;&nbsp;{addr}</div></div></body>",
+         <span style='color:{color};font-weight:bold'>{label}</span>&nbsp;&nbsp;{addr}{zoom_s}</div>{star}</div></body>",
         btn("back", "Back", v.can_back),
         btn("fwd", "Forward", v.can_forward),
         btn("reload", "Reload", true),
@@ -268,8 +283,12 @@ mod tests {
             can_back: false,
             can_forward: false,
             loading_error: false,
+            bookmarked: true,
+            zoom: 1.5,
         };
         let h = chrome_html(&v, 800);
+        assert!(h.contains("&#9733;"), "bookmarked star shown");
+        assert!(h.contains("150%"), "zoom shown");
         assert!(!h.contains("<script>"));
         assert!(h.contains("&lt;script&gt;"));
         assert!(h.contains("Not secure"));
@@ -304,6 +323,8 @@ fn dump_chrome_for_inspection() {
             can_back: true,
             can_forward: false,
             loading_error: false,
+            bookmarked: false,
+            zoom: 1.0,
         };
         std::fs::write(p, chrome_html(&v, 800)).unwrap();
     }

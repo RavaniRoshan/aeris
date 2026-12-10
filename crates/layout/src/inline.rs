@@ -256,7 +256,7 @@ impl<'a> Engine<'a> {
         } else {
             let shrink = Some(self.intrinsic_content(b));
             let mut mm = m;
-            self.used_block_width(&s, &e, &mut mm, [false; 4], cbw, shrink)
+            self.used_block_width(&s, &e, &mut mm, [false; 4], cbw, s.rtl, shrink)
         };
         let mut f = self.layout_bfc_root(b, bw, cbh, None);
         f.x = m[3];

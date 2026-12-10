@@ -1,0 +1,5 @@
+PASS    fmt-check
+PASS    clippy
+FAIL    tests (see logs/acceptance-20261209T170627Z/tests.log)
+PASS    deny-engines
+PASS    js-shell

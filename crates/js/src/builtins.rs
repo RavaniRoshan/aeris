@@ -1103,6 +1103,198 @@ fn install_string_proto(vm: &mut Vm, sp: ObjRef) {
     );
     vm.define_native(sp, "replace", |vm, t, a| replace(vm, t, a, false), 2);
     vm.define_native(sp, "replaceAll", |vm, t, a| replace(vm, t, a, true), 2);
+    // Annex B: String.prototype.substr (legacy). Negative start counts from the
+    // end (clamped to 0); length defaults to the rest of the string; length <= 0
+    // yields "". Negative length is NOT from-the-end (unlike slice).
+    vm.define_native(
+        sp,
+        "substr",
+        |vm, t, a| {
+            let s = this_str(vm, &t)?;
+            let len = s.len();
+            let start_num = vm.to_number(&arg(a, 0))?;
+            let start_num = if start_num.is_nan() {
+                0.0
+            } else {
+                start_num.trunc()
+            };
+            let start = if start_num < 0.0 {
+                (len as f64 + start_num).max(0.0) as usize
+            } else {
+                (start_num as usize).min(len)
+            };
+            let slen = match arg(a, 1) {
+                Value::Undefined => len - start,
+                v => {
+                    let n = vm.to_number(&v)?;
+                    let n = if n.is_nan() { 0.0 } else { n.trunc() };
+                    if n <= 0.0 {
+                        0
+                    } else {
+                        (n as usize).min(len - start)
+                    }
+                }
+            };
+            Ok(Value::Str(s[start..start + slen].to_vec().into()))
+        },
+        2,
+    );
+    // Unicode well-formedness (ES2024): a string is well-formed iff it contains no
+    // lone surrogates. toWellFormed replaces each lone surrogate with U+FFFD.
+    vm.define_native(
+        sp,
+        "isWellFormed",
+        |vm, t, _| {
+            let s = this_str(vm, &t)?;
+            let mut i = 0;
+            let mut ok = true;
+            while i < s.len() {
+                let c = s[i];
+                if (0xD800..0xDC00).contains(&c) {
+                    if i + 1 < s.len() && (0xDC00..0xE000).contains(&s[i + 1]) {
+                        i += 2;
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                } else if (0xDC00..0xE000).contains(&c) {
+                    ok = false;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            Ok(Value::Bool(ok))
+        },
+        0,
+    );
+    vm.define_native(
+        sp,
+        "toWellFormed",
+        |vm, t, _| {
+            let s = this_str(vm, &t)?;
+            let mut out: Vec<u16> = Vec::with_capacity(s.len());
+            let mut i = 0;
+            while i < s.len() {
+                let c = s[i];
+                if (0xD800..0xDC00).contains(&c) {
+                    if i + 1 < s.len() && (0xDC00..0xE000).contains(&s[i + 1]) {
+                        out.push(c);
+                        out.push(s[i + 1]);
+                        i += 2;
+                    } else {
+                        out.push(0xFFFD);
+                        i += 1;
+                    }
+                } else if (0xDC00..0xE000).contains(&c) {
+                    out.push(0xFFFD);
+                    i += 1;
+                } else {
+                    out.push(c);
+                    i += 1;
+                }
+            }
+            vm.make_str(out)
+        },
+        0,
+    );
+    // Annex B HTML wrapper methods: `<a>`, `<b>`, … with the argument coerced and
+    // `"` in attributes escaped as `&quot;`. NativeFn is a plain fn pointer, so
+    // each wrapper is a free function; the tag travels via a small table lookup
+    // keyed by a per-method helper.
+    fn html_wrap(
+        vm: &mut Vm,
+        t: Value,
+        a: &[Value],
+        open: &str,
+        close: &str,
+    ) -> Result<Value, Abrupt> {
+        let s = this_str(vm, &t)?;
+        let _ = a;
+        let body = vm.to_string(&Value::Str(s))?;
+        let mut o = String::from(open);
+        for c in body.iter() {
+            o.push(char::from_u32(*c as u32).unwrap_or('\u{FFFD}'));
+        }
+        o.push_str(close);
+        vm.make_str(o.encode_utf16().collect())
+    }
+    fn html_attr(vm: &mut Vm, t: Value, a: &[Value], attr: &str) -> Result<Value, Abrupt> {
+        let s = this_str(vm, &t)?;
+        let v = vm.to_string(&arg(a, 0))?;
+        let mut esc = String::new();
+        for c in v.iter() {
+            if *c == '"' as u16 {
+                esc.push_str("&quot;");
+            } else {
+                esc.push(char::from_u32(*c as u32).unwrap_or('\u{FFFD}'));
+            }
+        }
+        let body = vm.to_string(&Value::Str(s))?;
+        let (tag, an) = attr.split_once(' ').unwrap();
+        let mut o = format!("<{tag} {an}=\"{esc}\">");
+        for c in body.iter() {
+            o.push(char::from_u32(*c as u32).unwrap_or('\u{FFFD}'));
+        }
+        o.push_str(&format!("</{tag}>"));
+        vm.make_str(o.encode_utf16().collect())
+    }
+    fn html_big(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+        html_wrap(vm, t, a, "<big>", "</big>")
+    }
+    fn html_blink(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+        html_wrap(vm, t, a, "<blink>", "</blink>")
+    }
+    fn html_bold(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+        html_wrap(vm, t, a, "<b>", "</b>")
+    }
+    fn html_fixed(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+        html_wrap(vm, t, a, "<tt>", "</tt>")
+    }
+    fn html_italics(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+        html_wrap(vm, t, a, "<i>", "</i>")
+    }
+    fn html_small(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+        html_wrap(vm, t, a, "<small>", "</small>")
+    }
+    fn html_strike(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+        html_wrap(vm, t, a, "<strike>", "</strike>")
+    }
+    fn html_sub(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+        html_wrap(vm, t, a, "<sub>", "</sub>")
+    }
+    fn html_sup(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+        html_wrap(vm, t, a, "<sup>", "</sup>")
+    }
+    fn html_anchor(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+        html_attr(vm, t, a, "a name")
+    }
+    fn html_link(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+        html_attr(vm, t, a, "a href")
+    }
+    fn html_fontcolor(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+        html_attr(vm, t, a, "font color")
+    }
+    fn html_fontsize(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+        html_attr(vm, t, a, "font size")
+    }
+    for (name, f) in [
+        ("anchor", html_anchor as NativeFn),
+        ("big", html_big),
+        ("blink", html_blink),
+        ("bold", html_bold),
+        ("fixed", html_fixed),
+        ("fontcolor", html_fontcolor),
+        ("fontsize", html_fontsize),
+        ("italics", html_italics),
+        ("link", html_link),
+        ("small", html_small),
+        ("strike", html_strike),
+        ("sub", html_sub),
+        ("sup", html_sup),
+    ] {
+        vm.define_native(sp, name, f, 1);
+    }
 }
 
 fn pad(vm: &mut Vm, t: Value, a: &[Value], start: bool) -> Result<Value, Abrupt> {

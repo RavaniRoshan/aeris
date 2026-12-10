@@ -11,9 +11,9 @@ export type Suite = { name: string; passing: number; total: number; note?: strin
 export const SUITES: Suite[] = [
   { name: 'html5lib tokenizer', passing: 7042, total: 7042 },
   { name: 'WPT HTML tree construction', passing: 1967, total: 1973 },
-  { name: 'Test262 (ECMAScript)', passing: 78228, total: 103010 },
-  { name: 'WPT css/CSS2 reftests', passing: 4586, total: 6257 },
-  { name: 'WPT css-flexbox reftests', passing: 590, total: 1029 },
+  { name: 'Test262 (ECMAScript)', passing: 78459, total: 103010 },
+  { name: 'WPT css/CSS2 reftests', passing: 4677, total: 6257 },
+  { name: 'WPT css-flexbox reftests', passing: 593, total: 1029 },
 ]
 
 export const PARTS: { name: string; text: string }[] = [

@@ -1,0 +1,3 @@
+renderer pid=90594 seccomp=true namespaces=false
+smoke-click: 59958 pixels changed after click at (50, 50)
+smoke-click: PASS

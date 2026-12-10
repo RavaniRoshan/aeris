@@ -8,7 +8,7 @@ type Found =
   | { state: 'loading' }
   | { state: 'none' }
   | { state: 'error' }
-  | { state: 'ok'; name: string; date: string; tgz?: Asset; sums?: Asset; sbom?: Asset }
+  | { state: 'ok'; name: string; date: string; tgz?: Asset; deb?: Asset; sums?: Asset; sbom?: Asset }
 
 const RELEASES = `${REPO_URL}/releases`
 
@@ -32,6 +32,7 @@ function useLatestRelease(): Found {
           name: rel.name || rel.tag_name,
           date: (rel.published_at ?? '').slice(0, 10),
           tgz: find('aeris-linux-x86_64.tar.gz'),
+          deb: rel.assets.find((a) => a.name.endsWith('.deb')),
           sums: find('SHA256SUMS'),
           sbom: find('sbom.cdx.json'),
         })
@@ -93,6 +94,9 @@ export function Download() {
               <a className="button" href={href(ok?.tgz)}>
                 Download for Linux
               </a>
+              <a className="link-quiet" href={href(ok?.deb)}>
+                .deb package
+              </a>
               <a className="link-quiet" href={href(ok?.sums)}>
                 SHA256SUMS
               </a>
@@ -104,14 +108,15 @@ export function Download() {
               {status}
             </p>
           </article>
-          <article className="platform" data-mine={os === 'windows' || undefined}>
+          <article className="platform" id="windows" data-mine={os === 'windows' || undefined}>
             <div className="platform__head">
               <h2>Windows</h2>
               {os === 'windows' && <span className="platform__mine">Your system</span>}
             </div>
             <p className="note">
               Not available yet. The window shell and the renderer sandbox exist only for Linux so far, and a Windows build needs its own sandbox before it
-              ships.
+              ships. When it ships it will be an unsigned preview first (Windows SmartScreen will warn); it will never be labeled signed or stable without a
+              certificate and a native verification run.
             </p>
           </article>
           <article className="platform" data-mine={os === 'mac' || undefined}>
@@ -138,6 +143,12 @@ export function Download() {
               </p>
               <pre>
                 <code>{'tar -xzf aeris-linux-x86_64.tar.gz\ncd aeris-*-linux-x86_64\n./install.sh'}</code>
+              </pre>
+            </li>
+            <li>
+              <p>Or install the Debian package (Ubuntu/Debian, amd64):</p>
+              <pre>
+                <code>{'sudo apt install ./aeris_0.0.1_amd64.deb'}</code>
               </pre>
             </li>
             <li>

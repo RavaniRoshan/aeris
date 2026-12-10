@@ -1,0 +1,28 @@
+   Compiling aeris-governor v0.0.1 (/home/shiva/Rustanium/crates/governor)
+   Compiling aeris-desktop v0.0.1 (/home/shiva/Rustanium/apps/aeris-desktop)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.69s
+     Running unittests src/main.rs (target/debug/deps/aeris_desktop-b6b97e5c735bd53d)
+
+running 4 tests
+test ui::dump_chrome_for_inspection ... ok
+test ui::tests::chrome_escapes_untrusted_text ... ok
+test ui::tests::address_input ... ok
+test browser::cache_tests::trimming_after_an_error_restores_the_error_surface ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+
+     Running unittests src/lib.rs (target/debug/deps/aeris_governor-afd1869ed0a232b0)
+
+running 3 tests
+test tests::policy_protects_and_orders ... ok
+test sample::tests::parses_proc_files ... ok
+test tests::pressure_hysteresis_and_smoothing ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests aeris_governor
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

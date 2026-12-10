@@ -338,7 +338,17 @@ fn parse_attr(inner: &[&Tok]) -> Result<Simple, SelErr> {
 fn parse_functional(n: &str, args: &[Tok]) -> Result<Simple, SelErr> {
     match n {
         "not" | "is" | "where" | "matches" | "-webkit-any" => {
-            let list = parse_list(args)?;
+            let list = if matches!(n, "is" | "where") {
+                // Each invalid complex selector is discarded independently. An empty
+                // result is still a valid list and matches no element.
+                split_commas(args)
+                    .into_iter()
+                    .filter_map(|part| parse_one(part).ok())
+                    .filter(|s| s.pseudo.is_none())
+                    .collect()
+            } else {
+                parse_list(args)?
+            };
             if list.iter().any(|s| s.pseudo.is_some()) {
                 return Err(SelErr::Invalid);
             }

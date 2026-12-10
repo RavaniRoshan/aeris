@@ -15,6 +15,13 @@ use aeris_js::builtins_promise::{fulfill_promise, new_promise, reject_promise};
 
 const TAG_RESPONSE: u32 = 6;
 const TAG_HEADERS: u32 = 7;
+const TAG_ABORT_CONTROLLER: u32 = 13;
+const TAG_ABORT_SIGNAL: u32 = 14;
+const TAG_URL_SEARCH_PARAMS: u32 = 15;
+// AbortSignal slots
+const AS_ABORTED: usize = 0;
+const AS_REASON: usize = 1;
+const AS_CONTROLLER: usize = 2;
 // Response slots
 const R_BODY: usize = 0;
 const R_USED: usize = 1;
@@ -81,6 +88,11 @@ fn do_fetch(vm: &mut Vm, _t: Value, a: &[Value]) -> Result<Value, Abrupt> {
                 );
                 return Ok(rejected(vm, e));
             }
+        }
+        let sig = vm.get(&init, &key("signal"))?;
+        if matches!(sig, Value::Obj(_)) && signal_aborted(vm, &sig) {
+            let e = abort_reason_value(vm, &sig);
+            return Ok(rejected(vm, e));
         }
         let hs = vm.get(&init, &key("headers"))?;
         if let Value::Obj(o) = hs {
@@ -297,6 +309,8 @@ pub(crate) fn install_fetch(vm: &mut Vm) {
     vm.host_roots.push(headers);
     interface(vm, "Response", response, illegal_ctor);
     interface(vm, "Headers", headers, illegal_ctor);
+    install_abort(vm);
+    install_url_search_params(vm);
     let g = vm.global;
     vm.define_native(g, "fetch", do_fetch, 1);
     getter(vm, response, "bodyUsed", |vm, t, _| {
@@ -405,4 +419,579 @@ pub(crate) fn install_fetch(vm: &mut Vm) {
         },
         1,
     );
+}
+
+// ---------- AbortController / AbortSignal ----------
+
+fn signal_aborted(vm: &mut Vm, sig: &Value) -> bool {
+    match host_tag(vm, sig) {
+        Some((TAG_ABORT_SIGNAL, _, o)) => matches!(ev_slot(vm, o, AS_ABORTED), Value::Bool(true)),
+        _ => false,
+    }
+}
+
+fn abort_reason_value(vm: &mut Vm, sig: &Value) -> Value {
+    match host_tag(vm, sig) {
+        Some((TAG_ABORT_SIGNAL, _, o)) => {
+            let v = ev_slot(vm, o, AS_REASON);
+            if matches!(v, Value::Undefined) {
+                // DOMException AbortError (name only; message matches browsers).
+                let e = vm.alloc(Some(vm.intr.error_proto), Kind::Error);
+                vm.heap
+                    .get_mut(e)
+                    .props
+                    .set(key("name"), js("AbortError"), HIDDEN);
+                vm.heap.get_mut(e).props.set(
+                    key("message"),
+                    js("The operation was aborted"),
+                    HIDDEN,
+                );
+                Value::Obj(e)
+            } else {
+                v
+            }
+        }
+        _ => Value::Undefined,
+    }
+}
+
+fn install_abort(vm: &mut Vm) {
+    let op = vm.intr.object_proto;
+    let signal_proto = vm.alloc(Some(op), Kind::Ordinary);
+    let controller_proto = vm.alloc(Some(op), Kind::Ordinary);
+    vm.host_roots.push(signal_proto);
+    vm.host_roots.push(controller_proto);
+    // AbortSignal: aborted, reason, throwIfAborted(), addEventListener (EventTarget-ish via slots)
+    getter(vm, signal_proto, "aborted", |vm, t, _| {
+        match host_tag(vm, &t) {
+            Some((TAG_ABORT_SIGNAL, _, o)) => Ok(ev_slot(vm, o, AS_ABORTED)),
+            _ => Err(type_error(vm, "Illegal invocation: not an AbortSignal")),
+        }
+    });
+    getter(vm, signal_proto, "reason", |vm, t, _| {
+        match host_tag(vm, &t) {
+            Some((TAG_ABORT_SIGNAL, _, o)) => Ok(abort_reason_value(vm, &Value::Obj(o))),
+            _ => Err(type_error(vm, "Illegal invocation: not an AbortSignal")),
+        }
+    });
+    vm.define_native(
+        signal_proto,
+        "throwIfAborted",
+        |vm, t, _| match host_tag(vm, &t) {
+            Some((TAG_ABORT_SIGNAL, _, o)) => {
+                if matches!(ev_slot(vm, o, AS_ABORTED), Value::Bool(true)) {
+                    Err(Abrupt::Throw(abort_reason_value(vm, &Value::Obj(o))))
+                } else {
+                    Ok(Value::Undefined)
+                }
+            }
+            _ => Err(type_error(vm, "Illegal invocation: not an AbortSignal")),
+        },
+        0,
+    );
+    vm.define_native(signal_proto, "addEventListener", signal_add_listener, 2);
+    vm.define_native(
+        signal_proto,
+        "removeEventListener",
+        signal_remove_listener,
+        2,
+    );
+    // AbortSignal.abort(reason?) static
+    let sig_ctor_holder = vm.alloc(Some(op), Kind::Ordinary);
+    let _ = sig_ctor_holder;
+    interface(vm, "AbortSignal", signal_proto, signal_ctor);
+    // AbortController: signal getter + abort(reason?)
+    getter(vm, controller_proto, "signal", |vm, t, _| {
+        match host_tag(vm, &t) {
+            Some((TAG_ABORT_CONTROLLER, _, o)) => Ok(ev_slot(vm, o, 0)),
+            _ => Err(type_error(vm, "Illegal invocation: not an AbortController")),
+        }
+    });
+    vm.define_native(controller_proto, "abort", controller_abort, 0);
+    interface(vm, "AbortController", controller_proto, controller_ctor);
+}
+
+fn signal_ctor(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    // AbortSignal() direct construction is illegal in browsers; abort() static exists on the interface.
+    let _ = (t, a);
+    Err(type_error(vm, "Illegal constructor"))
+}
+
+fn controller_ctor(vm: &mut Vm, t: Value, _a: &[Value]) -> Result<Value, Abrupt> {
+    if !vm.constructing {
+        return Err(type_error(
+            vm,
+            "Failed to construct 'AbortController': Please use the 'new' operator",
+        ));
+    }
+    let Value::Obj(o) = t else { unreachable!() };
+    let proto = match &vm.heap.get(o).kind {
+        Kind::Ordinary => vm.heap.get(o).proto,
+        _ => None,
+    };
+    let _ = proto;
+    let sig_proto = {
+        let g = Value::Obj(vm.global);
+        match vm.get(&g, &key("AbortSignal")) {
+            Ok(c) => match vm.get(&c, &key("prototype")) {
+                Ok(Value::Obj(p)) => p,
+                _ => vm.intr.object_proto,
+            },
+            _ => vm.intr.object_proto,
+        }
+    };
+    let sig = vm.alloc(
+        Some(sig_proto),
+        Kind::Host {
+            tag: TAG_ABORT_SIGNAL,
+            data: 0,
+            slots: vec![Value::Bool(false), Value::Undefined, Value::Null],
+        },
+    );
+    vm.host_roots.push(sig);
+    vm.heap.get_mut(o).kind = Kind::Host {
+        tag: TAG_ABORT_CONTROLLER,
+        data: 0,
+        slots: vec![Value::Obj(sig)],
+    };
+    vm.heap
+        .get_mut(sig)
+        .props
+        .set(key("__controller"), Value::Obj(o), HIDDEN);
+    if let Kind::Host { slots, .. } = &mut vm.heap.get_mut(sig).kind {
+        slots[AS_CONTROLLER] = Value::Obj(o);
+    }
+    Ok(Value::Obj(o))
+}
+
+fn controller_abort(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    let o = match host_tag(vm, &t) {
+        Some((TAG_ABORT_CONTROLLER, _, o)) => o,
+        _ => return Err(type_error(vm, "Illegal invocation: not an AbortController")),
+    };
+    let sig = ev_slot(vm, o, 0);
+    let Value::Obj(so) = sig else {
+        return Ok(Value::Undefined);
+    };
+    if matches!(ev_slot(vm, so, AS_ABORTED), Value::Bool(true)) {
+        return Ok(Value::Undefined);
+    }
+    let reason = arg(a, 0);
+    let reason = if matches!(reason, Value::Undefined) {
+        let e = vm.alloc(Some(vm.intr.error_proto), Kind::Error);
+        vm.heap
+            .get_mut(e)
+            .props
+            .set(key("name"), js("AbortError"), HIDDEN);
+        vm.heap
+            .get_mut(e)
+            .props
+            .set(key("message"), js("The operation was aborted"), HIDDEN);
+        Value::Obj(e)
+    } else {
+        reason
+    };
+    if let Kind::Host { slots, .. } = &mut vm.heap.get_mut(so).kind {
+        slots[AS_ABORTED] = Value::Bool(true);
+        slots[AS_REASON] = reason;
+    }
+    // Fire queued abort listeners (slots beyond AS_CONTROLLER hold listener triples).
+    let listeners: Vec<Value> = match &vm.heap.get(so).kind {
+        Kind::Host { slots, .. } => slots.iter().skip(3).cloned().collect(),
+        _ => vec![],
+    };
+    let ev = new_abort_event(vm);
+    let base = vm.temp_roots.len();
+    vm.temp_roots.push(ev.clone());
+    vm.temp_roots.push(sig.clone());
+    let mut i = 0;
+    while i + 1 < listeners.len() {
+        let cb = listeners[i].clone();
+        let _ty = listeners[i + 1].clone();
+        if vm.is_callable(&cb) {
+            let _ = vm.call(&cb, sig.clone(), std::slice::from_ref(&ev));
+        } else if let Ok(f) = vm.get(&cb, &key("handleEvent")) {
+            if vm.is_callable(&f) {
+                let _ = vm.call(&f, cb.clone(), std::slice::from_ref(&ev));
+            }
+        }
+        i += 2;
+    }
+    vm.temp_roots.truncate(base);
+    Ok(Value::Undefined)
+}
+
+fn new_abort_event(vm: &mut Vm) -> Value {
+    let proto = {
+        let g = Value::Obj(vm.global);
+        match vm.get(&g, &key("Event")) {
+            Ok(c) => match vm.get(&c, &key("prototype")) {
+                Ok(Value::Obj(p)) => p,
+                _ => vm.intr.object_proto,
+            },
+            _ => vm.intr.object_proto,
+        }
+    };
+    let o = vm.alloc(Some(proto), Kind::Ordinary);
+    vm.heap
+        .get_mut(o)
+        .props
+        .set(key("type"), js("abort"), DEFAULT_FLAGS);
+    vm.heap
+        .get_mut(o)
+        .props
+        .set(key("bubbles"), Value::Bool(false), DEFAULT_FLAGS);
+    vm.heap
+        .get_mut(o)
+        .props
+        .set(key("cancelable"), Value::Bool(false), DEFAULT_FLAGS);
+    Value::Obj(o)
+}
+
+fn signal_add_listener(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    let o = match host_tag(vm, &t) {
+        Some((TAG_ABORT_SIGNAL, _, o)) => o,
+        _ => return Err(type_error(vm, "Illegal invocation: not an AbortSignal")),
+    };
+    let ty = vm.to_string(&arg(a, 0))?;
+    if !rust_string(&ty).eq_ignore_ascii_case("abort") {
+        return Ok(Value::Undefined);
+    }
+    let cb = arg(a, 1);
+    if matches!(cb, Value::Obj(_)) {
+        let slots = slots_mut(vm, o);
+        while slots.len() < 3 {
+            slots.push(Value::Undefined);
+        }
+        slots.push(cb);
+        slots.push(Value::Str(ty));
+    }
+    Ok(Value::Undefined)
+}
+
+fn signal_remove_listener(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    let o = match host_tag(vm, &t) {
+        Some((TAG_ABORT_SIGNAL, _, o)) => o,
+        _ => return Err(type_error(vm, "Illegal invocation: not an AbortSignal")),
+    };
+    let cb = arg(a, 1);
+    let slots = slots_mut(vm, o);
+    let mut i = 3;
+    while i + 1 < slots.len() {
+        if slots[i] == cb {
+            slots.drain(i..i + 2);
+            break;
+        }
+        i += 2;
+    }
+    Ok(Value::Undefined)
+}
+
+// ---------- URLSearchParams ----------
+
+fn usp_pairs(vm: &mut Vm, o: ObjRef) -> Vec<(String, String)> {
+    match &vm.heap.get(o).kind {
+        Kind::Host { slots, .. } => slots
+            .iter()
+            .filter_map(|v| {
+                if let Value::Obj(arr) = v {
+                    let items = match &vm.heap.get(*arr).kind {
+                        Kind::Array(v) => v.clone(),
+                        _ => vec![],
+                    };
+                    if items.len() == 2 {
+                        return Some((
+                            match &items[0] {
+                                Value::Str(x) => rust_string(x),
+                                v => format!("{v:?}"),
+                            },
+                            match &items[1] {
+                                Value::Str(x) => rust_string(x),
+                                v => format!("{v:?}"),
+                            },
+                        ));
+                    }
+                }
+                None
+            })
+            .collect(),
+        _ => vec![],
+    }
+}
+
+fn usp_encode(s: &str) -> String {
+    let mut out = String::new();
+    for &b in s.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'*' => {
+                out.push(b as char)
+            }
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn usp_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+                match u8::from_str_radix(hex, 16) {
+                    Ok(v) => {
+                        out.push(v);
+                        i += 3;
+                    }
+                    Err(_) => {
+                        out.push(b'%');
+                        i += 1;
+                    }
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn install_url_search_params(vm: &mut Vm) {
+    let op = vm.intr.object_proto;
+    let proto = vm.alloc(Some(op), Kind::Ordinary);
+    vm.host_roots.push(proto);
+    interface(vm, "URLSearchParams", proto, usp_ctor);
+    vm.define_native(proto, "append", usp_append, 2);
+    vm.define_native(proto, "get", usp_get, 1);
+    vm.define_native(proto, "getAll", usp_get_all, 1);
+    vm.define_native(proto, "has", usp_has, 1);
+    vm.define_native(proto, "set", usp_set, 2);
+    vm.define_native(proto, "delete", usp_delete, 1);
+    vm.define_native(proto, "toString", usp_tostring, 0);
+    vm.define_native(proto, "forEach", usp_foreach, 1);
+    vm.define_native(proto, "keys", usp_keys, 0);
+    vm.define_native(proto, "values", usp_values, 0);
+    vm.define_native(proto, "entries", usp_entries, 0);
+    let iter_fn = vm.native("@@iterator", usp_entries, 0, false);
+    vm.heap
+        .get_mut(proto)
+        .props
+        .set(key("@@iterator"), Value::Obj(iter_fn), DEFAULT_FLAGS);
+}
+
+fn usp_this(vm: &mut Vm, t: &Value) -> Result<ObjRef, Abrupt> {
+    match host_tag(vm, t) {
+        Some((TAG_URL_SEARCH_PARAMS, _, o)) => Ok(o),
+        _ => Err(type_error(vm, "Illegal invocation: not a URLSearchParams")),
+    }
+}
+
+fn usp_ctor(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    let Value::Obj(o) = t else { unreachable!() };
+    let mut pairs: Vec<(String, String)> = vec![];
+    match arg(a, 0) {
+        Value::Undefined | Value::Null => {}
+        v @ Value::Obj(_) => {
+            // Sequence of pairs / record / another URLSearchParams.
+            if let Kind::Array(items) = &vm
+                .heap
+                .get(match v {
+                    Value::Obj(x) => x,
+                    _ => unreachable!(),
+                })
+                .kind
+            {
+                for it in items.clone() {
+                    // each pair: [k, v]
+                    let iv = vm.to_string(&it)?;
+                    let _ = iv;
+                    if let Value::Obj(po) = it {
+                        let pv = vm.get(&Value::Obj(po), &key("0"))?;
+                        let pvv = vm.get(&Value::Obj(po), &key("1"))?;
+                        pairs.push((
+                            rust_string(&vm.to_string(&pv)?),
+                            rust_string(&vm.to_string(&pvv)?),
+                        ));
+                    }
+                }
+            } else {
+                if let Value::Obj(oo) = v {
+                    for k in vm.own_keys(oo) {
+                        let ks = rust_string(&k);
+                        let val = vm.get(&v, &key(&ks))?;
+                        pairs.push((ks, rust_string(&vm.to_string(&val)?)));
+                    }
+                }
+            }
+        }
+        v => {
+            let s = rust_string(&vm.to_string(&v)?);
+            let s = s.strip_prefix('?').unwrap_or(&s).to_string();
+            if !s.is_empty() {
+                for part in s.split('&') {
+                    if part.is_empty() {
+                        continue;
+                    }
+                    let (k, val) = part.split_once('=').unwrap_or((part, ""));
+                    pairs.push((usp_decode(k), usp_decode(val)));
+                }
+            }
+        }
+    }
+    let slots: Vec<Value> = pairs
+        .iter()
+        .map(|(k, v)| {
+            let arr = vm.new_array(vec![js(k), js(v)]);
+            Value::Obj(arr)
+        })
+        .collect();
+    vm.heap.get_mut(o).kind = Kind::Host {
+        tag: TAG_URL_SEARCH_PARAMS,
+        data: 0,
+        slots,
+    };
+    vm.host_roots.push(o);
+    Ok(Value::Obj(o))
+}
+
+fn usp_save(vm: &mut Vm, o: ObjRef, pairs: &[(String, String)]) {
+    let base = vm.temp_roots.len();
+    let mut slots: Vec<Value> = vec![];
+    for (k, v) in pairs {
+        let arr = vm.new_array(vec![js(k), js(v)]);
+        vm.temp_roots.push(Value::Obj(arr));
+        slots.push(Value::Obj(arr));
+    }
+    if let Kind::Host { slots: sl, .. } = &mut vm.heap.get_mut(o).kind {
+        *sl = slots;
+    }
+    vm.temp_roots.truncate(base);
+}
+
+fn usp_append(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    let o = usp_this(vm, &t)?;
+    let k = rust_string(&vm.to_string(&arg(a, 0))?);
+    let v = rust_string(&vm.to_string(&arg(a, 1))?);
+    let mut pairs = usp_pairs(vm, o);
+    pairs.push((k, v));
+    usp_save(vm, o, &pairs);
+    Ok(Value::Undefined)
+}
+
+fn usp_get(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    let o = usp_this(vm, &t)?;
+    let k = rust_string(&vm.to_string(&arg(a, 0))?);
+    Ok(usp_pairs(vm, o)
+        .iter()
+        .find(|(n, _)| *n == k)
+        .map(|(_, v)| js(v))
+        .unwrap_or(Value::Null))
+}
+
+fn usp_get_all(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    let o = usp_this(vm, &t)?;
+    let k = rust_string(&vm.to_string(&arg(a, 0))?);
+    let items: Vec<Value> = usp_pairs(vm, o)
+        .iter()
+        .filter(|(n, _)| *n == k)
+        .map(|(_, v)| js(v))
+        .collect();
+    Ok(Value::Obj(vm.new_array(items)))
+}
+
+fn usp_has(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    let o = usp_this(vm, &t)?;
+    let k = rust_string(&vm.to_string(&arg(a, 0))?);
+    Ok(Value::Bool(usp_pairs(vm, o).iter().any(|(n, _)| *n == k)))
+}
+
+fn usp_set(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    let o = usp_this(vm, &t)?;
+    let k = rust_string(&vm.to_string(&arg(a, 0))?);
+    let v = rust_string(&vm.to_string(&arg(a, 1))?);
+    let mut pairs = usp_pairs(vm, o);
+    if let Some(pos) = pairs.iter().position(|(n, _)| *n == k) {
+        pairs[pos].1 = v;
+        let mut i = pairs.len();
+        while i > pos + 1 {
+            i -= 1;
+            if pairs[i].0 == k {
+                pairs.remove(i);
+            }
+        }
+    } else {
+        pairs.push((k, v));
+    }
+    usp_save(vm, o, &pairs);
+    Ok(Value::Undefined)
+}
+
+fn usp_delete(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    let o = usp_this(vm, &t)?;
+    let k = rust_string(&vm.to_string(&arg(a, 0))?);
+    let mut pairs = usp_pairs(vm, o);
+    pairs.retain(|(n, _)| *n != k);
+    usp_save(vm, o, &pairs);
+    Ok(Value::Undefined)
+}
+
+fn usp_tostring(vm: &mut Vm, t: Value, _a: &[Value]) -> Result<Value, Abrupt> {
+    let o = usp_this(vm, &t)?;
+    let parts: Vec<String> = usp_pairs(vm, o)
+        .iter()
+        .map(|(k, v)| format!("{}={}", usp_encode(k), usp_encode(v)))
+        .collect();
+    Ok(js(&parts.join("&")))
+}
+
+fn usp_foreach(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    let o = usp_this(vm, &t)?;
+    let cb = arg(a, 0);
+    let this_arg = arg(a, 1);
+    let pairs = usp_pairs(vm, o);
+    let base = vm.temp_roots.len();
+    vm.temp_roots.push(cb.clone());
+    for (k, v) in &pairs {
+        let _ = vm.call(&cb, this_arg.clone(), &[js(v), js(k), t.clone()]);
+    }
+    vm.temp_roots.truncate(base);
+    Ok(Value::Undefined)
+}
+
+fn usp_iter_pairs(vm: &mut Vm, t: &Value, keys: bool) -> Result<Value, Abrupt> {
+    let o = usp_this(vm, t)?;
+    let pairs = usp_pairs(vm, o);
+    let items: Vec<Value> = pairs
+        .iter()
+        .map(|(k, v)| {
+            if keys {
+                js(k)
+            } else {
+                let arr = vm.new_array(vec![js(k), js(v)]);
+                Value::Obj(arr)
+            }
+        })
+        .collect();
+    Ok(Value::Obj(vm.new_array(items)))
+}
+
+fn usp_keys(vm: &mut Vm, t: Value, _a: &[Value]) -> Result<Value, Abrupt> {
+    usp_iter_pairs(vm, &t, true)
+}
+fn usp_values(vm: &mut Vm, t: Value, _a: &[Value]) -> Result<Value, Abrupt> {
+    let o = usp_this(vm, &t)?;
+    let items: Vec<Value> = usp_pairs(vm, o).iter().map(|(_, v)| js(v)).collect();
+    Ok(Value::Obj(vm.new_array(items)))
+}
+fn usp_entries(vm: &mut Vm, t: Value, _a: &[Value]) -> Result<Value, Abrupt> {
+    usp_iter_pairs(vm, &t, false)
 }

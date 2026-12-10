@@ -1,0 +1,22 @@
+   Compiling aeris-desktop v0.0.1 (/home/shiva/Rustanium/apps/aeris-desktop)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.89s
+     Running unittests src/main.rs (target/debug/deps/aeris_desktop-b6b97e5c735bd53d)
+
+running 1 test
+test browser::cache_tests::trimming_after_an_error_restores_the_error_surface ... FAILED
+
+failures:
+
+---- browser::cache_tests::trimming_after_an_error_restores_the_error_surface stdout ----
+
+thread 'browser::cache_tests::trimming_after_an_error_restores_the_error_surface' (140) panicked at apps/aeris-desktop/src/browser.rs:957:9:
+assertion failed: tab.surface.rgba == expected
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    browser::cache_tests::trimming_after_an_error_restores_the_error_surface
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.16s
+
+error: test failed, to rerun pass `-p aeris-desktop --bin aeris-desktop`

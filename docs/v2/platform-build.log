@@ -1,0 +1,1 @@
+dpkg-shlibdeps: error: syntax error in debian/control at line 10: first stanza lacks a 'Source' field

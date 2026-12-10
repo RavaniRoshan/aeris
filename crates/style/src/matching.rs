@@ -34,11 +34,54 @@ fn is_html(doc: &Document, el: NodeId) -> bool {
     doc.ns(el) == Some(Ns::Html)
 }
 
-fn form_disabled(doc: &Document, el: NodeId) -> bool {
-    matches!(
-        doc.name(el),
-        Some("button" | "input" | "select" | "textarea" | "optgroup" | "option" | "fieldset")
-    ) && attr(doc, el, "disabled").is_some()
+/// Disabled state of the built-in controls that participate in :enabled/:disabled.
+fn disabled_state(doc: &Document, el: NodeId) -> Option<bool> {
+    if !is_html(doc, el) {
+        return None;
+    }
+    let name = doc.name(el)?;
+    if !matches!(
+        name,
+        "button" | "input" | "select" | "textarea" | "optgroup" | "option" | "fieldset"
+    ) {
+        return None;
+    }
+    if attr(doc, el, "disabled").is_some() {
+        return Some(true);
+    }
+    if name == "optgroup" {
+        return Some(false);
+    }
+    let mut child = el;
+    while let Some(parent) = parent_el(doc, child) {
+        if is_html(doc, parent) {
+            if name == "option" {
+                match doc.name(parent) {
+                    Some("select" | "hr" | "datalist" | "option") => break,
+                    Some("optgroup") => return Some(attr(doc, parent, "disabled").is_some()),
+                    _ => {}
+                }
+            } else if doc.name(parent) == Some("fieldset")
+                && attr(doc, parent, "disabled").is_some()
+            {
+                // Only the subtree of the first HTML legend child is exempt.
+                let in_first_legend = is_html(doc, child)
+                    && doc.name(child) == Some("legend")
+                    && doc
+                        .node(parent)?
+                        .children
+                        .iter()
+                        .copied()
+                        .find(|id| is_html(doc, *id) && doc.name(*id) == Some("legend"))
+                        == Some(child);
+                if !in_first_legend {
+                    return Some(true);
+                }
+            }
+        }
+        child = parent;
+    }
+    Some(false)
 }
 
 fn lang_of(doc: &Document, el: NodeId) -> Option<String> {
@@ -169,21 +212,8 @@ fn match_simple(doc: &Document, el: NodeId, s: &Simple) -> bool {
                     && attr(doc, el, "placeholder").is_some()
                     && doc.control_value(el).is_empty()
             }
-            "disabled" => form_disabled(doc, el),
-            "enabled" => {
-                matches!(
-                    doc.name(el),
-                    Some(
-                        "button"
-                            | "input"
-                            | "select"
-                            | "textarea"
-                            | "optgroup"
-                            | "option"
-                            | "fieldset"
-                    )
-                ) && !form_disabled(doc, el)
-            }
+            "disabled" => disabled_state(doc, el) == Some(true),
+            "enabled" => disabled_state(doc, el) == Some(false),
             "required" => attr(doc, el, "required").is_some(),
             "optional" => {
                 matches!(doc.name(el), Some("input" | "select" | "textarea"))

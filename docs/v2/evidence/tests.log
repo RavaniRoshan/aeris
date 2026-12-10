@@ -1,0 +1,131 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.09s
+     Running unittests src/lib.rs (target/debug/deps/aeris_content-c496009b53ec72ae)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/renderer.rs (target/debug/deps/aeris_renderer-7304a75240668e12)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/isolation.rs (target/debug/deps/isolation-f37fdec5d131fa9e)
+
+running 15 tests
+test cookies_document_cookie_and_fetch_credentials ... FAILED
+test fetch_same_origin_and_cors ... FAILED
+test module_scripts_load_through_the_browser ... FAILED
+test subresources_are_fetched_by_the_browser_with_policy ... FAILED
+test input_events_reach_page_scripts_in_the_renderer ... FAILED
+test sandboxed_renderer_renders_with_brokered_fonts ... FAILED
+test local_storage_persists_per_origin ... FAILED
+test link_activation_and_location_request_navigation ... FAILED
+test crash_is_contained_to_one_renderer ... FAILED
+test forms_focus_typing_toggles_and_get_submission ... FAILED
+test scripts_run_inside_the_sandboxed_renderer ... FAILED
+test runaway_script_does_not_hang_the_browser ... FAILED
+test pointer_motion_drives_hover_style_and_mouse_events ... FAILED
+test viewport_scrolling_fragments_and_scroll_events ... FAILED
+test unsupported_content_reports_load_error ... FAILED
+
+failures:
+
+---- cookies_document_cookie_and_fetch_credentials stdout ----
+
+thread 'cookies_document_cookie_and_fetch_credentials' (29) panicked at crates/content/tests/isolation.rs:767:56:
+called `Result::unwrap()` on an `Err` value: Os { code: 1, kind: PermissionDenied, message: "Operation not permitted" }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- fetch_same_origin_and_cors stdout ----
+
+thread 'fetch_same_origin_and_cors' (31) panicked at crates/content/tests/isolation.rs:627:56:
+called `Result::unwrap()` on an `Err` value: Os { code: 1, kind: PermissionDenied, message: "Operation not permitted" }
+
+---- module_scripts_load_through_the_browser stdout ----
+
+thread 'module_scripts_load_through_the_browser' (36) panicked at crates/content/tests/isolation.rs:627:56:
+called `Result::unwrap()` on an `Err` value: Os { code: 1, kind: PermissionDenied, message: "Operation not permitted" }
+
+---- subresources_are_fetched_by_the_browser_with_policy stdout ----
+
+thread 'subresources_are_fetched_by_the_browser_with_policy' (41) panicked at crates/content/tests/isolation.rs:274:56:
+called `Result::unwrap()` on an `Err` value: Os { code: 1, kind: PermissionDenied, message: "Operation not permitted" }
+
+---- input_events_reach_page_scripts_in_the_renderer stdout ----
+
+thread 'input_events_reach_page_scripts_in_the_renderer' (33) panicked at crates/content/tests/isolation.rs:166:66:
+called `Result::unwrap()` on an `Err` value: Spawn(PermissionDenied)
+
+---- sandboxed_renderer_renders_with_brokered_fonts stdout ----
+
+thread 'sandboxed_renderer_renders_with_brokered_fonts' (39) panicked at crates/content/tests/isolation.rs:17:66:
+spawn renderer: Spawn(PermissionDenied)
+
+---- local_storage_persists_per_origin stdout ----
+
+thread 'local_storage_persists_per_origin' (35) panicked at crates/content/tests/isolation.rs:704:66:
+called `Result::unwrap()` on an `Err` value: Spawn(PermissionDenied)
+
+---- link_activation_and_location_request_navigation stdout ----
+
+thread 'link_activation_and_location_request_navigation' (34) panicked at crates/content/tests/isolation.rs:362:66:
+called `Result::unwrap()` on an `Err` value: Spawn(PermissionDenied)
+
+---- crash_is_contained_to_one_renderer stdout ----
+
+thread 'crash_is_contained_to_one_renderer' (30) panicked at crates/content/tests/isolation.rs:54:66:
+called `Result::unwrap()` on an `Err` value: Spawn(PermissionDenied)
+
+---- forms_focus_typing_toggles_and_get_submission stdout ----
+
+thread 'forms_focus_typing_toggles_and_get_submission' (32) panicked at crates/content/tests/isolation.rs:487:66:
+called `Result::unwrap()` on an `Err` value: Spawn(PermissionDenied)
+
+---- scripts_run_inside_the_sandboxed_renderer stdout ----
+
+thread 'scripts_run_inside_the_sandboxed_renderer' (40) panicked at crates/content/tests/isolation.rs:101:66:
+called `Result::unwrap()` on an `Err` value: Spawn(PermissionDenied)
+
+---- runaway_script_does_not_hang_the_browser stdout ----
+
+thread 'runaway_script_does_not_hang_the_browser' (38) panicked at crates/content/tests/isolation.rs:140:66:
+called `Result::unwrap()` on an `Err` value: Spawn(PermissionDenied)
+
+---- pointer_motion_drives_hover_style_and_mouse_events stdout ----
+
+thread 'pointer_motion_drives_hover_style_and_mouse_events' (37) panicked at crates/content/tests/isolation.rs:853:66:
+called `Result::unwrap()` on an `Err` value: Spawn(PermissionDenied)
+
+---- viewport_scrolling_fragments_and_scroll_events stdout ----
+
+thread 'viewport_scrolling_fragments_and_scroll_events' (43) panicked at crates/content/tests/isolation.rs:888:66:
+called `Result::unwrap()` on an `Err` value: Spawn(PermissionDenied)
+
+---- unsupported_content_reports_load_error stdout ----
+
+thread 'unsupported_content_reports_load_error' (42) panicked at crates/content/tests/isolation.rs:72:66:
+called `Result::unwrap()` on an `Err` value: Spawn(PermissionDenied)
+
+
+failures:
+    cookies_document_cookie_and_fetch_credentials
+    crash_is_contained_to_one_renderer
+    fetch_same_origin_and_cors
+    forms_focus_typing_toggles_and_get_submission
+    input_events_reach_page_scripts_in_the_renderer
+    link_activation_and_location_request_navigation
+    local_storage_persists_per_origin
+    module_scripts_load_through_the_browser
+    pointer_motion_drives_hover_style_and_mouse_events
+    runaway_script_does_not_hang_the_browser
+    sandboxed_renderer_renders_with_brokered_fonts
+    scripts_run_inside_the_sandboxed_renderer
+    subresources_are_fetched_by_the_browser_with_policy
+    unsupported_content_reports_load_error
+    viewport_scrolling_fragments_and_scroll_events
+
+test result: FAILED. 0 passed; 15 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.87s
+
+error: test failed, to rerun pass `-p aeris-content --test isolation`

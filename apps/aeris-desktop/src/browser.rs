@@ -83,6 +83,9 @@ pub struct Tab {
     width: u32,
     policy: aeris_net::Policy,
     pub status: String,
+    /// Page zoom factor (1.0 = 100%). Applied by scaling the layout viewport:
+    /// layout/raster run at `w / zoom`, and the surface is sampled back.
+    pub zoom: f32,
     /// Navigation requested by the page in the last frame (untrusted, not yet validated).
     pending: Option<String>,
     pending_body: Option<(String, Vec<u8>)>,
@@ -160,6 +163,33 @@ pub fn policy_for(url: &aeris_net::Url) -> aeris_net::Policy {
     policy
 }
 
+pub fn scale_surface(s: &Surface, zoom: f32) -> Surface {
+    if (zoom - 1.0).abs() < f32::EPSILON || s.w == 0 || s.h == 0 {
+        return Surface {
+            rgba: s.rgba.clone(),
+            w: s.w,
+            h: s.h,
+        };
+    }
+    let nw = ((s.w as f32 * zoom).round() as u32).max(1);
+    let nh = ((s.h as f32 * zoom).round() as u32).max(1);
+    let mut out = vec![0u8; (nw as usize) * (nh as usize) * 4];
+    for y in 0..nh {
+        let sy = ((y as f32 / zoom) as u32).min(s.h - 1);
+        for x in 0..nw {
+            let sx = ((x as f32 / zoom) as u32).min(s.w - 1);
+            let si = ((sy * s.w + sx) * 4) as usize;
+            let di = ((y * nw + x) * 4) as usize;
+            out[di..di + 4].copy_from_slice(&s.rgba[si..si + 4]);
+        }
+    }
+    Surface {
+        rgba: out,
+        w: nw,
+        h: nh,
+    }
+}
+
 /// Fetch the top-level document: (final URL, HTML text). `initiator`: the document that
 /// navigated (links, forms, location), None for user-typed navigation. `post`: form POST
 /// body (Content-Type, bytes).
@@ -218,6 +248,7 @@ impl Tab {
             width: 0,
             policy: aeris_net::Policy::default(),
             status: String::new(),
+            zoom: 1.0,
             pending: None,
             pending_body: None,
             post_body: None,
@@ -255,14 +286,28 @@ impl Tab {
         w: u32,
         h: u32,
     ) -> Result<(), String> {
-        let (_, lay) = internal_layout(html, fonts, w, h)?;
-        self.surface = raster(&aeris_layout::display_list(&lay), fonts, None)?;
+        let (ew, eh) = self.eff_size(w, h);
+        let (_, lay) = internal_layout(html, fonts, ew, eh)?;
+        let list = aeris_layout::display_list(&lay);
+        let raw = raster(&list, fonts, None)?;
+        self.surface = scale_surface(&raw, self.zoom);
+        self.list = Some(list);
         self.title = title.to_string();
         self.live = false;
         Ok(())
     }
 
-    /// (Re)load the current history entry into a viewport of `w` x `h`.
+    /// Layout viewport for this tab's zoom: zooming in shrinks the CSS viewport so
+    /// layout and raster run at device resolution; the surface is presented scaled.
+    pub fn eff_size(&self, w: u32, h: u32) -> (u32, u32) {
+        let z = self.zoom.max(0.05);
+        (
+            (((w as f32) / z).round() as u32).clamp(1, 16384),
+            (((h as f32) / z).round() as u32).clamp(1, 16384),
+        )
+    }
+
+    /// (Re)load the current history entry into a viewport of `w` x `h` (device px).
     pub fn load(
         &mut self,
         fonts: &aeris_text::SystemFonts,
@@ -270,6 +315,7 @@ impl Tab {
         w: u32,
         h: u32,
     ) -> Result<(), String> {
+        let (w, h) = self.eff_size(w, h);
         self.width = w;
         self.error = false;
         let Some(url) = self.current().cloned() else {
@@ -321,8 +367,7 @@ impl Tab {
         let (final_url, html) = match r {
             Ok(x) => x,
             Err(m) => {
-                // The URL is user input, not page content: safe to report locally.
-                eprintln!("navigation failed: {m}");
+                eprintln!("navigation failed");
                 self.doc_url = Some(url.clone());
                 self.error = true;
                 let p = ui::internal_page("This page could not be loaded", &m);
@@ -357,24 +402,25 @@ impl Tab {
     ) -> Result<(), String> {
         match r {
             Ok(frame) => {
-                self.pending = frame.navigate.clone();
-                self.pending_body = frame.navigate_body.clone();
+                self.pending = frame.navigate;
+                self.pending_body = frame.navigate_body;
                 self.edited = frame.edited_forms;
                 // Unchanged display list (e.g. pointer motion without hover styles): keep the
                 // raster.
                 let same = self.live && self.list.as_ref() == Some(&frame.list);
-                self.list = Some(frame.list.clone());
-                for u in &frame.unsupported {
-                    eprintln!("unsupported: {u}");
-                }
                 // Console output is page content: printed only when the user opts in.
                 if std::env::var_os("AERIS_DEVTOOLS_CONSOLE").is_some() {
+                    for u in &frame.unsupported {
+                        eprintln!("unsupported: {u}");
+                    }
                     for c in &frame.console {
                         eprintln!("[console] {c}");
                     }
                 }
                 if !same {
-                    self.surface = raster(&frame.list, fonts, None)?;
+                    let raw = raster(&frame.list, fonts, None)?;
+                    self.surface = scale_surface(&raw, self.zoom);
+                    self.list = Some(frame.list);
                 }
                 if let Some((_, y)) = frame.scroll_to {
                     // Script or fragment scroll; the renderer already clamped it to the
@@ -452,7 +498,8 @@ impl Tab {
             self.scroll = scroll.min(self.surface.h.saturating_sub(h));
         } else if self.surface.rgba.is_empty() {
             if let Some(l) = &self.list {
-                self.surface = raster(l, fonts, None)?;
+                let raw = raster(l, fonts, None)?;
+                self.surface = scale_surface(&raw, self.zoom);
             }
         }
         self.lifecycle = aeris_governor::Lifecycle::Active;
@@ -563,6 +610,12 @@ pub struct Browser {
     pub last_samples: Vec<(u64, aeris_governor::ResourceSample)>,
     /// Test hook: force a pressure level after each system sample.
     pub simulate_pressure: Option<aeris_governor::PressureLevel>,
+    /// Recently closed tabs (Ctrl+Shift+T restores). Bounded.
+    pub closed_tabs: Vec<Vec<aeris_net::Url>>,
+    /// Bookmarked URLs (persisted to the profile).
+    pub bookmarks: Vec<aeris_net::Url>,
+    /// Visited URLs (most recent last; persisted, bounded).
+    pub visit_history: Vec<aeris_net::Url>,
 }
 
 impl Browser {
@@ -581,7 +634,170 @@ impl Browser {
             journal: Default::default(),
             last_samples: vec![],
             simulate_pressure: None,
+            closed_tabs: vec![],
+            bookmarks: Vec::new(),
+            visit_history: Vec::new(),
         }
+    }
+
+    fn profile_list(&self, name: &str) -> Vec<String> {
+        self.net
+            .profile
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p.dir().join(name)).ok())
+            .map(|s| {
+                s.lines()
+                    .map(|l| l.trim().to_string())
+                    .filter(|l| !l.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn save_profile_list(&self, name: &str, items: &[String]) {
+        if let Some(p) = &self.net.profile {
+            let path = p.dir().join(name);
+            let tmp = path.with_extension("tmp");
+            let data = items.join("\n");
+            if std::fs::write(&tmp, data).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
+    }
+
+    /// Load bookmarks/history from the profile (called once at startup).
+    pub fn load_profile_lists(&mut self) {
+        self.bookmarks = self
+            .profile_list("bookmarks")
+            .iter()
+            .filter_map(|s| aeris_net::parse_url(s, None).ok())
+            .collect();
+        self.visit_history = self
+            .profile_list("history")
+            .iter()
+            .filter_map(|s| aeris_net::parse_url(s, None).ok())
+            .collect();
+    }
+
+    /// Record a completed navigation in history (bounded, persisted).
+    pub fn record_visit(&mut self, url: &aeris_net::Url) {
+        if matches!(url.scheme(), "http" | "https" | "file") {
+            self.visit_history.push(url.clone());
+            if self.visit_history.len() > 500 {
+                let excess = self.visit_history.len() - 500;
+                self.visit_history.drain(..excess);
+            }
+            let items: Vec<String> = self
+                .visit_history
+                .iter()
+                .map(|u| u.as_str().to_string())
+                .collect();
+            self.save_profile_list("history", &items);
+        }
+    }
+
+    /// Toggle a bookmark for `url` (Ctrl+D). Returns true if now bookmarked.
+    pub fn bookmark_toggle(&mut self, url: &aeris_net::Url) -> bool {
+        let key = url.as_str();
+        if let Some(i) = self.bookmarks.iter().position(|u| u.as_str() == key) {
+            self.bookmarks.remove(i);
+            let items: Vec<String> = self
+                .bookmarks
+                .iter()
+                .map(|u| u.as_str().to_string())
+                .collect();
+            self.save_profile_list("bookmarks", &items);
+            false
+        } else {
+            self.bookmarks.push(url.clone());
+            let items: Vec<String> = self
+                .bookmarks
+                .iter()
+                .map(|u| u.as_str().to_string())
+                .collect();
+            self.save_profile_list("bookmarks", &items);
+            true
+        }
+    }
+
+    pub fn is_bookmarked(&self, url: &aeris_net::Url) -> bool {
+        self.bookmarks.iter().any(|u| u.as_str() == url.as_str())
+    }
+
+    /// Close the active tab, remembering its history for Ctrl+Shift+T. Returns
+    /// false when that was the last tab (caller should quit).
+    pub fn close_active_tab(&mut self) -> bool {
+        if self.tabs.len() <= 1 {
+            return false;
+        }
+        let t = self.tabs.remove(self.active);
+        if !t.history.is_empty() {
+            self.closed_tabs.push(t.history.clone());
+            if self.closed_tabs.len() > 10 {
+                self.closed_tabs.remove(0);
+            }
+        }
+        if self.active >= self.tabs.len() {
+            self.active = self.tabs.len() - 1;
+        }
+        true
+    }
+
+    /// Restore the most recently closed tab (Ctrl+Shift+T).
+    pub fn restore_closed_tab(&mut self) -> bool {
+        let Some(hist) = self.closed_tabs.pop() else {
+            return false;
+        };
+        let mut t = Tab::new();
+        t.history = hist;
+        t.pos = t.history.len().saturating_sub(1);
+        self.tabs.push(t);
+        self.active = self.tabs.len() - 1;
+        true
+    }
+
+    pub fn history_page(&self) -> String {
+        let mut rows = String::new();
+        for u in self.visit_history.iter().rev().take(100) {
+            rows.push_str(&format!(
+                "<div style='padding:6px 0;border-bottom:1px solid #DDD'><a href='{}'>{}</a></div>",
+                ui::escape(u.as_str()),
+                ui::escape(u.as_str())
+            ));
+        }
+        if rows.is_empty() {
+            rows = "<p>No history yet. Visited pages appear here.</p>".into();
+        }
+        format!(
+            "<title>History</title><body style='font-family:sans-serif;margin:32px;color:#17212B'>\
+             <h1 style='color:#176C65'>History</h1>{rows}</body>"
+        )
+    }
+
+    pub fn bookmarks_page(&self) -> String {
+        let mut rows = String::new();
+        for u in &self.bookmarks {
+            rows.push_str(&format!(
+                "<div style='padding:6px 0;border-bottom:1px solid #DDD'><a href='{}'>{}</a></div>",
+                ui::escape(u.as_str()),
+                ui::escape(u.as_str())
+            ));
+        }
+        if rows.is_empty() {
+            rows = "<p>No bookmarks yet. Press Ctrl+D on a page to bookmark it.</p>".into();
+        }
+        format!(
+            "<title>Bookmarks</title><body style='font-family:sans-serif;margin:32px;color:#17212B'>\
+             <h1 style='color:#176C65'>Bookmarks</h1>{rows}</body>"
+        )
+    }
+
+    pub fn downloads_page(&self) -> String {
+        "<title>Downloads</title><body style='font-family:sans-serif;margin:32px;color:#17212B'>\
+         <h1 style='color:#176C65'>Downloads</h1><p>No downloads yet.</p>\
+         <p style='color:#555'>Aeris does not download files automatically. Downloads you save \
+         will be listed here with their origin and destination.</p></body>"
+            .to_string()
     }
 
     pub fn now_ms(&self) -> u64 {
@@ -590,6 +806,9 @@ impl Browser {
 
     /// Record user interaction with the active tab.
     pub fn touch(&mut self) {
+        if self.tabs.is_empty() {
+            return;
+        }
         let now = self.now_ms();
         let t = &mut self.tabs[self.active];
         t.last_interaction = now;
@@ -601,6 +820,9 @@ impl Browser {
 
     /// Switch tabs, restoring a hibernated or trimmed tab.
     pub fn activate(&mut self, i: usize) -> Result<(), String> {
+        if self.tabs.is_empty() {
+            return Ok(());
+        }
         self.active = i.min(self.tabs.len() - 1);
         self.touch();
         let (w, h) = (self.ww, self.page_h());
@@ -677,21 +899,20 @@ impl Browser {
             let Some(i) = self.tabs.iter().position(|t| t.id == d.target) else {
                 continue;
             };
-            let st = states.iter().find(|s| s.id == d.target).unwrap();
+            let Some(st) = states.iter().find(|s| s.id == d.target) else {
+                continue;
+            };
             // Re-validate against the current state (the active tab may have changed).
             let mut cur = st.clone();
             cur.foreground = i == self.active;
             cur.edited_forms = self.tabs[i].edited;
-            if !aeris_governor::still_valid(&d, &cur, now) {
+            cur.lifecycle = self.tabs[i].lifecycle;
+            cur.document_epoch = self.tabs[i].epoch;
+            cur.unknown_state = self.tabs[i].live && self.tabs[i].pid().is_none();
+            if !aeris_governor::still_valid(&d, &cur, self.now_ms()) {
                 continue;
             }
             let t0 = std::time::Instant::now();
-            let before = st.private_bytes;
-            let origin = self.tabs[i]
-                .doc_url
-                .as_ref()
-                .map(|u| u.origin().ascii_serialization())
-                .unwrap_or_else(|| "internal".into());
             let status = match d.action {
                 Action::MarkWarm => {
                     self.tabs[i].lifecycle = Lifecycle::Warm;
@@ -724,14 +945,13 @@ impl Browser {
             let r = aeris_governor::InterventionResult {
                 id: d.id,
                 status,
-                observed_delta: before
-                    .map(|b| -(b as i64))
-                    .filter(|_| d.action == Action::Hibernate),
+                // No paired process-family observation surrounds this action.
+                observed_delta: None,
                 latency_ms: t0.elapsed().as_millis() as u64,
                 restore_outcome: None,
             };
             self.journal(format!(
-                "t={now}ms {:?} {:?} tab={} origin={origin} reason=\"{}\" delta={:?} latency={}ms",
+                "t={now}ms {:?} {:?} tab={} reason=\"{}\" delta={:?} latency={}ms",
                 d.action, r.status, d.target, d.reason, r.observed_delta, r.latency_ms
             ));
         }
@@ -792,25 +1012,58 @@ impl Browser {
         &mut self.tabs[self.active]
     }
 
+    pub fn tab_mut(&mut self) -> &mut Tab {
+        &mut self.tabs[self.active]
+    }
+
     pub fn load_active(&mut self) -> Result<(), String> {
         let (w, h) = (self.ww, self.page_h());
-        if self.tabs[self.active].current().map(|u| u.as_str()) == Some("aeris:memory") {
-            self.tick();
-            let html = self.memory_page();
-            let fonts = &self.fonts;
-            let t = &mut self.tabs[self.active];
-            let (_, lay) = internal_layout(&html, fonts, w, h)?;
-            t.surface = raster(&aeris_layout::display_list(&lay), fonts, None)?;
-            t.title = "Memory".into();
-            t.doc_url = t.current().cloned();
-            t.live = false;
-            self.invalidate_chrome();
-            return Ok(());
+        let cur = self.tabs[self.active]
+            .current()
+            .map(|u| u.as_str().to_string());
+        if let Some(u) = cur.as_deref() {
+            if u == "aeris:memory"
+                || u == "about:history"
+                || u == "about:bookmarks"
+                || u == "about:downloads"
+            {
+                if u == "aeris:memory" {
+                    self.tick();
+                }
+                let html = match u {
+                    "aeris:memory" => self.memory_page(),
+                    "about:history" => self.history_page(),
+                    "about:bookmarks" => self.bookmarks_page(),
+                    _ => self.downloads_page(),
+                };
+                let fonts = &self.fonts;
+                let t = &mut self.tabs[self.active];
+                let (ew, eh) = t.eff_size(w, h);
+                let (_, lay) = internal_layout(&html, fonts, ew, eh)?;
+                let raw = raster(&aeris_layout::display_list(&lay), fonts, None)?;
+                let z = t.zoom;
+                t.surface = scale_surface(&raw, z);
+                t.title = match u {
+                    "aeris:memory" => "Memory",
+                    "about:history" => "History",
+                    "about:bookmarks" => "Bookmarks",
+                    _ => "Downloads",
+                }
+                .into();
+                t.doc_url = t.current().cloned();
+                t.live = false;
+                t.error = false;
+                self.invalidate_chrome();
+                return Ok(());
+            }
         }
         let fonts = &self.fonts;
         let r = self.tabs[self.active].load(fonts, &self.net, w, h);
         self.invalidate_chrome();
         r?;
+        if let Some(u) = self.tabs[self.active].doc_url.clone() {
+            self.record_visit(&u);
+        }
         self.follow_pending()
     }
 
@@ -860,6 +1113,8 @@ impl Browser {
             can_back: t.can_back(),
             can_forward: t.can_forward(),
             loading_error: t.error,
+            bookmarked: t.current().map(|u| self.is_bookmarked(u)).unwrap_or(false),
+            zoom: t.zoom,
         };
         ui::chrome_html(&v, self.ww)
     }
@@ -932,5 +1187,28 @@ impl Browser {
             wh.saturating_sub(CHROME_H),
         );
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    #[test]
+    fn trimming_after_an_error_restores_the_error_surface() {
+        let fonts = aeris_text::SystemFonts::load().unwrap();
+        let mut tab = Tab::new();
+        let (_, previous) = internal_layout("<body>Previous document", &fonts, 320, 200).unwrap();
+        tab.list = Some(aeris_layout::display_list(&previous));
+        tab.show_internal(&fonts, "Not loaded", "<body>Navigation failed", 320, 200)
+            .unwrap();
+        let expected = tab.surface.rgba.clone();
+        assert!(tab.trim() > 0);
+        let net = Net {
+            profile: None,
+            cookies: Default::default(),
+        };
+        tab.restore(&fonts, &net, 320, 200).unwrap();
+        assert!(tab.surface.rgba == expected);
     }
 }

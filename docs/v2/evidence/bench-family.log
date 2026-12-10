@@ -1,0 +1,17 @@
+Traceback (most recent call last):
+  File "/home/shiva/Rustanium/tools/bench-family.py", line 197, in <module>
+    raise SystemExit(main())
+                     ^^^^^^
+  File "/home/shiva/Rustanium/tools/bench-family.py", line 187, in main
+    item = trial(name, binaries[name])
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/shiva/Rustanium/tools/bench-family.py", line 130, in trial
+    if marker_visible():
+       ^^^^^^^^^^^^^^^^
+  File "/home/shiva/Rustanium/tools/bench-family.py", line 88, in marker_visible
+    screen = ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).convert("RGB")
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/shiva/.local/lib/python3.12/site-packages/PIL/ImageGrab.py", line 119, in grab
+    size, data = Image.core.grabscreen_x11(display_name)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+OSError: X get_image failed: error 8 (73, 0, 1080)

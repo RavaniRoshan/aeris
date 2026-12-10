@@ -55,6 +55,20 @@ fn shade(c: Rgba, k: f32) -> Rgba {
     Rgba(f(c.0), f(c.1), f(c.2), c.3)
 }
 
+/// The light counterpart of a 3-D border shade (CSS 2.2 §5.5: `color` lightened).
+/// Browsers (Gecko/Blink) derive the light shade by scaling toward white in a
+/// gamma-blended space; for saturated colors that lands near white. A plain
+/// linear mix toward white by 1/3 is visibly too dark (pale green instead of
+/// near-white), so use a stronger mix: `c + (255-c) * 2/3`.
+fn lighten(c: Rgba, k: f32) -> Rgba {
+    let f = |v: u8| {
+        (v as f32 + (255.0 - v as f32) * k)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    Rgba(f(c.0), f(c.1), f(c.2), c.3)
+}
+
 impl Painter<'_> {
     /// background-image tiles over the border box, positioned in the padding box.
     #[allow(clippy::too_many_arguments)]
@@ -248,17 +262,24 @@ impl Painter<'_> {
                 continue;
             }
             let c = bc[i];
-            let light = |c: Rgba| c;
+            let light = lighten(c, 2.0 / 3.0);
             let dark = shade(c, 2.0 / 3.0);
             let top_left = i == 0 || i == 3;
             match bs[i] {
                 BorderStyle::None | BorderStyle::Hidden => {}
                 BorderStyle::Solid => self.poly(&sides[i], c),
-                BorderStyle::Inset => self.poly(&sides[i], if top_left { dark } else { light(c) }),
-                BorderStyle::Outset => self.poly(&sides[i], if top_left { light(c) } else { dark }),
+                BorderStyle::Inset => self.poly(&sides[i], if top_left { dark } else { light }),
+                BorderStyle::Outset => self.poly(&sides[i], if top_left { light } else { dark }),
                 BorderStyle::Groove | BorderStyle::Ridge => {
+                    // CSS 2.2 §5.5: a groove is light inside/dark outside on top-left
+                    // sides (ridge the opposite); for other colors than black browsers
+                    // derive the pair from darkening/lightening the border color.
                     let outer_dark = (bs[i] == BorderStyle::Groove) == top_left;
-                    let (oc, ic) = if outer_dark { (dark, c) } else { (c, dark) };
+                    let (oc, ic) = if outer_dark {
+                        (dark, light)
+                    } else {
+                        (light, dark)
+                    };
                     let mid = Self::inset_quad(&sides[i], 0.5);
                     self.poly(&sides[i], oc);
                     self.poly(&mid, ic);
@@ -478,9 +499,15 @@ impl Painter<'_> {
     /// Paint `f` (at page position x, y) as a stacking context.
     fn context(&mut self, f: &Fragment, x: f32, y: f32) {
         let start = self.items.len();
-        self.decor(f, x, y);
         let mut l = Layers::default();
         self.collect(f, x, y, &mut l, &[]);
+        // CSS 2.2 Appendix E step 1: the stacking context root's own background and
+        // borders paint first, behind negative z-index children. Painting decor
+        // before collecting meant decor landed before the negative layer items were
+        // emitted below (they were appended after it), which is correct only if
+        // decor precedes them in the item stream — it does here because collect()
+        // does not emit. Keep decor first, then the layers in Appendix E order.
+        self.decor(f, x, y);
         l.neg.sort_by_key(|(z, _)| *z);
         l.pos.sort_by_key(|(z, _)| *z);
         for (_, e) in &l.neg {

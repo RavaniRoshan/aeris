@@ -957,3 +957,77 @@ fn viewport_scrolling_fragments_and_scroll_events() {
         }
     }
 }
+
+fn storage_fetcher(
+    profile: &std::rc::Rc<aeris_storage::Profile>,
+    url: &str,
+) -> aeris_content::NetFetcher {
+    let document = aeris_net::parse_url(url, None).unwrap();
+    aeris_content::NetFetcher {
+        storage: aeris_content::OriginStorage::for_document(profile.clone(), &document),
+        policy: aeris_net::Policy::default(),
+        cookies: None,
+        document,
+    }
+}
+
+#[test]
+fn storage_two_documents_preserve_committed_keys() {
+    use aeris_content::ResourceFetcher;
+    let dir = std::env::temp_dir().join(format!("aeris-storage-tabs-{}", std::process::id()));
+    let p = std::rc::Rc::new(aeris_storage::Profile::open(&dir).unwrap());
+    let a = storage_fetcher(&p, "https://example.test/a");
+    let b = storage_fetcher(&p, "https://example.test/b");
+    assert!(a.storage_load().unwrap().is_empty());
+    assert!(b.storage_set("b", Some("2")));
+    assert!(a.storage_set("a", Some("1")));
+    assert_eq!(
+        storage_fetcher(&p, "https://example.test/c")
+            .storage_load()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(b.storage_clear());
+    assert!(a.storage_load().unwrap().is_empty());
+    drop((a, b, p));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn storage_corrupt_legacy_record_is_preserved() {
+    use aeris_content::ResourceFetcher;
+    let dir = std::env::temp_dir().join(format!("aeris-storage-corrupt-{}", std::process::id()));
+    let p = std::rc::Rc::new(aeris_storage::Profile::open(&dir).unwrap());
+    let origin = "https://example.test";
+    let filename: String = origin.bytes().map(|b| format!("{b:02x}")).collect();
+    let path = dir.join("local-storage").join(filename);
+    let a = storage_fetcher(&p, origin);
+    for bytes in [
+        b"ok\tx\nbroken\n".as_slice(),
+        b"k\t\\q\n",
+        b"k\tv",
+        b"k\tx\nk\ty\n",
+        b"k\t\xff\n",
+        b"#aeris-local-storage 9\n",
+    ] {
+        std::fs::write(&path, bytes).unwrap();
+        assert!(a.storage_load().is_none());
+        assert!(!a.storage_set("k", Some("new")));
+        assert!(!a.storage_clear());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+    drop((a, p));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn storage_local_files_lack_shared_authority() {
+    let dir = std::env::temp_dir().join(format!("aeris-storage-file-{}", std::process::id()));
+    let p = std::rc::Rc::new(aeris_storage::Profile::open(&dir).unwrap());
+    assert!(storage_fetcher(&p, "file:///tmp/document.html")
+        .storage
+        .is_none());
+    drop(p);
+    std::fs::remove_dir_all(dir).unwrap();
+}

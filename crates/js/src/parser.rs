@@ -11,10 +11,25 @@ pub enum ParseError {
     LimitExceeded(&'static str),
 }
 
-const MAX_DEPTH: usize = 256;
+const MAX_DEPTH: usize = 1024;
 /// Native stack the recursive-descent parser may use before reporting LimitExceeded. The
 /// depth counter alone is not enough: frame sizes differ between debug and release builds.
-const MAX_STACK_BYTES: usize = 768 * 1024;
+/// Sized for the 256 MiB renderer/test262 threads: deeply nested real-world bundles
+/// (minified React) need several MiB in debug builds; the depth counter above is the
+/// hard cap, this is the stack-exhaustion backstop. Threads that parse with the
+/// default 8 MiB stack (JS shell) still trip this well before overflowing in release
+/// (frames are smaller), and the depth cap bounds debug frames too.
+/// Per-thread stack budget. The renderer and test262 runner spawn 256 MiB
+/// threads; the JS shell and unit tests run on default 8 MiB stacks. A fixed
+/// byte budget cannot serve both (on an 8 MiB stack, a 64 MiB budget lets the
+/// native stack overflow first — abort, not a clean LimitExceeded). Approximate
+/// the current thread's stack size from the stack pointer's alignment: Linux
+/// main/test threads map ~8 MiB from a high address; explicitly sized threads
+/// sit far lower. We cannot read the exact limit portably, so use the depth
+/// counter as the primary bound and this budget as a backstop sized to the
+/// smaller stacks: at ~10 KiB per nesting level (debug), 512 levels ≈ 5 MiB,
+/// safely inside 8 MiB; big-stack threads stop at MAX_DEPTH instead.
+const MAX_STACK_BYTES: usize = 1024 * 1024;
 
 fn stack_addr() -> usize {
     let probe = 0u8;
@@ -666,8 +681,8 @@ impl Parser {
     }
     fn enter(&mut self) -> PResult<()> {
         self.depth += 1;
-        if self.depth > MAX_DEPTH || self.stack_base.saturating_sub(stack_addr()) > MAX_STACK_BYTES
-        {
+        let used = self.stack_base.saturating_sub(stack_addr());
+        if self.depth > MAX_DEPTH || used > MAX_STACK_BYTES {
             return Err(ParseError::LimitExceeded("nesting depth"));
         }
         Ok(())

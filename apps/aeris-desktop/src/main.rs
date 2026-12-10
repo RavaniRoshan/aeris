@@ -64,6 +64,7 @@ fn main() -> ExitCode {
         }
     };
     let mut b = Browser::new(fonts, 800, 600);
+    b.load_profile_lists();
     if let Some(t) = &target {
         match ui::resolve_input(t) {
             Ok(u) => b.tab().navigate(u),
@@ -209,15 +210,21 @@ fn main() -> ExitCode {
                             reload = true;
                         }
                         0x77 | 0x57 => {
-                            b.tabs.remove(b.active);
-                            if b.tabs.is_empty() {
+                            if mods.shift {
+                                // Ctrl+Shift+T: restore closed tab.
+                                if b.restore_closed_tab() {
+                                    b.editing = None;
+                                    reload = true;
+                                }
+                            } else if !b.close_active_tab() {
                                 return ExitCode::SUCCESS;
+                            } else {
+                                b.editing = None;
+                                if let Err(e) = b.activate(b.active) {
+                                    eprintln!("error: {e}");
+                                }
+                                redraw = true;
                             }
-                            b.editing = None;
-                            if let Err(e) = b.activate(b.active) {
-                                eprintln!("error: {e}");
-                            }
-                            redraw = true;
                         }
                         0xff09 | 0xfe20 => {
                             let n = b.tabs.len();
@@ -236,6 +243,68 @@ fn main() -> ExitCode {
                             let cur = b.tab().current().map(|u| u.to_string()).unwrap_or_default();
                             b.editing = Some((cur, true));
                             redraw = true;
+                        }
+                        0x72 | 0x52 => reload = true, // Ctrl+R
+                        0x66 | 0x46 => {
+                            // Ctrl+F: find-in-page is not implemented; focus the
+                            // address bar so the input is never lost silently.
+                            let cur = b.tab().current().map(|u| u.to_string()).unwrap_or_default();
+                            b.editing = Some((cur, true));
+                            redraw = true;
+                        }
+                        0x64 | 0x44 => {
+                            // Ctrl+D: bookmark toggle (persisted in profile).
+                            if let Some(u) = b.tab().current().cloned() {
+                                b.bookmark_toggle(&u);
+                            }
+                            redraw = true;
+                        }
+                        0x31..=0x38 => {
+                            // Ctrl+1..Ctrl+8: select tab.
+                            let idx = (sym - 0x31) as usize;
+                            if idx < b.tabs.len() {
+                                b.editing = None;
+                                if let Err(e) = b.activate(idx) {
+                                    eprintln!("error: {e}");
+                                }
+                                redraw = true;
+                            }
+                        }
+                        0x39 => {
+                            // Ctrl+9: last tab.
+                            let idx = b.tabs.len() - 1;
+                            b.editing = None;
+                            if let Err(e) = b.activate(idx) {
+                                eprintln!("error: {e}");
+                            }
+                            redraw = true;
+                        }
+                        0x2b | 0x3d => {
+                            // Ctrl+= / Ctrl++ (zoom in): scale page raster.
+                            b.tab_mut().zoom = (b.tab().zoom * 1.2).min(3.0);
+                            reload = true;
+                        }
+                        0x2d => {
+                            // Ctrl+- (zoom out).
+                            b.tab_mut().zoom = (b.tab().zoom / 1.2).max(0.33);
+                            reload = true;
+                        }
+                        0x30 => {
+                            // Ctrl+0 (reset zoom).
+                            b.tab_mut().zoom = 1.0;
+                            reload = true;
+                        }
+                        0x6a | 0x4a => {
+                            // Ctrl+J: downloads page (internal).
+                            b.tab_mut()
+                                .navigate(aeris_net::parse_url("about:downloads", None).unwrap());
+                            reload = true;
+                        }
+                        0x68 | 0x48 => {
+                            // Ctrl+H: history page (internal).
+                            b.tab_mut()
+                                .navigate(aeris_net::parse_url("about:history", None).unwrap());
+                            reload = true;
                         }
                         _ => {}
                     }

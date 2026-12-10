@@ -291,30 +291,66 @@ impl Engine<'_> {
             let row_s = self.style(g.rows[c.row].0);
             let grp = self.style(g.rows[c.row].1);
             let mut sides = [side(&cs, 0), side(&cs, 1), side(&cs, 2), side(&cs, 3)];
+            // A row group's top/bottom borders only compete on the grid lines that
+            // bound the group (CSS 2.2 §17.6.2): the top of its first row and the
+            // bottom of its last row. Interior lines never inherit them.
+            let grp_top_row = g
+                .rows
+                .iter()
+                .position(|(_, gb)| *gb == g.rows[c.row].1)
+                .unwrap_or(0);
+            let grp_bot_row = g
+                .rows
+                .iter()
+                .rposition(|(_, gb)| *gb == g.rows[c.row].1)
+                .unwrap_or(0);
+            let top_group = c.row == grp_top_row;
+            let bot_group = c.row + c.rowspan - 1 == grp_bot_row;
             // Top
             if c.row == 0 {
                 sides[0] = win(sides[0], side(&ts, 0));
-                sides[0] = win(sides[0], side(&grp, 0));
+                if top_group {
+                    sides[0] = win(sides[0], side(&grp, 0));
+                }
                 sides[0] = win(sides[0], side(&row_s, 0));
             } else if let Some(&o) = at.get(&(c.row - 1, c.col)) {
+                // The cell above may belong to the previous group: its bottom border
+                // there already carries that group's bottom. Add both groups' boundary
+                // borders on the line between them.
+                let prev_grp = self.style(g.rows[c.row - 1].1);
+                sides[0] = win(sides[0], side(&prev_grp, 2));
+                if top_group {
+                    sides[0] = win(sides[0], side(&grp, 0));
+                }
                 sides[0] = win(sides[0], side(&self.style(g.cells[o].b), 2));
                 sides[0] = win(sides[0], side(&row_s, 0));
             }
             let last_row = c.row + c.rowspan >= nrows;
             if last_row {
                 sides[2] = win(sides[2], side(&ts, 2));
-                sides[2] = win(sides[2], side(&grp, 2));
-            } else if let Some(&o) = at.get(&(c.row + c.rowspan, c.col)) {
-                sides[2] = win(sides[2], side(&self.style(g.cells[o].b), 0));
+                if bot_group {
+                    sides[2] = win(sides[2], side(&grp, 2));
+                }
+            } else {
+                if bot_group {
+                    sides[2] = win(sides[2], side(&grp, 2));
+                }
+                if let Some(&o) = at.get(&(c.row + c.rowspan, c.col)) {
+                    sides[2] = win(sides[2], side(&self.style(g.cells[o].b), 0));
+                }
             }
             if c.col == 0 {
                 sides[3] = win(sides[3], side(&ts, 3));
+                // The group's left border runs along the whole left edge (CSS 2.2
+                // §17.6.2): it competes on every row's leftmost cell.
+                sides[3] = win(sides[3], side(&grp, 3));
                 sides[3] = win(sides[3], side(&row_s, 3));
             } else if let Some(&o) = at.get(&(c.row, c.col - 1)) {
                 sides[3] = win(sides[3], side(&self.style(g.cells[o].b), 1));
             }
             if c.col + c.colspan >= g.ncols {
                 sides[1] = win(sides[1], side(&ts, 1));
+                sides[1] = win(sides[1], side(&grp, 1));
                 sides[1] = win(sides[1], side(&row_s, 1));
             } else if let Some(&o) = at.get(&(c.row, c.col + c.colspan)) {
                 sides[1] = win(sides[1], side(&self.style(g.cells[o].b), 3));
@@ -478,6 +514,11 @@ impl Engine<'_> {
             let w: f32 =
                 widths[c.col..c.col + c.colspan].iter().sum::<f32>() + hs * (c.colspan - 1) as f32;
             if collapse {
+                // Cells are laid out with half-width borders, but their heights are
+                // measured around the *full* collapsed width: the row height must
+                // include the whole border, not half of it (the other half belongs to
+                // the adjacent cell / the neighboring grid line). Zeroing the width
+                // here would lose the border from the row height entirely.
                 let mut cs = (*self.t.get(c.b).style).clone();
                 for k in 0..4 {
                     cs.border_width[k] = coll[i][k].0 / 2.0;
@@ -607,7 +648,7 @@ impl Engine<'_> {
         let mut group_frags: Vec<(BoxId, Fragment)> = vec![];
         let mut row_frags: Vec<Fragment> = vec![];
         for (ri, (r, _)) in g.rows.iter().enumerate() {
-            let rf = box_frag(
+            let mut rf = box_frag(
                 self.t,
                 *r,
                 Level::Block,
@@ -616,6 +657,15 @@ impl Engine<'_> {
                 (col_x[n] - hs - col_x[0]).max(0.0),
                 row_h[ri],
             );
+            if collapse {
+                // Row borders are folded into the collapsed cell borders; painting
+                // the row box's own borders would double-paint every grid line.
+                let mut rs = (*self.style(*r)).clone();
+                rs.border_width = [0.0; 4];
+                if let FragKind::Box { style, .. } = &mut rf.kind {
+                    *style = Rc::new(rs);
+                }
+            }
             row_frags.push(rf);
         }
         for (i, c) in g.cells.iter().enumerate() {
@@ -652,11 +702,42 @@ impl Engine<'_> {
             f.x = col_x[c.col] - col_x[0];
             f.y = 0.0;
             if collapse {
+                // The collapsed winner keeps its (width, style, color). For the 3-D
+                // styles (inset/outset/groove/ridge) the shading depends on which
+                // side of the grid line this cell sits: e.g. an outset top border
+                // winning an interior line paints its *bottom* half dark (it is the
+                // underside of the cell above's outset bottom). Baking that derived
+                // color as Solid here reproduces the browser result; top/left outer
+                // edges keep the style so paint derives light from the color.
                 let mut ps = (*self.t.get(c.b).style).clone();
                 for k in 0..4 {
                     ps.border_width[k] = coll[i][k].0;
                     ps.border_style[k] = coll[i][k].1;
                     ps.border_color[k] = coll[i][k].2;
+                }
+                // Interior lines: browsers paint the collapsed winner's border
+                // color unshaded (3-D shading only applies to the outer edges of
+                // the table, where the winning cell side paints light/dark per
+                // paint.rs). Forcing Solid here stops paint.rs from shading an
+                // interior line whose style happens to be inset/outset/groove.
+                let interior = [
+                    c.row > 0,
+                    c.col + c.colspan < g.ncols,
+                    c.row + c.rowspan < g.rows.len(),
+                    c.col > 0,
+                ];
+                for k in 0..4 {
+                    if interior[k]
+                        && matches!(
+                            coll[i][k].1,
+                            BorderStyle::Inset
+                                | BorderStyle::Outset
+                                | BorderStyle::Groove
+                                | BorderStyle::Ridge
+                        )
+                    {
+                        ps.border_style[k] = BorderStyle::Solid;
+                    }
                 }
                 // Painted border box spans the full collapsed widths centered on grid lines.
                 f.x -= coll[i][3].0 / 2.0;
@@ -697,6 +778,16 @@ impl Engine<'_> {
                 (col_x[n] - hs - col_x[0]).max(0.0),
                 gh.max(0.0),
             );
+            if collapse {
+                // Same as rows: the group's borders compete via `collapsed()` and
+                // are painted by the cells; the group box itself must not repaint
+                // them (that double-painted every boundary line).
+                let mut gs = (*self.style(gb)).clone();
+                gs.border_width = [0.0; 4];
+                if let FragKind::Box { style, .. } = &mut gf.kind {
+                    *style = Rc::new(gs);
+                }
+            }
             for _ in start..ri {
                 let mut rf = rows_iter.next().unwrap();
                 rf.x -= gf.x;

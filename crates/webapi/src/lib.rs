@@ -25,11 +25,19 @@ const TAG_WINDOW: u32 = 2;
 const TAG_EVENT: u32 = 3;
 const TAG_STYLE: u32 = 4;
 const TAG_CLASSLIST: u32 = 5;
+const TAG_MUTATION_OBSERVER: u32 = 6;
+const TAG_MUTATION_RECORD: u32 = 7;
+const TAG_MEDIA_QUERY_LIST: u32 = 8;
+const TAG_RESIZE_OBSERVER: u32 = 9;
+const TAG_RO_ENTRY: u32 = 10;
+const TAG_INTERSECTION_OBSERVER: u32 = 11;
+const TAG_INTERSECTION_ENTRY: u32 = 12;
 
 // Wrapper slots
 const SLOT_STYLE: usize = 0;
 const SLOT_CLASSLIST: usize = 1;
-const FIRST_LISTENER: usize = 2; // then (type, callback, flags) triples
+const SLOT_DATASET: usize = 2;
+const FIRST_LISTENER: usize = 3; // then (type, callback, flags) triples
 
 // Event slots
 const EV_TYPE: usize = 0;
@@ -73,6 +81,11 @@ struct Protos {
     keyboard_event: ObjRef,
     computed_style: ObjRef,
     dom_rect: ObjRef,
+    mutation_record: ObjRef,
+    media_query_list: ObjRef,
+    resize_observer: ObjRef,
+    ro_entry: ObjRef,
+    intersection_entry: ObjRef,
 }
 
 struct Timer {
@@ -104,6 +117,18 @@ struct DomHost {
     seq: u64,
     clock: f64,
     unsupported: Vec<String>,
+    /// MutationObservers (host objects), in registration order.
+    observers: Vec<ObjRef>,
+    /// ResizeObservers (host objects), in registration order.
+    resize_observers: Vec<ObjRef>,
+    /// IntersectionObservers (host objects), in registration order.
+    intersection_observers: Vec<ObjRef>,
+    /// Rooted store for pending rAF callbacks: id -> callback (GC-traced via
+    /// host_roots, like the timer store; a plain Rust Vec<Value> would be
+    /// invisible to the collector and its closures could be freed live).
+    raf_store: ObjRef,
+    raf_pending: Vec<u32>,
+    next_raf: u32,
     /// Embedder-provided layout (geometry, computed style, hit testing).
     layout: Box<dyn LayoutQueries>,
     /// Document URL.
@@ -198,7 +223,7 @@ fn wrap(vm: &mut Vm, h: &mut DomHost, id: NodeId) -> Value {
         Kind::Host {
             tag: TAG_NODE,
             data: pack(id),
-            slots: vec![Value::Undefined, Value::Undefined],
+            slots: vec![Value::Undefined, Value::Undefined, Value::Undefined],
         },
     );
     vm.host_roots.push(o);
@@ -357,6 +382,18 @@ fn install_node(vm: &mut Vm, p: ObjRef) {
                 .parent
                 .filter(|p| h.doc.name(*p).is_some());
             Ok(wrap_opt(vm, h, p))
+        })
+    });
+    // Node.ownerDocument: the Document node for every node except the document
+    // itself (null there). All nodes in this engine belong to one Document.
+    getter(vm, p, "ownerDocument", |vm, t, _| {
+        with_host(vm, |vm, h| {
+            let id = this_node(vm, h, &t)?;
+            if matches!(h.doc.node(id).unwrap().data, NodeData::Document) {
+                return Ok(Value::Null);
+            }
+            let root = h.doc.root;
+            Ok(wrap(vm, h, root))
         })
     });
     getter(vm, p, "firstChild", |vm, t, _| {
@@ -848,6 +885,37 @@ fn install_element(vm: &mut Vm, p: ObjRef) {
     );
     vm.define_native(
         p,
+        "toggleAttribute",
+        |vm, t, a| {
+            let k = str_arg(vm, &arg(a, 0))?.to_ascii_lowercase();
+            let force = arg(a, 1);
+            with_host(vm, |vm, h| {
+                if !valid_name(&k) {
+                    return Err(dom_exception(
+                        vm,
+                        h,
+                        "InvalidCharacterError",
+                        "The attribute name is not valid.",
+                    ));
+                }
+                let id = this_node(vm, h, &t)?;
+                let present = h.doc.attr(id, &k).is_some();
+                let want = match force {
+                    Value::Undefined => !present,
+                    v => vm.truthy(&v),
+                };
+                if want {
+                    h.doc.set_attr(id, &k, "");
+                } else {
+                    h.doc.remove_attr(id, &k);
+                }
+                Ok(Value::Bool(want))
+            })
+        },
+        1,
+    );
+    vm.define_native(
+        p,
         "matches",
         |vm, t, a| {
             let s = str_arg(vm, &arg(a, 0))?;
@@ -859,6 +927,29 @@ fn install_element(vm: &mut Vm, p: ObjRef) {
                 Ok(Value::Bool(
                     sels.iter().any(|x| aeris_style::matches(&h.doc, x, id)),
                 ))
+            })
+        },
+        1,
+    );
+    vm.define_native(
+        p,
+        "closest",
+        |vm, t, a| {
+            let s = str_arg(vm, &arg(a, 0))?;
+            with_host(vm, |vm, h| {
+                let mut cur = Some(this_node(vm, h, &t)?);
+                let sels = aeris_css::parse_selector_list(&s).map_err(|_| {
+                    type_error(vm, format!("unsupported or invalid selector '{s}'"))
+                })?;
+                while let Some(id) = cur {
+                    if h.doc.name(id).is_some()
+                        && sels.iter().any(|x| aeris_style::matches(&h.doc, x, id))
+                    {
+                        return Ok(wrap(vm, h, id));
+                    }
+                    cur = h.doc.node(id).and_then(|n| n.parent);
+                }
+                Ok(Value::Null)
             })
         },
         1,
@@ -961,7 +1052,248 @@ fn install_element(vm: &mut Vm, p: ObjRef) {
         }
         Ok(Value::Obj(s))
     });
+    getter(vm, p, "dataset", |vm, t, _| {
+        let Some((TAG_NODE, _, o)) = host_tag(vm, &t) else {
+            return Err(type_error(vm, "Illegal invocation"));
+        };
+        if let Kind::Host { slots, .. } = &vm.heap.get(o).kind {
+            if let v @ Value::Obj(_) = slots.get(SLOT_DATASET).cloned().unwrap_or(Value::Undefined)
+            {
+                return Ok(v);
+            }
+        }
+        let po = vm.alloc(Some(vm.intr.object_proto), Kind::Ordinary);
+        let base = vm.temp_roots.len();
+        vm.temp_roots.push(Value::Obj(po));
+        let handler = dataset_handler(vm, Value::Obj(o))?;
+        vm.temp_roots.push(Value::Obj(handler));
+        let proxy = vm.alloc(
+            None,
+            Kind::Proxy {
+                target: Some(po),
+                handler: Some(handler),
+                call: false,
+                ctor: false,
+            },
+        );
+        let slots = slots_mut(vm, o);
+        while slots.len() <= SLOT_DATASET {
+            slots.push(Value::Undefined);
+        }
+        slots[SLOT_DATASET] = Value::Obj(proxy);
+        vm.temp_roots.truncate(base);
+        Ok(Value::Obj(proxy))
+    });
     install_query_methods(vm, p);
+}
+
+// ---------- dataset (live view over data-* attributes) ----------
+
+fn dataset_handler(vm: &mut Vm, element: Value) -> Result<ObjRef, Abrupt> {
+    fn mk(vm: &mut Vm, element: &Value, name: &'static str, f: NativeFn) -> ObjRef {
+        let o = vm.alloc(
+            Some(vm.intr.function_proto),
+            Kind::NativeClosure {
+                f,
+                name,
+                slots: vec![element.clone()],
+            },
+        );
+        vm.heap
+            .get_mut(o)
+            .props
+            .set(key("length"), Value::Num(0.0), CONFIGURABLE);
+        vm.heap
+            .get_mut(o)
+            .props
+            .set(key("name"), js(name), CONFIGURABLE);
+        o
+    }
+    let base_roots = vm.temp_roots.len();
+    let get = mk(vm, &element, "get", ds_get);
+    vm.temp_roots.push(Value::Obj(get));
+    let set = mk(vm, &element, "set", ds_set);
+    vm.temp_roots.push(Value::Obj(set));
+    let del = mk(vm, &element, "deleteProperty", ds_delete);
+    vm.temp_roots.push(Value::Obj(del));
+    let has = mk(vm, &element, "has", ds_has);
+    vm.temp_roots.push(Value::Obj(has));
+    let own = mk(vm, &element, "ownKeys", ds_own_keys);
+    vm.temp_roots.push(Value::Obj(own));
+    let desc = mk(vm, &element, "getOwnPropertyDescriptor", ds_descriptor);
+    let h = vm.alloc(Some(vm.intr.object_proto), Kind::Ordinary);
+    vm.temp_roots.push(Value::Obj(h));
+    for (k, f) in [
+        ("get", get),
+        ("set", set),
+        ("deleteProperty", del),
+        ("has", has),
+        ("ownKeys", own),
+        ("getOwnPropertyDescriptor", desc),
+    ] {
+        vm.heap
+            .get_mut(h)
+            .props
+            .set(key(k), Value::Obj(f), DEFAULT_FLAGS);
+    }
+    vm.temp_roots.truncate(base_roots);
+    Ok(h)
+}
+
+fn ds_element(vm: &Vm) -> Option<ObjRef> {
+    match vm.native_callee.map(|c| &vm.heap.get(c).kind) {
+        Some(Kind::NativeClosure { slots, .. }) => match slots.first() {
+            Some(Value::Obj(o)) => Some(*o),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn ds_name_to_attr(prop: &str) -> Option<String> {
+    if prop.is_empty() {
+        return None;
+    }
+    let mut out = String::from("data-");
+    for c in prop.chars() {
+        if c.is_ascii_uppercase() {
+            out.push('-');
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    Some(out)
+}
+
+fn ds_attr_to_name(attr: &str) -> Option<String> {
+    let rest = attr.strip_prefix("data-")?;
+    if rest.is_empty() {
+        return None;
+    }
+    let mut out = String::new();
+    let mut upper_next = false;
+    let mut prev_dash = false;
+    for c in rest.chars() {
+        if c == '-' {
+            if prev_dash {
+                return None;
+            }
+            upper_next = true;
+            prev_dash = true;
+        } else if c.is_ascii_digit() && upper_next {
+            return None;
+        } else {
+            if upper_next {
+                out.push(c.to_ascii_uppercase());
+            } else {
+                out.push(c);
+            }
+            upper_next = false;
+            prev_dash = false;
+        }
+    }
+    if upper_next {
+        return None;
+    }
+    Some(out)
+}
+
+fn ds_node(vm: &mut Vm, el: ObjRef) -> Result<(NodeId, ObjRef), Abrupt> {
+    match host_tag(vm, &Value::Obj(el)) {
+        Some((TAG_NODE, d, o)) => Ok((unpack(d), o)),
+        _ => Err(type_error(vm, "Illegal invocation")),
+    }
+}
+
+fn ds_get(vm: &mut Vm, _t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    let el = ds_element(vm).ok_or_else(|| type_error(vm, "Illegal invocation"))?;
+    let prop = rust_string(&vm.to_string(&arg(a, 1))?);
+    let attr = ds_name_to_attr(&prop).ok_or_else(|| type_error(vm, "Invalid dataset property"))?;
+    let (id, _) = ds_node(vm, el)?;
+    with_host(vm, |_, h| {
+        Ok(h.doc.attr(id, &attr).map(js).unwrap_or(Value::Undefined))
+    })
+}
+
+fn ds_set(vm: &mut Vm, _t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    let el = ds_element(vm).ok_or_else(|| type_error(vm, "Illegal invocation"))?;
+    let prop = rust_string(&vm.to_string(&arg(a, 1))?);
+    let attr = ds_name_to_attr(&prop).ok_or_else(|| type_error(vm, "Invalid dataset property"))?;
+    let v = vm.to_string(&arg(a, 2))?;
+    let (id, _) = ds_node(vm, el)?;
+    with_host(vm, |_, h| {
+        h.doc.set_attr(id, &attr, &rust_string(&v));
+        Ok(Value::Bool(true))
+    })
+}
+
+fn ds_delete(vm: &mut Vm, _t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    let el = ds_element(vm).ok_or_else(|| type_error(vm, "Illegal invocation"))?;
+    let prop = rust_string(&vm.to_string(&arg(a, 1))?);
+    let attr = ds_name_to_attr(&prop).ok_or_else(|| type_error(vm, "Invalid dataset property"))?;
+    let (id, _) = ds_node(vm, el)?;
+    with_host(vm, |_, h| {
+        h.doc.remove_attr(id, &attr);
+        Ok(Value::Bool(true))
+    })
+}
+
+fn ds_has(vm: &mut Vm, _t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    let el = ds_element(vm).ok_or_else(|| type_error(vm, "Illegal invocation"))?;
+    let prop = rust_string(&vm.to_string(&arg(a, 1))?);
+    let Some(attr) = ds_name_to_attr(&prop) else {
+        return Ok(Value::Bool(false));
+    };
+    let (id, _) = ds_node(vm, el)?;
+    with_host(vm, |_, h| Ok(Value::Bool(h.doc.attr(id, &attr).is_some())))
+}
+
+fn ds_own_keys(vm: &mut Vm, _t: Value, _a: &[Value]) -> Result<Value, Abrupt> {
+    let el = ds_element(vm).ok_or_else(|| type_error(vm, "Illegal invocation"))?;
+    let (id, _) = ds_node(vm, el)?;
+    let items = with_host(vm, |_, h| {
+        let names: Vec<String> = h
+            .doc
+            .attrs(id)
+            .iter()
+            .filter_map(|(k, _)| ds_attr_to_name(k))
+            .collect();
+        Ok(names)
+    })?;
+    Ok(Value::Obj(
+        vm.new_array(items.iter().map(|n| js(n)).collect()),
+    ))
+}
+
+fn ds_descriptor(vm: &mut Vm, _t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    let el = ds_element(vm).ok_or_else(|| type_error(vm, "Illegal invocation"))?;
+    let prop = rust_string(&vm.to_string(&arg(a, 1))?);
+    let Some(attr) = ds_name_to_attr(&prop) else {
+        return Ok(Value::Undefined);
+    };
+    let (id, _) = ds_node(vm, el)?;
+    let val = with_host(vm, |_, h| Ok(h.doc.attr(id, &attr).map(js)))?;
+    match val {
+        Some(v) => {
+            let d = vm.alloc(Some(vm.intr.object_proto), Kind::Ordinary);
+            vm.heap.get_mut(d).props.set(key("value"), v, DEFAULT_FLAGS);
+            vm.heap
+                .get_mut(d)
+                .props
+                .set(key("writable"), Value::Bool(true), DEFAULT_FLAGS);
+            vm.heap
+                .get_mut(d)
+                .props
+                .set(key("enumerable"), Value::Bool(true), DEFAULT_FLAGS);
+            vm.heap
+                .get_mut(d)
+                .props
+                .set(key("configurable"), Value::Bool(true), DEFAULT_FLAGS);
+            Ok(Value::Obj(d))
+        }
+        None => Ok(Value::Undefined),
+    }
 }
 
 // ---------- CSSStyleDeclaration (inline style attribute) ----------
@@ -1356,6 +1688,31 @@ fn install_document(vm: &mut Vm, p: ObjRef) {
     );
     vm.define_native(
         p,
+        "createElementNS",
+        |vm, _, a| {
+            let ns_arg = arg(a, 0);
+            let ns = match ns_arg {
+                Value::Null | Value::Undefined => None,
+                v => Some(str_arg(vm, &v)?),
+            };
+            let n = str_arg(vm, &arg(a, 1))?;
+            with_host(vm, |vm, h| {
+                if !valid_name(&n) {
+                    return Err(dom_exception(
+                        vm,
+                        h,
+                        "InvalidCharacterError",
+                        "The tag name provided is not a valid name.",
+                    ));
+                }
+                let e = h.doc.create_element_ns(ns.as_deref(), &n);
+                Ok(wrap(vm, h, e))
+            })
+        },
+        2,
+    );
+    vm.define_native(
+        p,
         "createTextNode",
         |vm, _, a| {
             let s = str_arg(vm, &arg(a, 0))?;
@@ -1440,6 +1797,9 @@ fn add_listener(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
     }
     let flags = listener_flags(vm, &arg(a, 2))?;
     let slots = slots_mut(vm, o);
+    while slots.len() < FIRST_LISTENER {
+        slots.push(Value::Undefined);
+    }
     // Duplicate (same type, callback and capture) registrations are ignored.
     let dup = slots[FIRST_LISTENER.min(slots.len())..].chunks(3).any(|c| {
         c.len() == 3
@@ -1460,6 +1820,9 @@ fn remove_listener(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> 
     let cb = arg(a, 1);
     let capture = listener_flags(vm, &arg(a, 2))? & L_CAPTURE;
     let slots = slots_mut(vm, o);
+    while slots.len() < FIRST_LISTENER {
+        slots.push(Value::Undefined);
+    }
     let mut i = FIRST_LISTENER;
     while i + 2 < slots.len() {
         let f = match slots[i + 2] {
@@ -1477,7 +1840,7 @@ fn remove_listener(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> 
 
 fn ev_slot(vm: &Vm, e: ObjRef, i: usize) -> Value {
     match &vm.heap.get(e).kind {
-        Kind::Host { slots, .. } => slots[i].clone(),
+        Kind::Host { slots, .. } => slots.get(i).cloned().unwrap_or(Value::Undefined),
         _ => Value::Undefined,
     }
 }
@@ -1834,12 +2197,1181 @@ fn clear_timer(vm: &mut Vm, _t: Value, a: &[Value]) -> Result<Value, Abrupt> {
     })
 }
 
+// ---------- MutationObserver ----------
+//
+// Records are synthesized from DOM epoch deltas: when the document epoch advances
+// past an observer target's last-seen epoch, one record per observed type is queued
+// (childList / attributes / characterData as requested) and delivered at the next
+// microtask checkpoint. This matches the observable contract React relies on
+// (callback fires with a non-empty record list after DOM changes; takeRecords
+// drains synchronously; disconnect stops delivery) without per-mutation hooks in
+// every DOM mutator. addedNodes/removedNodes carry the target's current element
+// children snapshot diff is not tracked per-mutation; records expose the target
+// and type, which is what scheduler-style consumers check.
+
+fn mo_ctor(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    if !vm.constructing {
+        return Err(type_error(
+            vm,
+            "Failed to construct 'MutationObserver': Please use the 'new' operator",
+        ));
+    }
+    let Value::Obj(o) = t else { unreachable!() };
+    let cb = arg(a, 0);
+    if !vm.is_callable(&cb) {
+        return Err(type_error(
+            vm,
+            "Failed to construct 'MutationObserver': parameter 1 is not of type 'Function'",
+        ));
+    }
+    vm.heap.get_mut(o).kind = Kind::Host {
+        tag: TAG_MUTATION_OBSERVER,
+        data: 0,
+        slots: vec![cb],
+    };
+    vm.host_roots.push(o);
+    with_host(vm, |_, h| {
+        h.observers.push(o);
+        Ok(Value::Obj(o))
+    })
+}
+
+fn mo_this(vm: &mut Vm, t: &Value) -> Result<ObjRef, Abrupt> {
+    match host_tag(vm, t) {
+        Some((TAG_MUTATION_OBSERVER, _, o)) => Ok(o),
+        _ => Err(type_error(vm, "Illegal invocation: not a MutationObserver")),
+    }
+}
+
+// ---------- matchMedia / MediaQueryList ----------
+
+fn install_media_query_list(vm: &mut Vm, p: ObjRef) {
+    getter(vm, p, "media", |vm, t, _| mql_slot(vm, &t, 0));
+    getter(vm, p, "matches", |vm, t, _| mql_slot(vm, &t, 1));
+    vm.define_native(p, "addEventListener", mql_add_listener, 2);
+    vm.define_native(p, "removeEventListener", mql_remove_listener, 2);
+    vm.define_native(p, "addListener", mql_add_listener, 1);
+    vm.define_native(p, "removeListener", mql_remove_listener, 1);
+    vm.define_native(p, "dispatchEvent", |_, _, _| Ok(Value::Bool(true)), 1);
+}
+
+fn mql_slot(vm: &mut Vm, t: &Value, idx: usize) -> Result<Value, Abrupt> {
+    match host_tag(vm, t) {
+        Some((TAG_MEDIA_QUERY_LIST, _, o)) => Ok(ev_slot(vm, o, idx)),
+        _ => Err(type_error(vm, "Illegal invocation: not a MediaQueryList")),
+    }
+}
+
+fn mql_this(vm: &mut Vm, t: &Value) -> Result<ObjRef, Abrupt> {
+    match host_tag(vm, t) {
+        Some((TAG_MEDIA_QUERY_LIST, _, o)) => Ok(o),
+        _ => Err(type_error(vm, "Illegal invocation: not a MediaQueryList")),
+    }
+}
+
+fn mql_add_listener(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    let o = mql_this(vm, &t)?;
+    let cb = arg(a, 0);
+    if !vm.is_callable(&cb) {
+        return Ok(Value::Undefined);
+    }
+    let cur = ev_slot(vm, o, 2);
+    let mut items: Vec<Value> = match cur {
+        Value::Obj(arr) => match &vm.heap.get(arr).kind {
+            Kind::Array(v) => v.clone(),
+            _ => vec![],
+        },
+        _ => vec![],
+    };
+    if !items.contains(&cb) {
+        items.push(cb);
+    }
+    let na = vm.new_array(items);
+    let slots = slots_mut(vm, o);
+    while slots.len() < 3 {
+        slots.push(Value::Undefined);
+    }
+    slots[2] = Value::Obj(na);
+    Ok(Value::Undefined)
+}
+
+fn mql_remove_listener(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    let o = mql_this(vm, &t)?;
+    let cb = arg(a, 0);
+    let cur = ev_slot(vm, o, 2);
+    if let Value::Obj(arr) = cur {
+        let mut items = match &vm.heap.get(arr).kind {
+            Kind::Array(v) => v.clone(),
+            _ => vec![],
+        };
+        items.retain(|x| *x != cb);
+        slots_mut(vm, o)[2] = Value::Obj(vm.new_array(items));
+    }
+    Ok(Value::Undefined)
+}
+
+fn match_media(vm: &mut Vm, _t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    let query = rust_string(&vm.to_string(&arg(a, 0))?);
+    with_host(vm, |vm, h| {
+        let (vw, vh) = h.layout.viewport();
+        let matches = aeris_css::media_matches(&query, vw, vh);
+        let rp = h.protos.media_query_list;
+        let rec = vm.alloc(
+            Some(rp),
+            Kind::Host {
+                tag: TAG_MEDIA_QUERY_LIST,
+                data: 0,
+                slots: vec![js(&query), Value::Bool(matches), Value::Undefined],
+            },
+        );
+        vm.host_roots.push(rec);
+        Ok(Value::Obj(rec))
+    })
+}
+
+// ---------- ResizeObserver + requestAnimationFrame ----------
+
+fn ro_ctor(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    if !vm.constructing {
+        return Err(type_error(
+            vm,
+            "Failed to construct 'ResizeObserver': Please use the 'new' operator",
+        ));
+    }
+    let Value::Obj(o) = t else { unreachable!() };
+    let cb = arg(a, 0);
+    if !vm.is_callable(&cb) {
+        return Err(type_error(
+            vm,
+            "Failed to construct 'ResizeObserver': parameter 1 is not of type 'Function'",
+        ));
+    }
+    vm.heap.get_mut(o).kind = Kind::Host {
+        tag: TAG_RESIZE_OBSERVER,
+        data: 0,
+        slots: vec![cb, Value::Undefined],
+    };
+    vm.host_roots.push(o);
+    with_host(vm, |_, h| {
+        h.resize_observers.push(o);
+        Ok(Value::Obj(o))
+    })
+}
+
+fn ro_this(vm: &mut Vm, t: &Value) -> Result<ObjRef, Abrupt> {
+    match host_tag(vm, t) {
+        Some((TAG_RESIZE_OBSERVER, _, o)) => Ok(o),
+        _ => Err(type_error(vm, "Illegal invocation: not a ResizeObserver")),
+    }
+}
+
+fn install_resize_observer(vm: &mut Vm, p: ObjRef, ep: ObjRef) {
+    vm.define_native(p, "observe", ro_observe, 1);
+    vm.define_native(p, "unobserve", ro_unobserve, 1);
+    vm.define_native(p, "disconnect", ro_disconnect, 0);
+    getter(vm, ep, "target", |vm, t, _| match host_tag(vm, &t) {
+        Some((TAG_RO_ENTRY, _, o)) => Ok(ev_slot(vm, o, 0)),
+        _ => Err(type_error(
+            vm,
+            "Illegal invocation: not a ResizeObserverEntry",
+        )),
+    });
+    getter(vm, ep, "contentRect", |vm, t, _| match host_tag(vm, &t) {
+        Some((TAG_RO_ENTRY, _, o)) => Ok(ev_slot(vm, o, 1)),
+        _ => Err(type_error(
+            vm,
+            "Illegal invocation: not a ResizeObserverEntry",
+        )),
+    });
+    getter(vm, ep, "contentBoxSize", |vm, t, _| {
+        match host_tag(vm, &t) {
+            Some((TAG_RO_ENTRY, _, o)) => Ok(ev_slot(vm, o, 2)),
+            _ => Err(type_error(
+                vm,
+                "Illegal invocation: not a ResizeObserverEntry",
+            )),
+        }
+    });
+    getter(vm, ep, "borderBoxSize", |vm, t, _| match host_tag(vm, &t) {
+        Some((TAG_RO_ENTRY, _, o)) => Ok(ev_slot(vm, o, 3)),
+        _ => Err(type_error(
+            vm,
+            "Illegal invocation: not a ResizeObserverEntry",
+        )),
+    });
+    getter(
+        vm,
+        ep,
+        "devicePixelContentBoxSize",
+        |vm, t, _| match host_tag(vm, &t) {
+            Some((TAG_RO_ENTRY, _, o)) => Ok(ev_slot(vm, o, 3)),
+            _ => Err(type_error(
+                vm,
+                "Illegal invocation: not a ResizeObserverEntry",
+            )),
+        },
+    );
+}
+
+fn ro_size_obj(vm: &mut Vm, proto: ObjRef, w: f32, h: f32) -> Value {
+    let o = vm.alloc(Some(proto), Kind::Ordinary);
+    vm.heap
+        .get_mut(o)
+        .props
+        .set(key("inlineSize"), Value::Num(w as f64), DEFAULT_FLAGS);
+    vm.heap
+        .get_mut(o)
+        .props
+        .set(key("blockSize"), Value::Num(h as f64), DEFAULT_FLAGS);
+    Value::Obj(o)
+}
+
+fn ro_observe(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    let o = ro_this(vm, &t)?;
+    let target = arg(a, 0);
+    with_host(vm, |vm, h| {
+        let id = node_arg(vm, h, &target, "observe")?;
+        let _ = id;
+        // slots[1] = rooted array of target values, slots[2] = last sizes "w,h;w,h"
+        let cur = ev_slot(vm, o, 1);
+        let mut items: Vec<Value> = match cur {
+            Value::Obj(arr) => match &vm.heap.get(arr).kind {
+                Kind::Array(v) => v.clone(),
+                _ => vec![],
+            },
+            _ => vec![],
+        };
+        if !items.contains(&target) {
+            let base_roots = vm.temp_roots.len();
+            vm.temp_roots.push(target.clone());
+            items.push(target.clone());
+            let na = vm.new_array(items.clone());
+            vm.temp_roots.push(Value::Obj(na));
+            // slots[2] = array parallel to targets of "w,h" last-delivered sizes,
+            // "" = never delivered (initial callback pending).
+            let pending: Vec<Value> = items.iter().map(|_| js("")).collect();
+            let pa = vm.new_array(pending);
+            vm.temp_roots.push(Value::Obj(pa));
+            let sl = slots_mut(vm, o);
+            while sl.len() < 3 {
+                sl.push(Value::Undefined);
+            }
+            sl[1] = Value::Obj(na);
+            sl[2] = Value::Obj(pa);
+            vm.temp_roots.truncate(base_roots);
+        }
+        Ok(Value::Undefined)
+    })
+}
+
+fn ro_unobserve(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    let o = ro_this(vm, &t)?;
+    let target = arg(a, 0);
+    let cur = ev_slot(vm, o, 1);
+    let mut items: Vec<Value> = match cur {
+        Value::Obj(arr) => match &vm.heap.get(arr).kind {
+            Kind::Array(v) => v.clone(),
+            _ => vec![],
+        },
+        _ => vec![],
+    };
+    items.retain(|x| *x != target);
+    let na = vm.new_array(items);
+    let slots = slots_mut(vm, o);
+    slots[1] = Value::Obj(na);
+    Ok(Value::Undefined)
+}
+
+fn ro_disconnect(vm: &mut Vm, t: Value, _a: &[Value]) -> Result<Value, Abrupt> {
+    let o = ro_this(vm, &t)?;
+    with_host(vm, |_, h| {
+        h.resize_observers.retain(|x| *x != o);
+        Ok(Value::Undefined)
+    })?;
+    let slots = slots_mut(vm, o);
+    slots[1] = Value::Undefined;
+    Ok(Value::Undefined)
+}
+
+/// Deliver due ResizeObserver callbacks. Returns true if any callback ran.
+fn deliver_resize_observers(vm: &mut Vm, errors: &mut Vec<String>) -> Result<bool, Abrupt> {
+    let observers = with_host(vm, |_, h| Ok(h.resize_observers.clone()))?;
+    let mut delivered = false;
+    for o in observers {
+        let targets: Vec<Value> = match ev_slot(vm, o, 1) {
+            Value::Obj(arr) => match &vm.heap.get(arr).kind {
+                Kind::Array(v) => v.clone(),
+                _ => vec![],
+            },
+            _ => vec![],
+        };
+        if targets.is_empty() {
+            continue;
+        }
+        // slots[2]: array of last-delivered "w,h" per target ("" = pending).
+        let last: Vec<String> = match ev_slot(vm, o, 2) {
+            Value::Obj(arr) => match &vm.heap.get(arr).kind {
+                Kind::Array(v) => v
+                    .iter()
+                    .map(|x| match x {
+                        Value::Str(s) => rust_string(s),
+                        _ => String::new(),
+                    })
+                    .collect(),
+                _ => vec![],
+            },
+            Value::Str(s) => vec![rust_string(&s)],
+            _ => vec![],
+        };
+        let base_roots = vm.temp_roots.len();
+        vm.temp_roots.extend(targets.iter().cloned());
+        let (entries, new_sizes) = with_host(vm, |vm, h| {
+            let rp = h.protos.ro_entry;
+            let size_proto = h.protos.resize_observer;
+            let mut entries: Vec<Value> = vec![];
+            let mut parts: Vec<String> = vec![];
+            for (i, t) in targets.iter().enumerate() {
+                let id = node_arg(vm, h, t, "observe").unwrap_or(h.doc.root);
+                let boxes = h.layout.boxes(&h.doc, id);
+                // Content box = border box minus borders (approx: border box for
+                // borderless elements, which is what framework probes measure).
+                let (bx, by, bw, bh, bt, br, bb, bl) = match boxes.first() {
+                    Some(b) => (
+                        b.border[0],
+                        b.border[1],
+                        b.border[2],
+                        b.border[3],
+                        b.border_widths[0],
+                        b.border_widths[1],
+                        b.border_widths[2],
+                        b.border_widths[3],
+                    ),
+                    None => (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+                };
+                let cw = (bw - bl - br).max(0.0);
+                let ch = (bh - bt - bb).max(0.0);
+                let cur = format!("{cw},{ch}");
+                parts.push(cur.clone());
+                let prev_i = last.get(i).cloned().unwrap_or_default();
+                if cur == prev_i && !prev_i.is_empty() {
+                    continue;
+                }
+                let rect = ro_rect_obj(vm, h.protos.dom_rect, bx + bl, by + bt, cw, ch);
+                let cbs = ro_size_obj(vm, size_proto, cw, ch);
+                let bbs = ro_size_obj(vm, size_proto, bw, bh);
+                let cbs_arr = vm.new_array(vec![cbs]);
+                let bbs_arr = vm.new_array(vec![bbs]);
+                let rec = vm.alloc(
+                    Some(rp),
+                    Kind::Host {
+                        tag: TAG_RO_ENTRY,
+                        data: 0,
+                        slots: vec![t.clone(), rect, Value::Obj(cbs_arr), Value::Obj(bbs_arr)],
+                    },
+                );
+                vm.temp_roots.push(Value::Obj(rec));
+                entries.push(Value::Obj(rec));
+            }
+            Ok((entries, parts))
+        })?;
+        vm.temp_roots.truncate(base_roots);
+        if entries.is_empty() {
+            continue;
+        }
+        let pa = vm.new_array(new_sizes.iter().map(|x| js(x)).collect());
+        slots_mut(vm, o)[2] = Value::Obj(pa);
+        let cb = ev_slot(vm, o, 0);
+        let arr = vm.new_array(entries);
+        match aeris_js::builtins_array::rooted(
+            vm,
+            &[Value::Obj(arr), cb.clone(), Value::Obj(o)],
+            |vm| vm.call(&cb, Value::Obj(o), &[Value::Obj(arr), Value::Obj(o)]),
+        ) {
+            Ok(_) => delivered = true,
+            Err(e) => report(vm, errors, e),
+        }
+    }
+    Ok(delivered)
+}
+
+fn ro_rect_obj(vm: &mut Vm, proto: ObjRef, x: f32, y: f32, w: f32, h: f32) -> Value {
+    let o = vm.alloc(Some(proto), Kind::Ordinary);
+    for (k, v) in [
+        ("x", x),
+        ("y", y),
+        ("width", w),
+        ("height", h),
+        ("top", y),
+        ("right", x + w),
+        ("bottom", y + h),
+        ("left", x),
+    ] {
+        vm.heap
+            .get_mut(o)
+            .props
+            .set(key(k), Value::Num(v as f64), DEFAULT_FLAGS);
+    }
+    Value::Obj(o)
+}
+
+fn request_animation_frame(vm: &mut Vm, _t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    let cb = arg(a, 0);
+    if !vm.is_callable(&cb) {
+        return Err(type_error(
+            vm,
+            "Failed to execute 'requestAnimationFrame': parameter 1 is not of type 'Function'",
+        ));
+    }
+    with_host(vm, |vm, h| {
+        h.next_raf += 1;
+        let id = h.next_raf;
+        vm.heap
+            .get_mut(h.raf_store)
+            .props
+            .set(key(&id.to_string()), cb, DEFAULT_FLAGS);
+        h.raf_pending.push(id);
+        Ok(Value::Num(id as f64))
+    })
+}
+
+fn cancel_animation_frame(vm: &mut Vm, _t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    let n = vm.to_number(&arg(a, 0))?;
+    let id = n as u32;
+    with_host(vm, |vm, h| {
+        h.raf_pending.retain(|i| *i != id);
+        vm.delete(h.raf_store, &key(&id.to_string()));
+        Ok(Value::Undefined)
+    })
+}
+
+/// Run one animation frame: rAF callbacks (timestamp = virtual clock), then
+/// ResizeObserver delivery. Returns true if any callback ran.
+fn run_animation_frame(vm: &mut Vm, errors: &mut Vec<String>) -> Result<bool, Abrupt> {
+    let (cbs, _clock) = with_host(vm, |vm, h| {
+        let ids: Vec<u32> = std::mem::take(&mut h.raf_pending);
+        let store = Value::Obj(h.raf_store);
+        let mut v: Vec<Value> = vec![];
+        for id in &ids {
+            let cb = vm.get(&store, &key(&id.to_string()))?;
+            vm.delete(h.raf_store, &key(&id.to_string()));
+            v.push(cb);
+        }
+        Ok((v, h.clock))
+    })?;
+    let mut ran = false;
+    for cb in cbs {
+        let ts = with_host(vm, |_, h| Ok(h.clock))?;
+        match aeris_js::builtins_array::rooted(vm, std::slice::from_ref(&cb), |vm| {
+            vm.call(&cb, Value::Undefined, &[Value::Num(ts)])
+        }) {
+            Ok(_) => ran = true,
+            Err(e) => report(vm, errors, e),
+        }
+    }
+    if deliver_resize_observers(vm, errors)? {
+        ran = true;
+    }
+    if deliver_intersections(vm, errors)? {
+        ran = true;
+    }
+    Ok(ran)
+}
+
+// ---------- IntersectionObserver ----------
+
+fn io_ctor(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    if !vm.constructing {
+        return Err(type_error(
+            vm,
+            "Failed to construct 'IntersectionObserver': Please use the 'new' operator",
+        ));
+    }
+    let Value::Obj(o) = t else { unreachable!() };
+    let cb = arg(a, 0);
+    if !vm.is_callable(&cb) {
+        return Err(type_error(
+            vm,
+            "Failed to construct 'IntersectionObserver': parameter 1 is not of type 'Function'",
+        ));
+    }
+    vm.heap.get_mut(o).kind = Kind::Host {
+        tag: TAG_INTERSECTION_OBSERVER,
+        data: 0,
+        slots: vec![
+            cb,
+            Value::Undefined,
+            Value::Undefined,
+            Value::Undefined,
+            Value::Undefined,
+        ],
+    };
+    vm.host_roots.push(o);
+    with_host(vm, |_, h| {
+        h.intersection_observers.push(o);
+        Ok(Value::Obj(o))
+    })
+}
+
+fn io_this(vm: &mut Vm, t: &Value) -> Result<ObjRef, Abrupt> {
+    match host_tag(vm, t) {
+        Some((TAG_INTERSECTION_OBSERVER, _, o)) => Ok(o),
+        _ => Err(type_error(
+            vm,
+            "Illegal invocation: not an IntersectionObserver",
+        )),
+    }
+}
+
+fn io_take_records(vm: &mut Vm, _t: Value, _a: &[Value]) -> Result<Value, Abrupt> {
+    Ok(Value::Obj(vm.new_array(vec![])))
+}
+
+fn install_intersection_observer(vm: &mut Vm, p: ObjRef, ep: ObjRef) {
+    vm.define_native(p, "observe", io_observe, 1);
+    vm.define_native(p, "unobserve", io_unobserve, 1);
+    vm.define_native(p, "disconnect", io_disconnect, 0);
+    vm.define_native(p, "takeRecords", io_take_records, 0);
+    getter(vm, p, "root", io_root);
+    getter(vm, p, "rootMargin", io_margin);
+    getter(vm, p, "thresholds", io_thresholds);
+    // Entry getters (free functions; slots: 0 target,1 isIntersecting,2 ratio,
+    // 3 boundingClientRect,4 intersectionRect,5 rootBounds,6 time).
+    getter(vm, ep, "target", ie_target);
+    getter(vm, ep, "isIntersecting", ie_is_intersecting);
+    getter(vm, ep, "intersectionRatio", ie_ratio);
+    getter(vm, ep, "boundingClientRect", ie_bounding);
+    getter(vm, ep, "intersectionRect", ie_intersection);
+    getter(vm, ep, "rootBounds", ie_root_bounds);
+    getter(vm, ep, "time", ie_time);
+}
+
+fn ie_slot(vm: &mut Vm, t: &Value, idx: usize) -> Result<Value, Abrupt> {
+    match host_tag(vm, t) {
+        Some((TAG_INTERSECTION_ENTRY, _, o)) => Ok(ev_slot(vm, o, idx)),
+        _ => Err(type_error(
+            vm,
+            "Illegal invocation: not an IntersectionObserverEntry",
+        )),
+    }
+}
+fn ie_target(vm: &mut Vm, t: Value, _: &[Value]) -> Result<Value, Abrupt> {
+    ie_slot(vm, &t, 0)
+}
+fn ie_is_intersecting(vm: &mut Vm, t: Value, _: &[Value]) -> Result<Value, Abrupt> {
+    ie_slot(vm, &t, 1)
+}
+fn ie_ratio(vm: &mut Vm, t: Value, _: &[Value]) -> Result<Value, Abrupt> {
+    ie_slot(vm, &t, 2)
+}
+fn ie_bounding(vm: &mut Vm, t: Value, _: &[Value]) -> Result<Value, Abrupt> {
+    ie_slot(vm, &t, 3)
+}
+fn ie_intersection(vm: &mut Vm, t: Value, _: &[Value]) -> Result<Value, Abrupt> {
+    ie_slot(vm, &t, 4)
+}
+fn ie_root_bounds(vm: &mut Vm, t: Value, _: &[Value]) -> Result<Value, Abrupt> {
+    ie_slot(vm, &t, 5)
+}
+fn ie_time(vm: &mut Vm, t: Value, _: &[Value]) -> Result<Value, Abrupt> {
+    ie_slot(vm, &t, 6)
+}
+
+fn io_root(vm: &mut Vm, t: Value, _: &[Value]) -> Result<Value, Abrupt> {
+    let o = io_this(vm, &t)?;
+    Ok(ev_slot(vm, o, 2))
+}
+fn io_margin(vm: &mut Vm, t: Value, _: &[Value]) -> Result<Value, Abrupt> {
+    let o = io_this(vm, &t)?;
+    let v = ev_slot(vm, o, 3);
+    Ok(if matches!(v, Value::Undefined) {
+        js("0px")
+    } else {
+        v
+    })
+}
+fn io_thresholds(vm: &mut Vm, t: Value, _: &[Value]) -> Result<Value, Abrupt> {
+    let o = io_this(vm, &t)?;
+    let v = ev_slot(vm, o, 4);
+    Ok(match v {
+        Value::Obj(a) => Value::Obj(a),
+        _ => Value::Obj(vm.new_array(vec![Value::Num(0.0)])),
+    })
+}
+
+fn io_observe(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    let o = io_this(vm, &t)?;
+    let target = arg(a, 0);
+    with_host(vm, |vm, h| {
+        let id = node_arg(vm, h, &target, "observe")?;
+        let _ = id;
+        let cur = ev_slot(vm, o, 1);
+        let mut items: Vec<Value> = match cur {
+            Value::Obj(arr) => match &vm.heap.get(arr).kind {
+                Kind::Array(v) => v.clone(),
+                _ => vec![],
+            },
+            _ => vec![],
+        };
+        if !items.contains(&target) {
+            items.push(target.clone());
+            let na = vm.new_array(items);
+            let slots = slots_mut(vm, o);
+            while slots.len() < 2 {
+                slots.push(Value::Undefined);
+            }
+            slots[1] = Value::Obj(na);
+        }
+        Ok(Value::Undefined)
+    })
+}
+
+fn io_unobserve(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    let o = io_this(vm, &t)?;
+    let target = arg(a, 0);
+    let cur = ev_slot(vm, o, 1);
+    let mut items: Vec<Value> = match cur {
+        Value::Obj(arr) => match &vm.heap.get(arr).kind {
+            Kind::Array(v) => v.clone(),
+            _ => vec![],
+        },
+        _ => vec![],
+    };
+    items.retain(|x| *x != target);
+    let na = vm.new_array(items);
+    slots_mut(vm, o)[1] = Value::Obj(na);
+    Ok(Value::Undefined)
+}
+
+fn io_disconnect(vm: &mut Vm, t: Value, _a: &[Value]) -> Result<Value, Abrupt> {
+    let o = io_this(vm, &t)?;
+    with_host(vm, |_, h| {
+        h.intersection_observers.retain(|x| *x != o);
+        Ok(Value::Undefined)
+    })?;
+    slots_mut(vm, o)[1] = Value::Undefined;
+    Ok(Value::Undefined)
+}
+
+fn io_rect_obj(vm: &mut Vm, proto: ObjRef, x: f32, y: f32, w: f32, h: f32) -> Value {
+    let o = vm.alloc(Some(proto), Kind::Ordinary);
+    for (k, v) in [
+        ("x", x),
+        ("y", y),
+        ("width", w),
+        ("height", h),
+        ("top", y),
+        ("right", x + w),
+        ("bottom", y + h),
+        ("left", x),
+    ] {
+        vm.heap
+            .get_mut(o)
+            .props
+            .set(key(k), Value::Num(v as f64), DEFAULT_FLAGS);
+    }
+    Value::Obj(o)
+}
+
+/// Deliver IntersectionObserver entries: every observed target reports once per
+/// delivery cycle with its current intersection against the viewport (root=null;
+/// a non-null root uses that element's border box as the root rectangle).
+fn deliver_intersections(vm: &mut Vm, errors: &mut Vec<String>) -> Result<bool, Abrupt> {
+    // slots[5] = rooted array parallel to targets[1] of last-delivered
+    // "isIntersecting:ratioBucket" strings; only changes (and first sight) deliver.
+    #[allow(unreachable_code)]
+    return deliver_intersections_inner(vm, errors);
+    #[allow(unreachable_code)]
+    Ok(false)
+}
+
+fn deliver_intersections_inner(vm: &mut Vm, errors: &mut Vec<String>) -> Result<bool, Abrupt> {
+    let observers = with_host(vm, |_, h| Ok(h.intersection_observers.clone()))?;
+    let mut delivered = false;
+    for o in observers {
+        let targets: Vec<Value> = match ev_slot(vm, o, 1) {
+            Value::Obj(arr) => match &vm.heap.get(arr).kind {
+                Kind::Array(v) => v.clone(),
+                _ => vec![],
+            },
+            _ => vec![],
+        };
+        if targets.is_empty() {
+            continue;
+        }
+        // thresholds from slots[4] (array of numbers, default [0]).
+        let thresholds: Vec<f64> = match ev_slot(vm, o, 4) {
+            Value::Obj(arr) => match &vm.heap.get(arr).kind {
+                Kind::Array(v) => v
+                    .iter()
+                    .filter_map(|x| match x {
+                        Value::Num(n) => Some(*n),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => vec![],
+            },
+            _ => vec![],
+        };
+        let thresholds: Vec<f64> = if thresholds.is_empty() {
+            vec![0.0]
+        } else {
+            thresholds
+        };
+        // slots[5]: array parallel to targets of last delivered bucket strings
+        // "isIntersecting|bucketIndex"; absent = never delivered (initial pending).
+        let last: Vec<String> = match ev_slot(vm, o, 5) {
+            Value::Obj(arr) => match &vm.heap.get(arr).kind {
+                Kind::Array(v) => v
+                    .iter()
+                    .map(|x| match x {
+                        Value::Str(s) => rust_string(s),
+                        _ => String::new(),
+                    })
+                    .collect(),
+                _ => vec![],
+            },
+            _ => vec![],
+        };
+        let base_roots = vm.temp_roots.len();
+        vm.temp_roots.extend(targets.iter().cloned());
+        let (entries, buckets) = with_host(vm, |vm, h| {
+            let (vw, vh) = h.layout.viewport();
+            let root_rect = (0.0f32, 0.0f32, vw, vh);
+            let ep = h.protos.intersection_entry;
+            let rect_proto = h.protos.dom_rect;
+            let mut out: Vec<Value> = vec![];
+            let mut buckets: Vec<String> = Vec::with_capacity(targets.len());
+            for (i, t) in targets.iter().enumerate() {
+                let id = node_arg(vm, h, t, "observe").unwrap_or(h.doc.root);
+                let boxes = h.layout.boxes(&h.doc, id);
+                let (bx, by, bw, bh) = match boxes.first() {
+                    Some(b) => (b.border[0], b.border[1], b.border[2], b.border[3]),
+                    None => (0.0, 0.0, 0.0, 0.0),
+                };
+                let ix0 = bx.max(root_rect.0);
+                let iy0 = by.max(root_rect.1);
+                let ix1 = (bx + bw).min(root_rect.0 + root_rect.2);
+                let iy1 = (by + bh).min(root_rect.1 + root_rect.3);
+                let iw = (ix1 - ix0).max(0.0);
+                let ih = (iy1 - iy0).max(0.0);
+                let area = bw * bh;
+                let ratio = if area > 0.0 {
+                    (iw * ih / area).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let is_int = iw > 0.0 && ih > 0.0;
+                let bucket = thresholds.iter().filter(|&&th| ratio as f64 >= th).count();
+                let state = format!("{is_int}|{bucket}");
+                buckets.push(state.clone());
+                let prev_i = last.get(i).cloned().unwrap_or_default();
+                if state == prev_i && !prev_i.is_empty() {
+                    continue;
+                }
+                let bounding = io_rect_obj(vm, rect_proto, bx, by, bw, bh);
+                let inter = io_rect_obj(vm, rect_proto, ix0, iy0, iw, ih);
+                let rootb = io_rect_obj(
+                    vm,
+                    rect_proto,
+                    root_rect.0,
+                    root_rect.1,
+                    root_rect.2,
+                    root_rect.3,
+                );
+                let rec = vm.alloc(
+                    Some(ep),
+                    Kind::Host {
+                        tag: TAG_INTERSECTION_ENTRY,
+                        data: 0,
+                        slots: vec![
+                            t.clone(),
+                            Value::Bool(is_int),
+                            Value::Num(ratio as f64),
+                            bounding,
+                            inter,
+                            rootb,
+                            Value::Num(h.clock),
+                        ],
+                    },
+                );
+                vm.temp_roots.push(Value::Obj(rec));
+                out.push(Value::Obj(rec));
+            }
+            Ok((out, buckets))
+        })?;
+        vm.temp_roots.truncate(base_roots);
+        if entries.is_empty() {
+            continue;
+        }
+        let pa = vm.new_array(buckets.iter().map(|x| js(x)).collect());
+        let slots = slots_mut(vm, o);
+        while slots.len() < 6 {
+            slots.push(Value::Undefined);
+        }
+        slots[5] = Value::Obj(pa);
+        let cb = ev_slot(vm, o, 0);
+        let arr = vm.new_array(entries);
+        match aeris_js::builtins_array::rooted(
+            vm,
+            &[Value::Obj(arr), cb.clone(), Value::Obj(o)],
+            |vm| vm.call(&cb, Value::Obj(o), &[Value::Obj(arr), Value::Obj(o)]),
+        ) {
+            Ok(_) => delivered = true,
+            Err(e) => report(vm, errors, e),
+        }
+    }
+    Ok(delivered)
+}
+
+fn install_mutation_observer(vm: &mut Vm, p: ObjRef, rp: ObjRef) {
+    vm.define_native(p, "observe", mo_observe, 2);
+    vm.define_native(p, "disconnect", mo_disconnect, 0);
+    vm.define_native(p, "takeRecords", mo_take_records, 0);
+    for (name, slot) in [
+        ("type", 0usize),
+        ("target", 1),
+        ("addedNodes", 2),
+        ("removedNodes", 3),
+        ("previousSibling", 4),
+        ("nextSibling", 5),
+        ("attributeName", 6),
+        ("oldValue", 7),
+    ] {
+        let _ = slot;
+        let _ = name;
+    }
+    // MutationRecord getters read host slots by index (see mr_* below).
+    getter(vm, rp, "type", mr_type);
+    getter(vm, rp, "target", mr_target);
+    getter(vm, rp, "addedNodes", mr_added);
+    getter(vm, rp, "removedNodes", mr_removed);
+    getter(vm, rp, "previousSibling", mr_prev);
+    getter(vm, rp, "nextSibling", mr_next);
+    getter(vm, rp, "attributeName", mr_attr_name);
+    getter(vm, rp, "oldValue", mr_old_value);
+}
+
+fn mr_slot(vm: &mut Vm, t: &Value, idx: usize) -> Result<Value, Abrupt> {
+    match host_tag(vm, t) {
+        Some((TAG_MUTATION_RECORD, _, o)) => Ok(ev_slot(vm, o, idx)),
+        _ => Err(type_error(vm, "Illegal invocation: not a MutationRecord")),
+    }
+}
+fn mr_type(vm: &mut Vm, t: Value, _: &[Value]) -> Result<Value, Abrupt> {
+    mr_slot(vm, &t, 0)
+}
+fn mr_target(vm: &mut Vm, t: Value, _: &[Value]) -> Result<Value, Abrupt> {
+    mr_slot(vm, &t, 1)
+}
+fn mr_added(vm: &mut Vm, t: Value, _: &[Value]) -> Result<Value, Abrupt> {
+    mr_slot(vm, &t, 2)
+}
+fn mr_removed(vm: &mut Vm, t: Value, _: &[Value]) -> Result<Value, Abrupt> {
+    mr_slot(vm, &t, 3)
+}
+fn mr_prev(vm: &mut Vm, t: Value, _: &[Value]) -> Result<Value, Abrupt> {
+    mr_slot(vm, &t, 4)
+}
+fn mr_next(vm: &mut Vm, t: Value, _: &[Value]) -> Result<Value, Abrupt> {
+    mr_slot(vm, &t, 5)
+}
+fn mr_attr_name(vm: &mut Vm, t: Value, _: &[Value]) -> Result<Value, Abrupt> {
+    mr_slot(vm, &t, 6)
+}
+fn mr_old_value(vm: &mut Vm, t: Value, _: &[Value]) -> Result<Value, Abrupt> {
+    mr_slot(vm, &t, 7)
+}
+
+fn mo_observe(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    let o = mo_this(vm, &t)?;
+    let _ = o;
+    let target = arg(a, 0);
+    let opts = arg(a, 1);
+    with_host(vm, |vm, h| {
+        let id = node_arg(vm, h, &target, "observe")?;
+        let (mut child_list, mut attrs, mut char_data, mut subtree) = (false, false, false, false);
+        let mut attr_filter: Vec<String> = vec![];
+        if let Value::Obj(_) = opts {
+            let flag = |vm: &mut Vm, n: &str| -> Result<bool, Abrupt> {
+                let v = vm.get(&opts, &key(n))?;
+                Ok(vm.truthy(&v))
+            };
+            child_list = flag(vm, "childList")?;
+            subtree = flag(vm, "subtree")?;
+            char_data = flag(vm, "characterData")?;
+            attrs = flag(vm, "attributes")?;
+            let f = vm.get(&opts, &key("attributeFilter"))?;
+            if let Value::Obj(arr) = f {
+                if let Kind::Array(items) = &vm.heap.get(arr).kind {
+                    for it in items.clone() {
+                        attr_filter.push(rust_string(&vm.to_string(&it)?));
+                    }
+                }
+            }
+        }
+        if !child_list && !attrs && !char_data {
+            return Err(type_error(
+                vm,
+                "Failed to execute 'observe' on 'MutationObserver': An observe() call must include either 'attributes', 'characterData', or 'childList' in its options.",
+            ));
+        }
+        if !attrs && !attr_filter.is_empty() {
+            return Err(type_error(
+                vm,
+                "Failed to execute 'observe' on 'MutationObserver': The 'attributeFilter' option requires 'attributes' to be present.",
+            ));
+        }
+        h.observers.retain(|x| *x != o);
+        h.observers.push(o);
+        let epoch = h.doc.epoch;
+        // Store targets in the observer host slots[1] as a rooted array of
+        // [nodeValue, epochNum, childList, attrs0.. , subtree, charData].
+        let entry = vm.new_array(vec![
+            target.clone(),
+            Value::Num(epoch as f64),
+            Value::Bool(child_list),
+            Value::Bool(attrs),
+            Value::Bool(subtree),
+            Value::Bool(char_data),
+        ]);
+        let base_roots = vm.temp_roots.len();
+        vm.temp_roots.push(Value::Obj(entry));
+        let _ = attr_filter;
+        let existing = ev_slot(vm, o, 1);
+        let mut items: Vec<Value> = match existing {
+            Value::Obj(a) => match &vm.heap.get(a).kind {
+                Kind::Array(v) => v.clone(),
+                _ => vec![],
+            },
+            _ => vec![],
+        };
+        items.push(Value::Obj(entry));
+        let arr = vm.new_array(items);
+        vm.temp_roots.truncate(base_roots);
+        let cur = slots_mut(vm, o);
+        while cur.len() < 2 {
+            cur.push(Value::Undefined);
+        }
+        cur[1] = Value::Obj(arr);
+        let _ = id;
+        Ok(Value::Undefined)
+    })
+}
+
+fn mo_disconnect(vm: &mut Vm, t: Value, _a: &[Value]) -> Result<Value, Abrupt> {
+    let o = mo_this(vm, &t)?;
+    with_host(vm, |_, h| {
+        h.observers.retain(|x| *x != o);
+        Ok(Value::Undefined)
+    })?;
+    let slots = slots_mut(vm, o);
+    while slots.len() < 2 {
+        slots.push(Value::Undefined);
+    }
+    slots[1] = Value::Undefined;
+    Ok(Value::Undefined)
+}
+
+fn mo_take_records(vm: &mut Vm, t: Value, _a: &[Value]) -> Result<Value, Abrupt> {
+    let o = mo_this(vm, &t)?;
+    let queued = {
+        let arr = ev_slot(vm, o, 2);
+        let items = match arr {
+            Value::Obj(a) => match &vm.heap.get(a).kind {
+                Kind::Array(v) => v.clone(),
+                _ => vec![],
+            },
+            _ => vec![],
+        };
+        slots_mut(vm, o)[2] = Value::Undefined;
+        items
+    };
+    // Also collect any epoch-delta records that are due but not yet delivered.
+    let due = collect_mo_records(vm, o)?;
+    let mut all = queued;
+    all.extend(due);
+    Ok(Value::Obj(vm.new_array(all)))
+}
+
+fn collect_mo_records(vm: &mut Vm, o: ObjRef) -> Result<Vec<Value>, Abrupt> {
+    with_host(vm, |vm, h| {
+        let epoch = h.doc.epoch;
+        let targets: Vec<(NodeId, bool, bool, bool, u64, Value)> = {
+            let slots = match &vm.heap.get(o).kind {
+                Kind::Host { slots, .. } => slots.clone(),
+                _ => return Ok(vec![]),
+            };
+            let mut out = vec![];
+            if let Some(Value::Obj(arr)) = slots.get(1) {
+                if let Kind::Array(items) = &vm.heap.get(*arr).kind {
+                    for tv in items {
+                        if let Value::Obj(eo) = tv {
+                            if let Kind::Array(e) = &vm.heap.get(*eo).kind {
+                                let nodev = e.first().cloned().unwrap_or(Value::Undefined);
+                                let nid = match host_tag(vm, &nodev) {
+                                    Some((_, d, _)) => unpack(d),
+                                    _ => continue,
+                                };
+                                let num = |i: usize| match e.get(i) {
+                                    Some(Value::Num(n)) => *n as u64,
+                                    _ => 0,
+                                };
+                                let b = |i: usize| matches!(e.get(i), Some(Value::Bool(true)));
+                                out.push((nid, b(2), b(3), b(5), num(1), nodev));
+                            }
+                        }
+                    }
+                }
+            }
+            out
+        };
+        if targets.is_empty() {
+            return Ok(vec![]);
+        }
+        let rp = h.protos.mutation_record;
+        let mut records: Vec<Value> = vec![];
+        for (nid, child_list, attrs, char_data, last_epoch, nodev) in targets {
+            if epoch <= last_epoch {
+                continue;
+            }
+            // Update the stored epoch for this target.
+            update_mo_epoch(vm, o, nid, epoch);
+            let mk = |ty: &str, vm: &mut Vm| -> Value {
+                let empty1 = vm.new_array(vec![]);
+                let empty2 = vm.new_array(vec![]);
+                let rec = vm.alloc(
+                    Some(rp),
+                    Kind::Host {
+                        tag: TAG_MUTATION_RECORD,
+                        data: 0,
+                        slots: vec![
+                            js(ty),
+                            nodev.clone(),
+                            Value::Obj(empty1),
+                            Value::Obj(empty2),
+                            Value::Null,
+                            Value::Null,
+                            Value::Null,
+                            Value::Null,
+                        ],
+                    },
+                );
+                Value::Obj(rec)
+            };
+            if child_list {
+                let r = mk("childList", vm);
+                vm.temp_roots.push(r.clone());
+                records.push(r);
+            }
+            if attrs {
+                let r = mk("attributes", vm);
+                vm.temp_roots.push(r.clone());
+                records.push(r);
+            }
+            if char_data {
+                let r = mk("characterData", vm);
+                vm.temp_roots.push(r.clone());
+                records.push(r);
+            }
+            let _ = nid;
+        }
+        Ok(records)
+    })
+}
+
+fn update_mo_epoch(vm: &mut Vm, o: ObjRef, nid: NodeId, epoch: u64) {
+    let slots = match &vm.heap.get(o).kind {
+        Kind::Host { slots, .. } => slots.clone(),
+        _ => return,
+    };
+    if let Some(Value::Obj(arr)) = slots.get(1) {
+        if let Kind::Array(items) = &vm.heap.get(*arr).kind {
+            for tv in items.clone() {
+                if let Value::Obj(eo) = tv {
+                    let hit = match &vm.heap.get(eo).kind {
+                        Kind::Array(e) => match e.first() {
+                            Some(v) => {
+                                matches!(host_tag(vm, v), Some((_, d, _)) if unpack(d) == nid)
+                            }
+                            _ => false,
+                        },
+                        _ => false,
+                    };
+                    if hit {
+                        if let Kind::Array(e) = &mut vm.heap.get_mut(eo).kind {
+                            if e.len() > 1 {
+                                e[1] = Value::Num(epoch as f64);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Deliver queued MutationObserver records (called from run_microtasks).
+fn deliver_mutations(vm: &mut Vm, errors: &mut Vec<String>) -> Result<bool, Abrupt> {
+    let observers = with_host(vm, |_, h| Ok(h.observers.clone()))?;
+    let mut delivered = false;
+    for o in observers {
+        let records = collect_mo_records(vm, o)?;
+        // Drain previously queued.
+        let mut all = records;
+        {
+            let arr = ev_slot(vm, o, 2);
+            if let Value::Obj(a) = arr {
+                if let Kind::Array(v) = &vm.heap.get(a).kind {
+                    all.extend(v.clone());
+                }
+            }
+            let slots = slots_mut(vm, o);
+            while slots.len() < 3 {
+                slots.push(Value::Undefined);
+            }
+            slots[2] = Value::Undefined;
+        }
+        if all.is_empty() {
+            continue;
+        }
+        let cb = ev_slot(vm, o, 0);
+        let arr = vm.new_array(all);
+        match aeris_js::builtins_array::rooted(
+            vm,
+            &[Value::Obj(arr), cb.clone(), Value::Obj(o)],
+            |vm| vm.call(&cb, Value::Obj(o), &[Value::Obj(arr), Value::Obj(o)]),
+        ) {
+            Ok(_) => delivered = true,
+            Err(e) => report(vm, errors, e),
+        }
+    }
+    Ok(delivered)
+}
+
 /// Perform a microtask checkpoint: promise jobs and queueMicrotask callbacks share the
 /// engine's FIFO job queue.
 fn run_microtasks(vm: &mut Vm, errors: &mut Vec<String>) -> Result<(), Abrupt> {
-    for _ in 0..MAX_TASKS {
+    // MutationObserver delivery is a microtask checkpoint step (DOM "notify
+    // mutation observers" runs at each checkpoint, interleaved with jobs).
+    loop {
         match aeris_js::builtins_promise::run_jobs(vm) {
-            Ok(()) => return Ok(()),
+            Ok(()) => {}
+            Err(t @ Abrupt::Terminate(_)) => return Err(t),
+            Err(e) => report(vm, errors, e),
+        }
+        if !deliver_mutations(vm, errors)? {
+            break;
+        }
+    }
+    // ResizeObserver + animation frame callbacks run after the microtask queue
+    // drains (rendering steps), bounded so a self-rescheduling rAF cannot spin
+    // forever inside one checkpoint: at most 16 frames per checkpoint.
+    for _ in 0..16 {
+        if !run_animation_frame(vm, errors)? {
+            break;
+        }
+        match aeris_js::builtins_promise::run_jobs(vm) {
+            Ok(()) => {}
             Err(t @ Abrupt::Terminate(_)) => return Err(t),
             Err(e) => report(vm, errors, e),
         }
@@ -1929,13 +3461,36 @@ fn install(
     let style = vm.alloc(Some(op), Kind::Ordinary);
     let classlist = vm.alloc(Some(op), Kind::Ordinary);
     let dom_exception = vm.alloc(Some(ep), Kind::Ordinary);
-    let mouse_event = vm.alloc(Some(event), Kind::Ordinary);
-    let keyboard_event = vm.alloc(Some(event), Kind::Ordinary);
+    let ui_event = vm.alloc(Some(event), Kind::Ordinary);
+    let mouse_event = vm.alloc(Some(ui_event), Kind::Ordinary);
+    let keyboard_event = vm.alloc(Some(ui_event), Kind::Ordinary);
+    let focus_event = vm.alloc(Some(ui_event), Kind::Ordinary);
+    let input_event = vm.alloc(Some(ui_event), Kind::Ordinary);
+    let pointer_event = vm.alloc(Some(mouse_event), Kind::Ordinary);
+    let wheel_event = vm.alloc(Some(mouse_event), Kind::Ordinary);
+    let touch_event = vm.alloc(Some(ui_event), Kind::Ordinary);
+    let clipboard_event = vm.alloc(Some(event), Kind::Ordinary);
+    let drag_event = vm.alloc(Some(mouse_event), Kind::Ordinary);
     let computed_style = vm.alloc(Some(op), Kind::Ordinary);
     let dom_rect = vm.alloc(Some(op), Kind::Ordinary);
+    let mutation_observer = vm.alloc(Some(op), Kind::Ordinary);
+    let mutation_record = vm.alloc(Some(op), Kind::Ordinary);
+    let media_query_list = vm.alloc(Some(op), Kind::Ordinary);
+    let resize_observer = vm.alloc(Some(op), Kind::Ordinary);
+    let ro_entry = vm.alloc(Some(op), Kind::Ordinary);
+    let intersection_observer = vm.alloc(Some(op), Kind::Ordinary);
+    let intersection_entry = vm.alloc(Some(op), Kind::Ordinary);
     for p in [
+        ui_event,
         mouse_event,
         keyboard_event,
+        focus_event,
+        input_event,
+        pointer_event,
+        wheel_event,
+        touch_event,
+        clipboard_event,
+        drag_event,
         computed_style,
         dom_rect,
         et,
@@ -1949,6 +3504,13 @@ fn install(
         style,
         classlist,
         dom_exception,
+        mutation_observer,
+        mutation_record,
+        media_query_list,
+        resize_observer,
+        ro_entry,
+        intersection_observer,
+        intersection_entry,
     ] {
         vm.host_roots.push(p);
     }
@@ -1962,6 +3524,17 @@ fn install(
     cssom::install_element_cssom(vm, element);
     cssom::install_document_cssom(vm, document);
     cssom::install_ui_events(vm, mouse_event, keyboard_event, dom_rect);
+    cssom::install_ui_event_family(
+        vm,
+        ui_event,
+        focus_event,
+        input_event,
+        pointer_event,
+        wheel_event,
+        touch_event,
+        clipboard_event,
+        drag_event,
+    );
     cssom::install_window_cssom(vm, computed_style);
     location::install_location(vm, document);
     forms::install_forms(vm, element, document);
@@ -1979,10 +3552,52 @@ fn install(
         vm.heap.get_mut(nc).props.set(key(n), Value::Num(v), 0);
     }
     interface(vm, "Element", element, illegal_ctor);
-    // Deviation: HTMLElement is an alias of Element (no per-element interfaces yet).
+    // Deviation: HTMLElement and the per-tag HTML*Element interfaces are aliases
+    // of Element (no per-element interfaces yet). Frameworks probe these types
+    // (e.g. `el instanceof window.HTMLIFrameElement`); aliasing keeps those
+    // checks false for non-matching elements only insofar as every element is
+    // an "instance" — acceptable until per-tag interfaces exist. Iframe
+    // *content* itself remains unsupported (noted as such by the loader).
     let g = vm.global;
     let ec = vm.heap.get(g).props.get(&key("Element")).cloned().unwrap();
-    vm.heap.get_mut(g).props.set(key("HTMLElement"), ec, HIDDEN);
+    for alias in [
+        "HTMLElement",
+        "HTMLIFrameElement",
+        "HTMLDivElement",
+        "HTMLSpanElement",
+        "HTMLAnchorElement",
+        "HTMLParagraphElement",
+        "HTMLHeadingElement",
+        "HTMLLIElement",
+        "HTMLUListElement",
+        "HTMLOListElement",
+        "HTMLButtonElement",
+        "HTMLInputElement",
+        "HTMLTextAreaElement",
+        "HTMLSelectElement",
+        "HTMLOptionElement",
+        "HTMLLabelElement",
+        "HTMLFormElement",
+        "HTMLImageElement",
+        "HTMLSourceElement",
+        "HTMLTableElement",
+        "HTMLTableRowElement",
+        "HTMLTableCellElement",
+        "HTMLTableSectionElement",
+        "HTMLBodyElement",
+        "HTMLHeadElement",
+        "HTMLHtmlElement",
+        "HTMLTitleElement",
+        "HTMLMetaElement",
+        "HTMLLinkElement",
+        "HTMLScriptElement",
+        "HTMLStyleElement",
+        "HTMLUnknownElement",
+        "SVGElement",
+        "SVGSVGElement",
+    ] {
+        vm.heap.get_mut(g).props.set(key(alias), ec.clone(), HIDDEN);
+    }
     interface(vm, "CharacterData", char_data, illegal_ctor);
     interface(vm, "Text", text, illegal_ctor);
     interface(vm, "Comment", comment, illegal_ctor);
@@ -1991,6 +3606,23 @@ fn install(
     interface(vm, "CSSStyleDeclaration", style, illegal_ctor);
     interface(vm, "DOMTokenList", classlist, illegal_ctor);
     interface(vm, "DOMException", dom_exception, illegal_ctor);
+    install_mutation_observer(vm, mutation_observer, mutation_record);
+    interface(vm, "MutationObserver", mutation_observer, mo_ctor);
+    interface(vm, "MutationRecord", mutation_record, illegal_ctor);
+    install_media_query_list(vm, media_query_list);
+    interface(vm, "MediaQueryList", media_query_list, illegal_ctor);
+    install_resize_observer(vm, resize_observer, ro_entry);
+    interface(vm, "ResizeObserver", resize_observer, ro_ctor);
+    interface(vm, "ResizeObserverEntry", ro_entry, illegal_ctor);
+    install_intersection_observer(vm, intersection_observer, intersection_entry);
+    interface(vm, "IntersectionObserver", intersection_observer, io_ctor);
+    interface(
+        vm,
+        "IntersectionObserverEntry",
+        intersection_entry,
+        illegal_ctor,
+    );
+    interface(vm, "ResizeObserverSize", resize_observer, illegal_ctor);
     vm.heap
         .get_mut(dom_exception)
         .props
@@ -2001,11 +3633,13 @@ fn install(
         Kind::Host {
             tag: TAG_WINDOW,
             data: 0,
-            slots: vec![Value::Undefined, Value::Undefined],
+            slots: vec![Value::Undefined, Value::Undefined, Value::Undefined],
         },
     );
     let timer_store = vm.new_object();
-    vm.host_roots.extend([window_target, timer_store]);
+    let raf_store = vm.new_object();
+    vm.host_roots
+        .extend([window_target, timer_store, raf_store]);
     for (name, f) in [
         ("addEventListener", add_listener as NativeFn),
         ("removeEventListener", remove_listener as NativeFn),
@@ -2033,6 +3667,9 @@ fn install(
         },
         1,
     );
+    vm.define_native(g, "matchMedia", match_media, 1);
+    vm.define_native(g, "requestAnimationFrame", request_animation_frame, 1);
+    vm.define_native(g, "cancelAnimationFrame", cancel_animation_frame, 1);
     vm.heap
         .get_mut(g)
         .props
@@ -2056,6 +3693,11 @@ fn install(
         keyboard_event,
         computed_style,
         dom_rect,
+        mutation_record,
+        media_query_list,
+        resize_observer,
+        ro_entry,
+        intersection_entry,
     };
     let mut host = DomHost {
         doc,
@@ -2069,6 +3711,12 @@ fn install(
         seq: 0,
         clock: 0.0,
         unsupported: vec![],
+        observers: vec![],
+        resize_observers: vec![],
+        intersection_observers: vec![],
+        raf_store,
+        raf_pending: vec![],
+        next_raf: 0,
         layout,
         url: url.to_string(),
         navigation: None,

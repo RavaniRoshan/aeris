@@ -1,0 +1,6 @@
+    Checking aeris-webapi v0.0.1 (/home/shiva/Rustanium/crates/webapi)
+    Checking aeris-content v0.0.1 (/home/shiva/Rustanium/crates/content)
+    Checking aeris-embed v0.0.1 (/home/shiva/Rustanium/crates/embed)
+    Checking aeris-headless v0.0.1 (/home/shiva/Rustanium/apps/aeris-headless)
+    Checking aeris-desktop v0.0.1 (/home/shiva/Rustanium/apps/aeris-desktop)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.97s

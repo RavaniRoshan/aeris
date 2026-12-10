@@ -1,0 +1,4 @@
+    Blocking waiting for file lock on build directory
+    Checking aeris-governor v0.0.1 (/home/shiva/Rustanium/crates/governor)
+    Checking aeris-desktop v0.0.1 (/home/shiva/Rustanium/apps/aeris-desktop)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.57s

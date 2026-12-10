@@ -24,10 +24,7 @@ jobs:
       - name: System setup
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q fonts-dejavu-core fonts-droid-fallback fontconfig
-          # The renderer sandbox needs unprivileged user namespaces; Ubuntu 24.04 restricts
-          # them with AppArmor by default. The renderer refuses to run unsandboxed.
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          sudo apt-get install -y -q fonts-dejavu-core fonts-droid-fallback fontconfig dpkg-dev xvfb xauth x11-xserver-utils
       - uses: actions/cache@v4
         with:
           path: |
@@ -40,7 +37,32 @@ jobs:
       - run: cargo clippy --offline --workspace --all-targets -- -D warnings
       - run: cargo test --offline --workspace
       - run: bash tools/check-deps.sh
-      - run: bash tools/test-package.sh
+      - name: Package and exercise installed binaries on a disposable local X display
+        run: xvfb-run -a sh -ec 'xhost "+si:localuser:$(id -un)"; bash tools/test-package.sh'
+
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Native MSVC core, fail-closed sandbox and offline browser verification
+        shell: pwsh
+        run: ./tools/test-package-windows.ps1
+
+  macos:
+    # Native macOS verification gate. The desktop smoke step is expected to fail
+    # until a macOS windowing/sandbox adapter exists (fail-closed by design);
+    # everything before it must pass. This job is informational-red until then.
+    runs-on: macos-14
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Native core, fail-closed sandbox and offline browser verification
+        run: bash tools/test-package-macos.sh
 
   site:
     runs-on: ubuntu-24.04

@@ -8,18 +8,62 @@
 //! counted in UTF-16 units like browsers.
 #![forbid(unsafe_code)]
 
+use std::collections::HashSet;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 pub const QUOTA_UNITS: usize = 5 * 1024 * 1024;
 
+const HEADER: &str = "#aeris-local-storage 1\n";
+// Three UTF-8 bytes per UTF-16 unit plus two delimiters per distinct (possibly empty) key.
+const MAX_DISK_BYTES: usize = HEADER.len() + 5 * QUOTA_UNITS + 2;
+
 pub struct Profile {
+    _owner: File,
+    writer: Mutex<()>,
     dir: PathBuf,
 }
 
 #[derive(Debug, PartialEq)]
 pub enum StorageError {
     Quota,
-    Io(String),
+    Io(io::ErrorKind),
+    InvalidData,
+    InUse,
+}
+
+impl From<io::Error> for StorageError {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e.kind())
+    }
+}
+
+fn remove_if_present(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+fn regular_or_missing(path: &Path) -> Result<bool, StorageError> {
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.is_file() => Ok(true),
+        Ok(_) => Err(StorageError::InvalidData),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn private_options() -> OpenOptions {
+    let mut opts = OpenOptions::new();
+    opts.write(true);
+    #[cfg(unix)]
+    opts.mode(0o600);
+    opts
 }
 
 fn units(s: &str) -> usize {
@@ -40,7 +84,7 @@ fn esc(s: &str) -> String {
     o
 }
 
-fn unesc(s: &str) -> String {
+fn unesc(s: &str) -> Result<String, StorageError> {
     let mut o = String::with_capacity(s.len());
     let mut it = s.chars();
     while let Some(c) = it.next() {
@@ -49,14 +93,16 @@ fn unesc(s: &str) -> String {
                 Some('t') => o.push('\t'),
                 Some('n') => o.push('\n'),
                 Some('r') => o.push('\r'),
-                Some(x) => o.push(x),
-                None => {}
+                Some('\\') => o.push('\\'),
+                _ => return Err(StorageError::InvalidData),
             }
+        } else if matches!(c, '\t' | '\r') {
+            return Err(StorageError::InvalidData);
         } else {
             o.push(c);
         }
     }
-    o
+    Ok(o)
 }
 
 /// One origin's storage area (insertion-ordered, like browsers' key() order in practice).
@@ -99,8 +145,37 @@ impl Profile {
     /// Open (creating) a profile directory.
     pub fn open(dir: &Path) -> Result<Profile, StorageError> {
         let ls = dir.join("local-storage");
-        std::fs::create_dir_all(&ls).map_err(|e| StorageError::Io(e.to_string()))?;
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        builder.mode(0o700);
+        builder.create(dir)?;
+        let meta = fs::symlink_metadata(dir)?;
+        if !meta.is_dir() {
+            return Err(StorageError::InvalidData);
+        }
+        #[cfg(unix)]
+        if meta.permissions().mode() & 0o022 != 0 {
+            return Err(StorageError::InvalidData);
+        }
+        builder.create(&ls)?;
+        if !fs::symlink_metadata(&ls)?.is_dir() {
+            return Err(StorageError::InvalidData);
+        }
+        #[cfg(unix)]
+        fs::set_permissions(&ls, fs::Permissions::from_mode(0o700))?;
+        let lock = ls.join(".lock");
+        regular_or_missing(&lock)?;
+        let owner = private_options().read(true).create(true).open(lock)?;
+        match owner.try_lock() {
+            Ok(()) => (),
+            Err(fs::TryLockError::WouldBlock) => return Err(StorageError::InUse),
+            Err(fs::TryLockError::Error(e)) => return Err(e.into()),
+        }
+        remove_if_present(&ls.join(".pending"))?;
         Ok(Profile {
+            _owner: owner,
+            writer: Mutex::new(()),
             dir: dir.to_path_buf(),
         })
     }
@@ -126,35 +201,90 @@ impl Profile {
         self.dir.join("local-storage").join(hex)
     }
 
-    pub fn load(&self, origin: &str) -> Area {
-        let Ok(text) = std::fs::read_to_string(self.path(origin)) else {
-            return Area::default();
-        };
-        let mut a = Area::default();
-        for line in text.lines() {
-            if let Some((k, v)) = line.split_once('\t') {
-                a.items.push((unesc(k), unesc(v)));
-            }
+    pub fn load(&self, origin: &str) -> Result<Area, StorageError> {
+        let path = self.path(origin);
+        if !regular_or_missing(&path)? {
+            return Ok(Area::default());
         }
-        a
+        let mut text = String::new();
+        File::open(path)?
+            .take((MAX_DISK_BYTES + 1) as u64)
+            .read_to_string(&mut text)?;
+        if text.len() > MAX_DISK_BYTES {
+            return Err(StorageError::Quota);
+        }
+        let records = text.strip_prefix(HEADER).unwrap_or(&text);
+        let mut area = Area::default();
+        let mut keys = HashSet::new();
+        let mut used = 0;
+        for row in records.split_inclusive('\n') {
+            let (k, v) = row
+                .strip_suffix('\n')
+                .and_then(|line| line.split_once('\t'))
+                .ok_or(StorageError::InvalidData)?;
+            let key = unesc(k)?;
+            let value = unesc(v)?;
+            if !keys.insert(k) {
+                return Err(StorageError::InvalidData);
+            }
+            used += units(&key) + units(&value);
+            if used > QUOTA_UNITS {
+                return Err(StorageError::Quota);
+            }
+            area.items.push((key, value));
+        }
+        Ok(area)
     }
 
-    pub fn save(&self, origin: &str, a: &Area) -> Result<(), StorageError> {
-        let p = self.path(origin);
-        if a.items.is_empty() {
-            let _ = std::fs::remove_file(&p);
-            return Ok(());
+    pub fn set(&self, origin: &str, key: &str, value: Option<&str>) -> Result<(), StorageError> {
+        self.update(origin, |a| a.set(key, value))
+    }
+
+    pub fn clear(&self, origin: &str) -> Result<(), StorageError> {
+        self.update(origin, |a| {
+            a.items.clear();
+            Ok(())
+        })
+    }
+
+    fn update(
+        &self,
+        origin: &str,
+        change: impl FnOnce(&mut Area) -> Result<(), StorageError>,
+    ) -> Result<(), StorageError> {
+        let _guard = self.writer.lock().map_err(|_| StorageError::InvalidData)?;
+        let mut area = self.load(origin)?;
+        change(&mut area)?;
+        self.save(origin, &area)
+    }
+
+    fn save(&self, origin: &str, area: &Area) -> Result<(), StorageError> {
+        let path = self.path(origin);
+        let directory = self.dir.join("local-storage");
+        if area.items.is_empty() {
+            remove_if_present(&path)?;
+        } else {
+            let pending = directory.join(".pending");
+            let file = private_options().create_new(true).open(&pending)?;
+            let write = || -> io::Result<()> {
+                let mut out = io::BufWriter::new(file);
+                out.write_all(HEADER.as_bytes())?;
+                for (k, v) in &area.items {
+                    writeln!(out, "{}\t{}", esc(k), esc(v))?;
+                }
+                out.flush()?;
+                out.get_ref().sync_all()?;
+                drop(out);
+                fs::rename(&pending, path)
+            };
+            if let Err(e) = write() {
+                remove_if_present(&pending)?;
+                return Err(e.into());
+            }
         }
-        let mut out = String::new();
-        for (k, v) in &a.items {
-            out.push_str(&esc(k));
-            out.push('\t');
-            out.push_str(&esc(v));
-            out.push('\n');
-        }
-        let tmp = p.with_extension("tmp");
-        std::fs::write(&tmp, out).map_err(|e| StorageError::Io(e.to_string()))?;
-        std::fs::rename(&tmp, &p).map_err(|e| StorageError::Io(e.to_string()))
+        #[cfg(unix)]
+        File::open(directory)?.sync_all()?;
+        Ok(())
     }
 }
 
@@ -166,13 +296,13 @@ mod tests {
     fn persist_escape_and_quota() {
         let dir = std::env::temp_dir().join(format!("aeris-storage-{}", std::process::id()));
         let p = Profile::open(&dir).unwrap();
-        let mut a = p.load("http://127.0.0.1:8000");
+        let mut a = p.load("http://127.0.0.1:8000").unwrap();
         assert!(a.items.is_empty());
         a.set("k\t1", Some("line\nnext \\ end")).unwrap();
         a.set("b", Some("2")).unwrap();
         a.set("b", Some("3")).unwrap();
         p.save("http://127.0.0.1:8000", &a).unwrap();
-        let b = p.load("http://127.0.0.1:8000");
+        let b = p.load("http://127.0.0.1:8000").unwrap();
         assert_eq!(
             b.items,
             vec![
@@ -181,13 +311,43 @@ mod tests {
             ]
         );
         assert!(
-            p.load("http://127.0.0.1:9000").items.is_empty(),
+            p.load("http://127.0.0.1:9000").unwrap().items.is_empty(),
             "origins are separate"
         );
         let big = "x".repeat(QUOTA_UNITS);
         assert_eq!(a.clone().set("z", Some(&big)), Err(StorageError::Quota));
         a.set("k\t1", None).unwrap();
         assert_eq!(a.items.len(), 1);
-        std::fs::remove_dir_all(&dir).ok();
+        drop(p);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn exclusive_profile_releases_lock_on_close() {
+        let dir = std::env::temp_dir().join(format!("aeris-store-lock-{}", std::process::id()));
+        let first = Profile::open(&dir).unwrap();
+        assert!(Profile::open(&dir).is_err());
+        drop(first);
+        drop(Profile::open(&dir).unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_storage_files_and_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("aeris-store-mode-{}", std::process::id()));
+        let p = Profile::open(&dir).unwrap();
+        let mut a = Area::default();
+        a.set("k", Some("v")).unwrap();
+        p.save("origin", &a).unwrap();
+        for path in [&dir, &dir.join("local-storage"), &p.path("origin")] {
+            assert_eq!(
+                std::fs::metadata(path).unwrap().permissions().mode() & 0o077,
+                0
+            );
+        }
+        drop(p);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

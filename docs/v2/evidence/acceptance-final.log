@@ -1,0 +1,21 @@
+PASS    fmt-check
+PASS    clippy
+PASS    tests
+PASS    deny-engines
+PASS    js-shell
+FAIL    test262 (see logs/acceptance-20261209T223004Z/test262.log)
+PASS    wpt-css2
+PASS    wpt-flexbox
+PASS    governor
+PASS    package
+PASS    embed
+PASS    render-scripts
+PASS    render
+PASS    desktop-smoke
+PASS    desktop-http
+PASS    desktop-link
+PASS    desktop-click
+PASS    desktop-hover
+PASS    desktop-fragment
+PASS    desktop-post
+tests: 192 passed, 0 failed, 0 ignored

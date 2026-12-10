@@ -1,0 +1,10 @@
+renderer pid=83852 seccomp=true namespaces=false
+renderer pid=83855 seccomp=true namespaces=false
+renderer pid=83858 seccomp=true namespaces=false
+smoke-governor: pids before [Some(83852), Some(83855), Some(83858)] after [Some(83852), None, Some(83858)]
+smoke-governor: journal t=279ms TrimCaches Applied tab=3 reason="Critical pressure" delta=None latency=0ms
+smoke-governor: journal t=279ms Hibernate Applied tab=3 reason="Critical pressure, idle background tab" delta=None latency=5ms
+renderer pid=83861 seccomp=true namespaces=false
+smoke-governor: restored tab pid Some(83861) surface 1689600 lifecycle Active live true
+smoke-governor: foreground kept true, background hibernated true, protected kept true, restored true
+smoke-governor: PASS

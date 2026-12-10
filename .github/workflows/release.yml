@@ -1,6 +1,4 @@
-# Release: on a version tag, build the Linux x86_64 package with SBOM and checksums, verify
-# it installs and runs, and publish a GitHub Release. Assets are unsigned (no signing keys
-# yet; see docs/goals.md G-M12).
+# Build and verify development candidates. Publication is a separate owner decision.
 name: Release
 on:
   push:
@@ -11,7 +9,7 @@ on:
         description: Existing tag to (re)build
         required: true
 permissions:
-  contents: write
+  contents: read
 jobs:
   linux-x86_64:
     runs-on: ubuntu-24.04
@@ -26,33 +24,45 @@ jobs:
       - name: System setup
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q fonts-dejavu-core fonts-droid-fallback fontconfig
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          sudo apt-get install -y -q fonts-dejavu-core fonts-droid-fallback fontconfig dpkg-dev xvfb xauth x11-xserver-utils
       - run: cargo fetch --locked
       - name: Check the tag matches the crate version
         run: |
           v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           [ "v$v" = "$TAG" ] || { echo "tag $TAG != version v$v"; exit 1; }
       - name: Build and test the package
-        run: bash tools/test-package.sh
-      - name: Collect assets
-        run: |
-          cd dist
-          tgz=$(ls aeris-*-linux-x86_64.tar.gz)
-          # Stable name for https://github.com/<repo>/releases/latest/download/ links.
-          cp "$tgz" aeris-linux-x86_64.tar.gz
-          sha256sum aeris-*.tar.gz > SHA256SUMS
-          tar -xzf "$tgz" --wildcards '*/share/doc/aeris/sbom.cdx.json' --strip-components=4
-          ls -l
-      - name: Publish release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          cd dist
-          notes="Experimental developer preview for Linux x86_64 (X11). Internet access is disabled (loopback and local files only) until the online security gate is met; no independent security audit yet; unsigned. Windows and macOS builds are not available yet. Verify with: sha256sum -c SHA256SUMS"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" aeris-*.tar.gz SHA256SUMS sbom.cdx.json --clobber
-          else
-            gh release create "$TAG" aeris-*.tar.gz SHA256SUMS sbom.cdx.json \
-              --title "Aeris $TAG (developer preview)" --notes "$notes" --prerelease
-          fi
+        run: xvfb-run -a sh -ec 'xhost "+si:localuser:$(id -un)"; bash tools/test-package.sh'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aeris-linux-x86_64-candidate
+          if-no-files-found: error
+          path: |
+            dist/*.deb
+            dist/*.tar.gz
+            dist/SHA256SUMS
+            dist/sbom.cdx.json
+  windows-x86_64:
+    # Native Windows verification gate + unsigned portable ZIP. The desktop smoke
+    # inside test-package-windows.ps1 is expected to fail until the Windows
+    # sandbox/windowing adapters land; the job is kept red on purpose (fail-closed)
+    # so a green run always means real native evidence. The ZIP artifact is only
+    # uploaded when the JS/headless parts pass (package-windows.ps1 runs after the
+    # sandbox check fails fast, so today this uploads nothing — that is the point).
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Native MSVC gate (sandbox check, JS shell, headless render, desktop smoke)
+        shell: pwsh
+        run: ./tools/test-package-windows.ps1
+      - name: Portable ZIP (only reached when the gate above passes)
+        shell: pwsh
+        run: ./tools/package-windows.ps1
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: aeris-windows-x86_64-candidate
+          if-no-files-found: warn
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS.windows

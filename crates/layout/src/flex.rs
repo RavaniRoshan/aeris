@@ -628,6 +628,6 @@ impl Engine<'_> {
         }
         let shrink = Some(self.intrinsic_content(it.b));
         let s = it.s.clone();
-        self.used_block_width(&s, &it.e, &mut m, [false; 4], cw, shrink)
+        self.used_block_width(&s, &it.e, &mut m, [false; 4], cw, false, shrink)
     }
 }

@@ -1,0 +1,45 @@
+    Checking aeris-webapi v0.0.1 (/home/shiva/Rustanium/crates/webapi)
+error: this `if` statement can be collapsed
+  --> crates/webapi/src/fetch.rs:93:9
+   |
+93 | /         if matches!(sig, Value::Obj(_)) {
+94 | |             if signal_aborted(vm, &sig) {
+95 | |                 let e = abort_reason_value(vm, &sig);
+96 | |                 return Ok(rejected(vm, e));
+97 | |             }
+98 | |         }
+   | |_________^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#collapsible_if
+   = note: `-D clippy::collapsible-if` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(clippy::collapsible_if)]`
+help: collapse nested if block
+   |
+93 ~         if matches!(sig, Value::Obj(_))
+94 ~             && signal_aborted(vm, &sig) {
+95 |                 let e = abort_reason_value(vm, &sig);
+96 |                 return Ok(rejected(vm, e));
+97 ~             }
+   |
+
+error: unnecessary use of `clone` to create a slice from a reference
+   --> crates/webapi/src/fetch.rs:614:47
+    |
+614 |             let _ = vm.call(&cb, sig.clone(), &[ev.clone()]);
+    |                                               ^^^^^^^^^^^^^ help: try: `std::slice::from_ref(&ev)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#cloned_ref_to_slice_refs
+    = note: `-D clippy::cloned-ref-to-slice-refs` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::cloned_ref_to_slice_refs)]`
+
+error: unnecessary use of `clone` to create a slice from a reference
+   --> crates/webapi/src/fetch.rs:617:49
+    |
+617 |                 let _ = vm.call(&f, cb.clone(), &[ev.clone()]);
+    |                                                 ^^^^^^^^^^^^^ help: try: `std::slice::from_ref(&ev)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#cloned_ref_to_slice_refs
+
+error: could not compile `aeris-webapi` (lib) due to 3 previous errors
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `aeris-webapi` (lib test) due to 3 previous errors

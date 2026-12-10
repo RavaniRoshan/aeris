@@ -244,3 +244,33 @@ fn hit_test_finds_topmost_element() {
     // Clipped by overflow:hidden: falls through to the root/body.
     assert_ne!(id(hit_test(&l, 5.0, 80.0)), "big");
 }
+
+#[test]
+fn p03_auto_width_centers_after_max_width_constraint() {
+    let layout = lay("<body style='margin:0'><main style='max-width:50%;box-sizing:border-box;padding:10px;margin:auto;height:40px'></main></body>");
+    let dump = lines(&layout);
+    assert!(
+        dump.iter().any(|l| l == "block <main> 200,0 400x40"),
+        "{dump:?}"
+    );
+}
+
+#[test]
+fn p03_overconstrained_blocks_use_containing_block_direction() {
+    // CSS 2 §10.3.3/§10.4: after min-width makes the box wider than its containing
+    // block, the margin calculation repeats against the *containing block's*
+    // direction: in an rtl containing block margin-left absorbs the overflow
+    // (negative used value, box overflows to the left); in an ltr containing
+    // block margin-right does, leaving margin-left at its specified value.
+    for (parent, child, margin, expected) in [
+        ("ltr", "rtl", "0 0 0 auto", -100),
+        ("ltr", "rtl", "0 8px 0 4px", 4),
+        ("rtl", "ltr", "0 0 0 auto", -100),
+        ("rtl", "ltr", "0 8px 0 4px", -108),
+    ] {
+        let layout = lay(&format!("<body style='margin:0'><section style='width:200px;direction:{parent}'><div style='direction:{child};min-width:300px;margin:{margin};height:10px'></div></section></body>"));
+        let dump = lines(&layout);
+        let geometry = format!("block <div> {expected},0 300x10");
+        assert!(dump.contains(&geometry), "{geometry}: {dump:?}");
+    }
+}

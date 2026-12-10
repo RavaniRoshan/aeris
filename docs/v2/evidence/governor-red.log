@@ -1,0 +1,22 @@
+   Compiling aeris-governor v0.0.1 (/home/shiva/Rustanium/crates/governor)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.57s
+     Running unittests src/lib.rs (target/debug/deps/aeris_governor-afd1869ed0a232b0)
+
+running 1 test
+test tests::policy_protects_and_orders ... FAILED
+
+failures:
+
+---- tests::policy_protects_and_orders stdout ----
+
+thread 'tests::policy_protects_and_orders' (132) panicked at crates/governor/src/lib.rs:561:9:
+assertion failed: !still_valid(&dec, &tabs[2], now)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::policy_protects_and_orders
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aeris-governor --lib`

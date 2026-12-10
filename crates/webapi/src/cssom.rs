@@ -447,6 +447,43 @@ fn camel(prop: &str) -> String {
 }
 
 pub(crate) fn install_window_cssom(vm: &mut Vm, computed_proto: ObjRef) {
+    // window.navigator (minimal, truthful: Aeris is its own engine).
+    {
+        let g = vm.global;
+        let nav = vm.alloc(Some(vm.intr.object_proto), Kind::Ordinary);
+        vm.host_roots.push(nav);
+        for (k, v) in [
+            ("userAgent", "Mozilla/5.0 (X11; Linux x86_64) Aeris/0.0.1"),
+            ("platform", "Linux x86_64"),
+            ("vendor", ""),
+            ("language", "en-US"),
+            ("onLine", "true"),
+        ] {
+            let val = if k == "onLine" {
+                Value::Bool(true)
+            } else {
+                js(v)
+            };
+            vm.heap.get_mut(nav).props.set(key(k), val, DEFAULT_FLAGS);
+        }
+        let langs = vm.new_array(vec![js("en-US"), js("en")]);
+        vm.heap
+            .get_mut(nav)
+            .props
+            .set(key("languages"), Value::Obj(langs), DEFAULT_FLAGS);
+        vm.heap
+            .get_mut(nav)
+            .props
+            .set(key("hardwareConcurrency"), Value::Num(4.0), DEFAULT_FLAGS);
+        vm.heap
+            .get_mut(nav)
+            .props
+            .set(key("maxTouchPoints"), Value::Num(0.0), DEFAULT_FLAGS);
+        vm.heap
+            .get_mut(g)
+            .props
+            .set(key("navigator"), Value::Obj(nav), 0);
+    }
     let g = vm.global;
     vm.define_native(
         g,
@@ -532,6 +569,107 @@ pub(crate) fn install_window_cssom(vm: &mut Vm, computed_proto: ObjRef) {
         },
         1,
     );
+    // window.performance: monotonic clock (virtual page clock, ms) + timing marks.
+    {
+        let perf = vm.alloc(Some(vm.intr.object_proto), Kind::Ordinary);
+        vm.heap
+            .get_mut(perf)
+            .props
+            .set(key("timeOrigin"), Value::Num(0.0), DEFAULT_FLAGS);
+        vm.define_native(
+            perf,
+            "now",
+            |vm, _, _| with_host(vm, |_, h| Ok(Value::Num(h.clock))),
+            0,
+        );
+        vm.define_native(
+            perf,
+            "mark",
+            |vm, _, a| {
+                let n = vm.to_string(&arg(a, 0))?;
+                with_host(vm, |vm, h| {
+                    let name = rust_string(&n);
+                    let t = h.clock;
+                    let o = vm.alloc(Some(vm.intr.object_proto), Kind::Ordinary);
+                    vm.heap
+                        .get_mut(o)
+                        .props
+                        .set(key("name"), js(&name), DEFAULT_FLAGS);
+                    vm.heap
+                        .get_mut(o)
+                        .props
+                        .set(key("startTime"), Value::Num(t), DEFAULT_FLAGS);
+                    vm.heap
+                        .get_mut(o)
+                        .props
+                        .set(key("duration"), Value::Num(0.0), DEFAULT_FLAGS);
+                    Ok(Value::Obj(o))
+                })
+            },
+            1,
+        );
+        vm.define_native(
+            perf,
+            "measure",
+            |vm, _, a| {
+                let n = vm.to_string(&arg(a, 0))?;
+                let name = rust_string(&n);
+                let o = vm.alloc(Some(vm.intr.object_proto), Kind::Ordinary);
+                vm.heap
+                    .get_mut(o)
+                    .props
+                    .set(key("name"), js(&name), DEFAULT_FLAGS);
+                let dur = with_host(vm, |_, h| Ok(h.clock)).unwrap_or(0.0);
+                vm.heap
+                    .get_mut(o)
+                    .props
+                    .set(key("startTime"), Value::Num(0.0), DEFAULT_FLAGS);
+                vm.heap
+                    .get_mut(o)
+                    .props
+                    .set(key("duration"), Value::Num(dur), DEFAULT_FLAGS);
+                Ok(Value::Obj(o))
+            },
+            1,
+        );
+        vm.define_native(
+            perf,
+            "getEntriesByType",
+            |vm, _, _| Ok(Value::Obj(vm.new_array(vec![]))),
+            1,
+        );
+        vm.define_native(
+            perf,
+            "getEntriesByName",
+            |vm, _, _| Ok(Value::Obj(vm.new_array(vec![]))),
+            1,
+        );
+        vm.define_native(
+            perf,
+            "getEntries",
+            |vm, _, _| Ok(Value::Obj(vm.new_array(vec![]))),
+            0,
+        );
+        vm.define_native(perf, "clearMarks", |_, _, _| Ok(Value::Undefined), 0);
+        vm.define_native(perf, "clearMeasures", |_, _, _| Ok(Value::Undefined), 0);
+        vm.define_native(
+            perf,
+            "clearResourceTimings",
+            |_, _, _| Ok(Value::Undefined),
+            0,
+        );
+        vm.define_native(
+            perf,
+            "setResourceTimingBufferSize",
+            |_, _, _| Ok(Value::Undefined),
+            1,
+        );
+        vm.host_roots.push(perf);
+        vm.heap
+            .get_mut(g)
+            .props
+            .set(key("performance"), Value::Obj(perf), 0);
+    }
     getter(vm, g, "innerWidth", |vm, _, _| {
         with_host(vm, |_, h| {
             Ok(Value::Num(h.layout.viewport().0.round() as f64))
@@ -693,6 +831,197 @@ pub(crate) fn install_ui_events(vm: &mut Vm, mouse: ObjRef, keyboard: ObjRef, do
     interface(vm, "MouseEvent", mouse, mouse_event_ctor);
     interface(vm, "KeyboardEvent", keyboard, keyboard_event_ctor);
     interface(vm, "DOMRect", dom_rect, illegal_ctor);
+}
+
+fn ui_event_ctor(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    let e = event_ctor(vm, t, a)?;
+    let Value::Obj(o) = e else { unreachable!() };
+    // view/detail: view is the Window (or null); detail defaults to 0.
+    let init = arg(a, 1);
+    let detail = match &init {
+        Value::Obj(_) => vm.get(&init, &key("detail"))?,
+        _ => Value::Undefined,
+    };
+    let detail = if matches!(detail, Value::Undefined) {
+        Value::Num(0.0)
+    } else {
+        Value::Num(vm.to_number(&detail)?)
+    };
+    vm.heap
+        .get_mut(o)
+        .props
+        .set(key("detail"), detail, DEFAULT_FLAGS);
+    Ok(e)
+}
+
+fn focus_event_ctor(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    let e = ui_event_ctor(vm, t, a)?;
+    let Value::Obj(o) = e else { unreachable!() };
+    let init = arg(a, 1);
+    let related = match &init {
+        Value::Obj(_) => vm.get(&init, &key("relatedTarget"))?,
+        _ => Value::Undefined,
+    };
+    let related = if matches!(related, Value::Undefined) {
+        Value::Null
+    } else {
+        related
+    };
+    vm.heap
+        .get_mut(o)
+        .props
+        .set(key("relatedTarget"), related, DEFAULT_FLAGS);
+    Ok(e)
+}
+
+fn input_event_ctor(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    let e = ui_event_ctor(vm, t, a)?;
+    let Value::Obj(o) = e else { unreachable!() };
+    let init = arg(a, 1);
+    for (name, dflt) in [
+        ("data", Value::Null),
+        ("inputType", js("")),
+        ("isComposing", Value::Bool(false)),
+    ] {
+        let v = match &init {
+            Value::Obj(_) => vm.get(&init, &key(name))?,
+            _ => Value::Undefined,
+        };
+        let v = if matches!(v, Value::Undefined) {
+            dflt
+        } else {
+            v
+        };
+        vm.heap.get_mut(o).props.set(key(name), v, DEFAULT_FLAGS);
+    }
+    Ok(e)
+}
+
+fn pointer_event_ctor(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    let e = mouse_event_ctor(vm, t, a)?;
+    let Value::Obj(o) = e else { unreachable!() };
+    let init = arg(a, 1);
+    for (name, dflt) in [
+        ("pointerId", Value::Num(0.0)),
+        ("width", Value::Num(0.0)),
+        ("height", Value::Num(0.0)),
+        ("pressure", Value::Num(0.0)),
+        ("tiltX", Value::Num(0.0)),
+        ("tiltY", Value::Num(0.0)),
+        ("pointerType", js("")),
+        ("isPrimary", Value::Bool(false)),
+    ] {
+        let v = match &init {
+            Value::Obj(_) => vm.get(&init, &key(name))?,
+            _ => Value::Undefined,
+        };
+        let v = if matches!(v, Value::Undefined) {
+            dflt
+        } else {
+            v
+        };
+        vm.heap.get_mut(o).props.set(key(name), v, DEFAULT_FLAGS);
+    }
+    Ok(e)
+}
+
+fn wheel_event_ctor(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    let e = mouse_event_ctor(vm, t, a)?;
+    let Value::Obj(o) = e else { unreachable!() };
+    init_fields(
+        vm,
+        o,
+        &arg(a, 1),
+        &[
+            ("deltaX", false),
+            ("deltaY", false),
+            ("deltaZ", false),
+            ("deltaMode", false),
+        ],
+        &[],
+    )?;
+    Ok(e)
+}
+
+fn touch_event_ctor(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    let e = ui_event_ctor(vm, t, a)?;
+    let Value::Obj(o) = e else { unreachable!() };
+    let init = arg(a, 1);
+    for name in ["touches", "targetTouches", "changedTouches"] {
+        let v = match &init {
+            Value::Obj(_) => vm.get(&init, &key(name))?,
+            _ => Value::Undefined,
+        };
+        let v = if matches!(v, Value::Undefined) {
+            Value::Obj(vm.new_array(vec![]))
+        } else {
+            v
+        };
+        vm.heap.get_mut(o).props.set(key(name), v, DEFAULT_FLAGS);
+    }
+    Ok(e)
+}
+
+fn clipboard_event_ctor(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    let e = event_ctor(vm, t, a)?;
+    let Value::Obj(o) = e else { unreachable!() };
+    let init = arg(a, 1);
+    let clip = match &init {
+        Value::Obj(_) => vm.get(&init, &key("clipboardData"))?,
+        _ => Value::Undefined,
+    };
+    let clip = if matches!(clip, Value::Undefined) {
+        Value::Null
+    } else {
+        clip
+    };
+    vm.heap
+        .get_mut(o)
+        .props
+        .set(key("clipboardData"), clip, DEFAULT_FLAGS);
+    Ok(e)
+}
+
+fn drag_event_ctor(vm: &mut Vm, t: Value, a: &[Value]) -> Result<Value, Abrupt> {
+    let e = mouse_event_ctor(vm, t, a)?;
+    let Value::Obj(o) = e else { unreachable!() };
+    let init = arg(a, 1);
+    let dnd = match &init {
+        Value::Obj(_) => vm.get(&init, &key("dataTransfer"))?,
+        _ => Value::Undefined,
+    };
+    let dnd = if matches!(dnd, Value::Undefined) {
+        Value::Null
+    } else {
+        dnd
+    };
+    vm.heap
+        .get_mut(o)
+        .props
+        .set(key("dataTransfer"), dnd, DEFAULT_FLAGS);
+    Ok(e)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn install_ui_event_family(
+    vm: &mut Vm,
+    ui: ObjRef,
+    focus: ObjRef,
+    input: ObjRef,
+    pointer: ObjRef,
+    wheel: ObjRef,
+    touch: ObjRef,
+    clipboard: ObjRef,
+    drag: ObjRef,
+) {
+    interface(vm, "UIEvent", ui, ui_event_ctor);
+    interface(vm, "FocusEvent", focus, focus_event_ctor);
+    interface(vm, "InputEvent", input, input_event_ctor);
+    interface(vm, "PointerEvent", pointer, pointer_event_ctor);
+    interface(vm, "WheelEvent", wheel, wheel_event_ctor);
+    interface(vm, "TouchEvent", touch, touch_event_ctor);
+    interface(vm, "ClipboardEvent", clipboard, clipboard_event_ctor);
+    interface(vm, "DragEvent", drag, drag_event_ctor);
 }
 
 /// A trusted mouse event created by the user agent.

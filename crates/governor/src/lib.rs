@@ -318,7 +318,7 @@ impl Governor {
                 },
                 reason,
                 requires_consent: consent,
-                expires_at: now + 10_000,
+                expires_at: now.saturating_add(10_000),
                 document_epoch: t.document_epoch,
             });
         };
@@ -409,6 +409,7 @@ impl Governor {
                         "moderate pressure, idle background tab".into(),
                         false,
                     );
+                    destructive = true;
                 }
             }
             PressureLevel::High | PressureLevel::Critical => {
@@ -450,12 +451,15 @@ impl Governor {
 
 /// Re-validate a decision against the tab's current state before executing it.
 pub fn still_valid(d: &PolicyDecision, t: &TabState, now: u64) -> bool {
-    if now > d.expires_at || d.document_epoch != t.document_epoch {
+    if t.id != d.target || now >= d.expires_at || d.document_epoch != t.document_epoch {
         return false;
     }
     match d.action {
-        Action::MarkWarm | Action::TrimCaches | Action::NotifyUser => true,
-        Action::Freeze | Action::Hibernate => !eligibility(t).protected,
+        Action::MarkWarm => !t.foreground && t.lifecycle == Lifecycle::Active,
+        Action::NotifyUser => t.foreground,
+        Action::TrimCaches | Action::Freeze | Action::Hibernate => {
+            t.lifecycle != Lifecycle::Hibernated && !eligibility(t).protected
+        }
     }
 }
 
@@ -558,6 +562,11 @@ mod tests {
             .clone();
         let mut t2 = tabs[1].clone();
         assert!(still_valid(&dec, &t2, now));
+        assert!(!still_valid(&dec, &tabs[2], now));
+        let trim = d.iter().find(|d| d.action == Action::TrimCaches).unwrap();
+        t2.foreground = true;
+        assert!(!still_valid(trim, &t2, now));
+        t2.foreground = false;
         t2.document_epoch = 2;
         assert!(!still_valid(&dec, &t2, now));
         t2.document_epoch = 1;

@@ -14,6 +14,7 @@ Command: `./target/release/aeris-js --max-steps 10000000000 bench/js/micro.js`
 | 2026-12-09 | dispatch loop + number fast path + shared string constants (805e5db) | 84 ms | 1856 ms | 568 ms | 39 ms |
 | 2026-12-09 | before fix (HEAD of modules work, 2bc1aa1), 3 runs | 96-105 ms | 2581-3389 ms | 637-686 ms | 41-45 ms |
 | 2026-12-09 | global data-property fast path, 3 runs | 74-80 ms | 912-994 ms | 466-500 ms | 32-36 ms |
+| 2026-12-09 | v2 session (03fbccf + uncommitted), 1 run | 72 ms | 863 ms | 483 ms | 31 ms |
 
 Regression found and fixed: global variable loops became about 35% slower after 805e5db. A bisect on the same machine measured loop3M at 1986-2197 ms at 94fb02c, 2201-2298 ms after TypedArrays (7f513d3), and 2578-2744 ms after the Proxy internal-method dispatch (841acc2). The cause was GetGlobal/SetGlobal doing a full prototype-chain existence check (`x_has_property`) and then a separate `get`. The fix reads and writes own data properties of the global object in place after one lookup, and keeps the spec path for accessors, missing properties and non-writable properties. Test262 after the fix: 0 regressions, 4 former timeouts now pass.
 
@@ -39,4 +40,24 @@ Machine: AMD Ryzen 7 4800H, 16 threads, 7.3 GiB RAM, Linux. Build: release, rust
 | render tests/fixtures/m2-render.html | 0.085 s | 0.288 s | 26.3 MiB |
 
 Render timings include process start, system font discovery, parse, style, layout, rasterization of the whole document height (capped) and PNG encoding. Peak RSS for long pages is dominated by the full-document raster (1024 px wide RGBA). The interactive browser rasterizes per tab in the browser process, and the renderer process memory is reported on `aeris:memory`. Not measured yet: multi-tab memory, responsiveness, energy, network, the plan's section 6 workloads, and any comparison with other browsers.
+
+## Process-family memory (PSS, one offline tab)
+
+Harness: `/tmp/family-aeris.py` (process-tree walk + `smaps_rollup` PSS sum; the repo's
+`tools/bench-family.py` paired harness is BLOCKED on this machine — see below).
+Fixture: `bench/pages/family-idle.html` (one tab, offline). Machine: WSL2 Linux x86_64,
+7.6 GiB RAM. Raw data: `docs/v2/evidence/bench-aeris-family.json`.
+
+| Run | Processes | PSS sum |
+|---|---|---|
+| 1 | 2 (browser + renderer) | 17,394 KiB |
+| 2 | 2 | 17,276 KiB |
+| 3 | 2 | 17,424 KiB |
+
+No Chromium comparison: `tools/bench-family.py` aborts in its own preflight
+(`X get_image failed` from PIL ImageGrab on this XWayland display) and the snap
+chromium cannot start (snap mount-namespace error). The paired Chrome comparison
+remains BLOCKED until a native Linux desktop with a working X11 grab (or an
+Xvfb with a writable `/tmp/.X11-unix`, which WSL2 denies) is available. No
+memory-superiority claim is made from the Aeris-only numbers.
 

@@ -1,0 +1,276 @@
+   Compiling aeris-css v0.0.1 (/home/shiva/Rustanium/crates/css)
+   Compiling aeris-layout v0.0.1 (/home/shiva/Rustanium/crates/layout)
+   Compiling aeris-text v0.0.1 (/home/shiva/Rustanium/crates/text)
+   Compiling aeris-raster v0.0.1 (/home/shiva/Rustanium/crates/raster)
+   Compiling aeris-webapi v0.0.1 (/home/shiva/Rustanium/crates/webapi)
+   Compiling aeris-ipc v0.0.1 (/home/shiva/Rustanium/crates/ipc)
+   Compiling aeris-content v0.0.1 (/home/shiva/Rustanium/crates/content)
+   Compiling aeris-wpt-reftest v0.0.1 (/home/shiva/Rustanium/tools/wpt-reftest)
+   Compiling aeris-embed v0.0.1 (/home/shiva/Rustanium/crates/embed)
+   Compiling aeris-headless v0.0.1 (/home/shiva/Rustanium/apps/aeris-headless)
+   Compiling aeris-desktop v0.0.1 (/home/shiva/Rustanium/apps/aeris-desktop)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.68s
+     Running unittests src/lib.rs (target/debug/deps/aeris_content-c496009b53ec72ae)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/renderer.rs (target/debug/deps/aeris_renderer-7304a75240668e12)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/isolation.rs (target/debug/deps/isolation-f37fdec5d131fa9e)
+
+running 18 tests
+test storage_local_files_lack_shared_authority ... ok
+test storage_corrupt_legacy_record_is_preserved ... ok
+test storage_two_documents_preserve_committed_keys ... ok
+test sandboxed_renderer_renders_with_brokered_fonts ... ok
+test crash_is_contained_to_one_renderer ... ok
+test subresources_are_fetched_by_the_browser_with_policy ... ok
+test input_events_reach_page_scripts_in_the_renderer ... ok
+test module_scripts_load_through_the_browser ... ok
+test pointer_motion_drives_hover_style_and_mouse_events ... ok
+test fetch_same_origin_and_cors ... ok
+test viewport_scrolling_fragments_and_scroll_events ... ok
+test scripts_run_inside_the_sandboxed_renderer ... ok
+test cookies_document_cookie_and_fetch_credentials ... ok
+test unsupported_content_reports_load_error ... ok
+test link_activation_and_location_request_navigation ... ok
+test local_storage_persists_per_origin ... ok
+test forms_focus_typing_toggles_and_get_submission ... ok
+test runaway_script_does_not_hang_the_browser ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.35s
+
+     Running unittests src/lib.rs (target/debug/deps/aeris_css-b40d93f0595456da)
+
+running 8 tests
+test tests::invalid_declarations_and_rules_are_dropped ... ok
+test tests::media_queries_and_imports ... ok
+test tests::parses_rules_and_declarations ... ok
+test tests::specificity ... ok
+test tests::style_attribute ... ok
+test tests::tokenizer_edge_cases ... ok
+test tests::unsupported_selectors_drop_rule ... ok
+test tests::never_panics ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running unittests src/main.rs (target/debug/deps/aeris_desktop-b6b97e5c735bd53d)
+
+running 4 tests
+test ui::dump_chrome_for_inspection ... ok
+test ui::tests::chrome_escapes_untrusted_text ... ok
+test ui::tests::address_input ... ok
+test browser::cache_tests::trimming_after_an_error_restores_the_error_surface ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+     Running unittests src/lib.rs (target/debug/deps/aeris_dom-2a03a6b65c2d0163)
+
+running 16 tests
+test tests::adoption_agency_with_furthest_block ... ok
+test tests::doctype_and_nesting ... ok
+test tests::implied_html_head_body ... ok
+test tests::list_items_and_head_elements ... ok
+test tests::noscript_in_head_depends_on_scripting ... ok
+test tests::mutation_primitives_and_errors ... ok
+test tests::quirks_mode_from_doctype_and_processing_instructions ... ok
+test tests::serialization_rules ... ok
+test tests::stale_ids_rejected ... ok
+test tests::simple_formatting_end_and_reconstruct ... ok
+test tests::stray_end_tag_ignored ... ok
+test tests::tables_and_foster_parenting ... ok
+test tests::void_and_p_autoclose ... ok
+test tests::text_mode_elements ... ok
+test tests::xml_parser_namespaces_entities_cdata ... ok
+test tests::depth_limit ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/wpt_tree_construction.rs (target/debug/deps/wpt_tree_construction-b4fd671a42ab81ac)
+
+running 1 test
+test wpt_tree_construction_conformance ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+     Running unittests src/lib.rs (target/debug/deps/aeris_embed-cb0b067eea96de3c)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/aeris_encoding-99515a9dece4e65d)
+
+running 2 tests
+test tests::html_sniffing ... ok
+test tests::labels_and_decoding ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/aeris_governor-afd1869ed0a232b0)
+
+running 3 tests
+test sample::tests::parses_proc_files ... ok
+test tests::policy_protects_and_orders ... ok
+test tests::pressure_hysteresis_and_smoothing ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/deps/aeris_headless-a871c77a6fd7e823)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/aeris_html-26ec99db3e951ef4)
+
+running 12 tests
+test tests::attribute_character_references ... ok
+test tests::case_folding_and_duplicate_attrs ... ok
+test tests::limits ... ok
+test tests::named_character_references ... ok
+test tests::malformed_input_recovers ... ok
+test tests::numeric_character_references ... ok
+test tests::rcdata_and_rawtext ... ok
+test tests::plaintext_consumes_rest ... ok
+test tests::self_closing_comment_doctype ... ok
+test tests::script_data_and_escapes ... ok
+test tests::text_and_tags ... ok
+test tests::never_panics_on_garbage ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/html5lib_tokenizer.rs (target/debug/deps/html5lib_tokenizer-ce9c771ed0cc5bf0)
+
+running 1 test
+test html5lib_tokenizer_conformance ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+     Running unittests src/lib.rs (target/debug/deps/aeris_image-c52538b6dcef742e)
+
+running 2 tests
+test tests::rejects_bad_input_without_panicking ... ok
+test tests::decodes_color_types_premultiplied ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/aeris_ipc-bd31c041d9d1c851)
+
+running 5 tests
+test tests::framing_limits ... ok
+test tests::rejects_malformed_input ... ok
+test tests::semantic_validation ... ok
+test tests::roundtrip_all_messages ... ok
+test tests::decoder_never_panics_on_random_bytes ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/debug/deps/aeris_js-8bf821119f8ff3e5)
+
+running 54 tests
+test bigint::tests::arithmetic_and_strings ... ok
+test parser_tests::asi ... ok
+test parser_tests::early_errors ... ok
+test parser_tests::control_flow ... ok
+test parser_tests::declarations_functions_and_closures ... ok
+test parser_tests::literals_and_precedence ... ok
+test value::tests::number_to_string_cases ... ok
+test parser_tests::objects_arrays_templates ... ok
+test parser_tests::unsupported_is_explicit ... ok
+test vm_tests::arguments_object_mapped_and_unmapped ... ok
+test vm_tests::equality_and_comparison ... ok
+test vm_tests::date_arithmetic_parse_format ... ok
+test vm_tests::bigint_semantics_and_typed_arrays ... ok
+test vm_tests::builtins_math_json_number ... ok
+test vm_tests::async_generators_and_for_await ... ok
+test vm_tests::arrays ... ok
+test vm_tests::array_property_attributes_follow_spec ... ok
+test vm_tests::accessors_and_define_property ... ok
+test vm_tests::global_lexical_environment_is_shared_across_scripts ... ok
+test vm_tests::arithmetic_and_coercion ... ok
+test vm_tests::errors_and_misc_semantics ... ok
+test vm_tests::async_functions_await ... ok
+test vm_tests::classes_fields_private_super ... ok
+test vm_tests::destructuring_spread_rest ... ok
+test vm_tests::eval_direct_indirect_and_function_constructor ... ok
+test vm_tests::optional_chaining_and_tagged_templates ... ok
+test vm_tests::for_in_of_and_labels ... ok
+test vm_tests::control_flow_and_exceptions ... ok
+test vm_tests::iterator_helpers ... ok
+test vm_tests::modules_imports_exports_namespaces_and_live_bindings ... ok
+test vm_tests::generators_yield_delegate_return_throw ... ok
+test vm_tests::primitive_wrappers_and_symbols ... ok
+test vm_tests::slash_after_block_statement_is_regexp ... ok
+test vm_tests::objects_and_this ... ok
+test vm_tests::promises_and_job_queue ... ok
+test vm_tests::unsupported_reports ... ok
+test vm_tests::keyed_collections_json_uri ... ok
+test vm_tests::proxy_traps_and_invariants ... ok
+test vm_tests::weak_collections_are_ephemerons ... ok
+test vm_tests::strict_scripts_hoist_global_functions ... ok
+test vm_tests::strings ... ok
+test vm_tests::reflect_and_define_property_validation ... ok
+test vm_tests::typed_arrays_buffers_dataview ... ok
+test vm_tests::regexp_property_escapes ... ok
+test vm_tests::variables_scoping_and_tdz ... ok
+test vm_tests::regexp_engine_and_string_methods ... ok
+test vm_tests::wall_clock_budget_terminates ... ok
+test vm_tests::regexp_v_flag_modifiers_and_escape ... ok
+test vm_tests::string_length_limit_checked_before_allocation ... ok
+test parser_tests::limits_and_garbage ... ok
+test vm_tests::resource_limits_terminate ... ok
+test vm_tests::gc_collects_garbage_and_keeps_live_objects ... ok
+test vm_tests::gc_safety_in_native_callbacks ... ok
+test vm_tests::functions_closures_recursion ... ok
+
+test result: ok. 54 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.03s
+
+     Running unittests src/main.rs (target/debug/deps/aeris_js-b917b21084eaaa18)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/aeris_layout-2b11c0e908cfc747)
+
+running 16 tests
+test tests::flex_row_reverse_places_first_item_at_main_end ... ok
+test tests::absolute_and_relative_positioning ... ok
+test tests::hit_test_finds_topmost_element ... ok
+test tests::first_letter_wraps_punctuation_and_letter ... ok
+test tests::flex_column_wrap_and_order ... ok
+test tests::p03_overconstrained_blocks_use_containing_block_direction ... FAILED
+test tests::p03_auto_width_centers_after_max_width_constraint ... ok
+test tests::body_margin_collapses_with_paragraph ... ok
+test tests::inline_block_baseline_and_shrink_to_fit ... ok
+test tests::generated_content_and_list_markers ... ok
+test tests::margins_collapse_through_empty_and_parent ... ok
+test tests::floats_shorten_lines_and_clear ... ok
+test tests::relative_atomic_inlines_are_offset ... ok
+test tests::flex_grow_shrink_and_justify ... ok
+test tests::float_in_nowrap_line_moves_below_unbreakable_content ... ok
+test tests::table_columns_rows_and_spans ... ok
+
+failures:
+
+---- tests::p03_overconstrained_blocks_use_containing_block_direction stdout ----
+
+thread 'tests::p03_overconstrained_blocks_use_containing_block_direction' (14004) panicked at crates/layout/src/tests.rs:268:9:
+block <div> 0,0 300x10: ["block <html> 0,0 800x10", "block <body> 0,0 800x10", "block <section> 0,0 200x10", "block <div> -100,0 300x10"]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::p03_overconstrained_blocks_use_containing_block_direction
+
+test result: FAILED. 15 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aeris-layout --lib`
+EXIT=101

@@ -265,3 +265,53 @@ fn custom_properties_and_var() {
     assert_eq!(em.border_width[3], 2.0);
     assert_eq!(em.border_color[3], Rgba(0, 255, 0, 255));
 }
+
+#[test]
+fn p03_forgiving_selectors_keep_valid_branches() {
+    let d = doc(
+        "<style>p {color:black} :is(p, :unknown, ::before) {color:red} \
+        b:where(.x, :not(:unknown), ::after) {color:blue} \
+        :not(.missing, :unknown), i {color:lime} \
+        :is(:unknown, ::after) {color:lime}</style><p></p><b class=x></b><i></i>",
+    );
+    let s = compute(&d, ctx());
+    for (name, color) in [
+        ("p", Rgba(255, 0, 0, 255)),
+        ("b", Rgba(0, 0, 255, 255)),
+        ("i", Rgba(0, 0, 0, 255)),
+    ] {
+        assert_eq!(s.get(find(&d, name, 0)).unwrap().color, color, "{name}");
+    }
+}
+
+#[test]
+fn p03_fieldset_legend_and_option_states() {
+    let d = doc("<fieldset disabled><span></span><legend><input></legend>\
+        <legend><input></legend><fieldset><legend><button></button></legend></fieldset>\
+        <select><optgroup disabled><option></option></optgroup><option></option></select></fieldset>");
+    let disabled = aeris_css::parse_selector_list(":disabled")
+        .unwrap()
+        .remove(0);
+    let enabled = aeris_css::parse_selector_list(":enabled")
+        .unwrap()
+        .remove(0);
+    for (tag, index, state) in [
+        ("fieldset", 0, Some(true)),
+        ("fieldset", 1, Some(true)),
+        ("span", 0, None),
+        ("input", 0, Some(false)),
+        ("input", 1, Some(true)),
+        ("button", 0, Some(true)),
+        ("select", 0, Some(true)),
+        ("optgroup", 0, Some(true)),
+        ("option", 0, Some(true)),
+        ("option", 1, Some(false)),
+    ] {
+        let el = find(&d, tag, index);
+        assert_eq!(
+            (matches(&d, &disabled, el), matches(&d, &enabled, el)),
+            (state == Some(true), state == Some(false)),
+            "{tag} {index}"
+        );
+    }
+}

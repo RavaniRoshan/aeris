@@ -1,7 +1,10 @@
-# PASS 590, FAIL 438, ERROR 1, CRASH 0
+# PASS 593, FAIL 435, ERROR 1, CRASH 0
 PASS css/css-flexbox/abspos/abspos-autopos-htb-ltr.html
+PASS css/css-flexbox/abspos/abspos-autopos-htb-rtl.html
 PASS css/css-flexbox/abspos/abspos-autopos-vlr-ltr.html
+PASS css/css-flexbox/abspos/abspos-autopos-vlr-rtl.html
 PASS css/css-flexbox/abspos/abspos-autopos-vrl-ltr.html
+PASS css/css-flexbox/abspos/abspos-autopos-vrl-rtl.html
 PASS css/css-flexbox/abspos/dynamic-align-self-001.html
 PASS css/css-flexbox/abspos/flex-abspos-align-self-safe-outer-cb-003.tentative.html
 PASS css/css-flexbox/abspos/flex-abspos-staticpos-align-self-safe-001.html
