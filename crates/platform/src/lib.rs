@@ -40,6 +40,12 @@ pub mod x11 {
         pub fn modifiers(&self) -> Modifiers {
             Modifiers::default()
         }
+        pub fn sync(&mut self) -> R<()> {
+            Err(unsupported())
+        }
+        pub fn read_pixels(&mut self, _x: i16, _y: i16, _w: u16, _h: u16) -> R<Vec<[u8; 3]>> {
+            Err(unsupported())
+        }
         pub fn next_event_timeout(&mut self, _ms: u64) -> R<Option<Event>> {
             Err(unsupported())
         }
