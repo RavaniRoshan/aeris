@@ -12,6 +12,12 @@
     position: absolute;
     left: 34px; top: 34px; right: 34px; height: 125%;
   }
+  /* At the compact 358px design the 34px insets leave too little room for
+     the three columns; pull the window to the edges so names never clip. */
+  .ss-stage[data-layout="compact"] .gov-window { left: 10px; right: 10px; top: 10px; }
+  .ss-stage[data-layout="compact"] .gov-cols,
+  .ss-stage[data-layout="compact"] .gov-row { grid-template-columns: 1fr 64px 62px; gap: 6px; }
+  .ss-stage[data-layout="compact"] .gov-panel { padding: 14px 14px 0; }
   .gov-panel { padding: 18px 20px 0; display: grid; gap: 0; }
   .gov-head {
     display: flex; align-items: center; justify-content: space-between;

@@ -26,6 +26,7 @@ export function ProcessStage() {
     <Stage<S>
       width={720}
       height={420}
+      tokens={{ '--ss-native-w': '720px', '--ss-ar': '720 / 420' } as never}
       compact={{ below: 600, width: 358, height: 520 }}
       initial={initial}
       poster={poster}
