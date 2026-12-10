@@ -31,8 +31,16 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run build
       - uses: actions/configure-pages@v5
+      # Unique artifact name per run: a re-run of this same run (or a manual
+      # dispatch racing a push) otherwise leaves two "github-pages"
+      # artifacts behind and deploy-pages refuses to pick one — it failed
+      # that way on 2026-12-10 (runs 48472303965, and a second time after
+      # a job rerun created a fresh upload alongside the first).
       - uses: actions/upload-pages-artifact@v3
         with:
           path: web/dist
+          name: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
       - id: deployment
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
