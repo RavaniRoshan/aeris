@@ -31,5 +31,9 @@ try {
     if ($renderOk) { throw 'Headless rendered without a sandbox (must fail closed)' }
     Write-Host 'Windows gate: PASS (core tests + fail-closed sandbox verified; desktop adapter pending)'
 } finally {
-    Remove-Item -LiteralPath $tmp -Recurse -Force
+    Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }
+# The expected-failure render above sets $LASTEXITCODE != 0; with
+# $PSNativeCommandUseErrorActionPreference the step would still exit 1.
+# Explicit success exit:
+exit 0
