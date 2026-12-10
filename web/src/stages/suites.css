@@ -1,0 +1,49 @@
+/* SuitesStage — scoped under .su */
+.su {
+  & .ss-stage {
+    --ss-accent: #176c65;
+    overflow: hidden;
+    border-radius: 14px;
+    background: var(--ss-well);
+    font: 12px/1.4 var(--ss-font);
+    color: var(--ss-text-strong);
+  }
+  .su-window {
+    position: absolute;
+    left: 34px; top: 34px; right: 34px; height: 125%;
+  }
+  .su-panel { padding: 20px 22px; display: grid; gap: 0; }
+  .su-total { display: grid; gap: 10px; padding-bottom: 14px; border-bottom: 1px solid var(--ss-line); }
+  .su-total__label { color: var(--ss-text); font-size: 12px; }
+  .su-total__value {
+    font-size: 30px; font-weight: 650; letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.25; min-height: 38px; display: block; margin-top: 10px; padding-top: 4px;
+  }
+  .su-total__value .ss-count { display: inline-block; }
+  .su-row {
+    display: grid; grid-template-columns: 168px 1fr 108px; gap: 12px; align-items: center;
+    height: 42px; border-bottom: 1px solid var(--ss-line-faint);
+  }
+  .su-name { font-weight: 600; }
+  .su-track {
+    height: 7px; border-radius: 999px;
+    background: var(--ss-surface-2, rgba(0,0,0,0.07));
+    overflow: hidden;
+    border-radius: inherit;
+  }
+  .su-fill {
+    display: block; height: 100%; border-radius: 999px;
+    background: var(--ss-accent);
+    transform: scaleX(0); transform-origin: left center;
+    transition: transform 1.1s cubic-bezier(0.45, 0, 0.1, 1);
+  }
+  .su-fill[data-on] { transform: scaleX(1); }
+  .su-label { text-align: right; font-variant-numeric: tabular-nums; color: var(--ss-text); font-size: 12px; }
+  .su-note {
+    margin-top: 12px; font-size: 12px; color: var(--ss-text);
+  }
+}
+
+.su .su-total__value { text-align: left; opacity: 0.35; transition: opacity 0.6s ease; }
+.su .su-total__value[data-in] { opacity: 1; }

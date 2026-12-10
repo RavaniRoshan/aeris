@@ -1,4 +1,7 @@
 import { PageShell, type PageId } from './Layout'
+import { GovernorStage } from '../stages/GovernorStage'
+import { ProcessStage } from '../stages/ProcessStage'
+import { SuitesStage } from '../stages/SuitesStage'
 import { BENCH_URL, LIMITS, PARTS, REPO_URL, ROADMAP, STATUS_URL, SUITES, RELEASES, VERSION, fmt } from './content'
 
 function PageHead({ title, lede }: { title: string; lede: string }) {
@@ -58,6 +61,10 @@ export function Performance() {
         <div className="wrap prose">
           <h2>The model</h2>
           <p>Every tab&rsquo;s renderer is sampled for private memory. The governor escalates in order: trim reconstructible caches, freeze idle background tabs, hibernate the least-recently-used ones — revalidating protection (foreground, unsaved form input, pinned, unknown state) immediately before any action. Decisions expire after 10 seconds and are journaled locally.</p>
+          <figure className="stage-figure" style={{ margin: '2.5rem 0' }}>
+            <GovernorStage />
+            <figcaption className="muted">Pressure rises → trim → hibernate. Foreground and protected tabs are revalidated before every action.</figcaption>
+          </figure>
           <h2 style={{ marginTop: '2.5rem' }}>Measured results</h2>
           <p>JavaScript micro-benchmarks (release build, Ryzen 7 4800H, recorded in <a href={BENCH_URL}>docs/benchmarks.md</a>):</p>
           <table className="ledger">
@@ -94,6 +101,10 @@ export function Security() {
             <li><strong>Validated frames.</strong> Display lists from renderers are bounded and checked (stale epochs, invalid geometry) before rasterization.</li>
             <li><strong>Profile hardening.</strong> Exclusive profile lock, private permissions, atomic storage writes; corrupt records are rejected, never silently dropped.</li>
           </ul>
+          <figure className="stage-figure" style={{ margin: '2.5rem 0' }}>
+            <ProcessStage />
+            <figcaption className="muted">The panel names the boundary; the leader ties it to the renderer chip in the page.</figcaption>
+          </figure>
           <h2 style={{ marginTop: '2.5rem' }}>What is not true yet</h2>
           <ul>
             <li>No independent security audit has been completed.</li>
@@ -130,6 +141,10 @@ export function Architecture() {
               </article>
             ))}
           </div>
+          <figure className="stage-figure" style={{ marginTop: '3rem' }}>
+            <SuitesStage />
+            <figcaption className="muted">Measured pass rates at pinned revisions — the same numbers as the tables, animated once.</figcaption>
+          </figure>
           <p className="muted" style={{ marginTop: '2rem' }}>
             Forbidden by policy (ADR 0001): CEF, Chromium, Blink, V8, Gecko, Servo, WebKit, system
             WebViews and third-party JS engines in the shipped runtime. Audited low-level primitives

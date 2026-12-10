@@ -1,4 +1,6 @@
 import { AerisHero } from '../hero/AerisHero'
+import { GovernorStage } from '../stages/GovernorStage'
+import { ProcessStage } from '../stages/ProcessStage'
 import { PageShell } from './Layout'
 import { LIMITS, PARTS, REPO_URL, STATUS_URL, SUITES, fmt, VERSION } from './content'
 
@@ -73,11 +75,9 @@ export function Landing() {
               <a className="btn btn--accent" href="performance.html">How the governor works</a>
             </p>
           </div>
-          <figure className="frame">
-            <div className="frame__bar"><span className="frame__dots"><i /><i /><i /></span><span>aeris:memory</span></div>
-            <img src="img/render-fixture.png" width="800" height="600" loading="lazy"
-              alt="A page rendered by Aeris showing a teal heading, paragraphs with bold and italic text, a bordered card, centered text and Greek, Cyrillic and Chinese fallback glyphs." />
-            <figcaption>The engine&rsquo;s own render of a local fixture page — no browser engine involved.</figcaption>
+          <figure className="stage-figure">
+            <GovernorStage />
+            <figcaption className="muted">The governor working: pressure rises, an idle tab trims, then hibernates. The foreground tab is never touched.</figcaption>
           </figure>
         </div>
       </section>
@@ -146,11 +146,9 @@ export function Landing() {
               <a className="btn btn--ghost" href="security.html">Read the security model</a>
             </p>
           </div>
-          <figure className="frame">
-            <div className="frame__bar"><span className="frame__dots"><i /><i /><i /></span><span>scripted fixture render</span></div>
-            <img src="img/render-script.png" width="800" height="600" loading="lazy"
-              alt="A scripted fixture page rendered by Aeris inside its sandboxed renderer process." />
-            <figcaption>Scripts execute inside the sandboxed renderer; the browser process only receives a validated display list.</figcaption>
+          <figure className="stage-figure">
+            <ProcessStage />
+            <figcaption className="muted">One leader, one fact: the sandbox row is what stands between the page and your machine.</figcaption>
           </figure>
         </div>
       </section>
