@@ -443,3 +443,10 @@ All section 8 gates. No license chosen (owner decision). No platform except Linu
 - Packaging: Linux `.deb` + tarball verified by `tools/test-package.sh` (isolated-root dpkg install/reinstall/remove); `tools/package-windows.ps1` added (portable ZIP, unsigned preview) — Windows native verification remains BLOCKED (no runner here; CI gate fails closed).
 - Benchmarks: JS micro improved slightly (fib25 72ms, loop3M 863ms). One-tab family PSS ~17.3 MiB (Aeris-only); paired Chrome comparison BLOCKED on this machine (see docs/benchmarks.md).
 - Release tier: Linux = offline Development/Preview; Windows = BLOCKED. Online gate still closed; no signing, no license chosen (see docs/v2/release-candidate.md).
+
+### CI runners (2026-12-10)
+- GitHub Actions run 48458573079 (commit 66a1d6d): **linux, windows, macos, site all PASS**.
+  - Windows (windows-2022, MSVC): aeris-js/aeris-html tests pass (54 JS tests incl. CRLF-normalized fixtures), sandbox probe reports Unsupported, `aeris-desktop`/`aeris-headless` release binaries build; headless render correctly fails closed. Gate passes as designed (desktop adapter pending).
+  - macOS (macos-latest, arm64): core crates (js/html/dom/css/style) tests pass, sandbox probe reports Unsupported, headless fails closed as expected.
+  - Linux package step now runs under a manually started `Xvfb -ac` (the desktop client speaks raw X11 without cookie auth).
+- Site: Pages deploy succeeds (run 48452081093); live assets serve the new mega-menu navigation and updated conformance data (verified against https://ravaniroshan.github.io/aeris/).
